@@ -1,5 +1,5 @@
 //! Camelot's CRA archive (`cra_jobs` and `cra_shaders` of the reference): every file in ranges of about equal
-//! length, each unscrambled, unpacked and scanned like a loose file. The index comes from an NRO of the game.
+//! length, each unscrambled, unpacked and scanned like a loose file. The index comes from an NRO of the game's RomFS.
 
 use std::sync::Arc;
 
@@ -32,9 +32,23 @@ fn shaders(s: &dyn Src, rel: &str, ents: &[Entry]) -> R<JobOut> {
     Ok(JobOut { found: out, var })
 }
 
-/// The files of the archive, by the first NRO that holds the file table.
+/// The version directory a path is in: `v327680` for `v327680/42`, `""` for a file of the first version.
+fn version(rel: &str) -> &str {
+    match rel.split_once('/') {
+        Some((v, _))
+            if v.len() > 1 && v.starts_with('v') && v[1..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            v
+        }
+        _ => "",
+    }
+}
+
+/// The files of the archive, by the first NRO of the same version that holds the file table (each version has its
+/// own RomFS, and an update can change the table together with the archive).
 fn entries(rel: &str, nros: &NroSet) -> R<Vec<Entry>> {
-    for n in &nros.files {
+    let v = version(rel);
+    for (_, n) in nros.files.iter().filter(|(r, _)| version(r) == v) {
         if let Some(ix) = Index::new(n)? {
             return ix.files();
         }

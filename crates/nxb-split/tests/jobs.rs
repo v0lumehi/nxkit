@@ -28,13 +28,16 @@ fn run(dir: &str) -> String {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort_by_key(|n| n.replace("__", "/"));
-    // `*.nro` files are the game's NROs (`DM_NRO_DIR`), not part of the tree
+    // `*.nro` files are the game's NROs, handed to the planners apart from the tree
     let nros = NroSet {
-        dir: "DM_NRO_DIR".into(),
+        dir: "RomFS".into(),
         files: names
             .iter()
             .filter(|n| n.ends_with(".nro"))
-            .map(|n| Arc::new(std::fs::read(format!("{dir}/{n}")).unwrap()))
+            .map(|n| {
+                let d = std::fs::read(format!("{dir}/{n}")).unwrap();
+                (n.replace("__", "/"), Arc::new(d))
+            })
             .collect(),
     };
     names.retain(|n| !n.ends_with(".nro"));
@@ -169,4 +172,38 @@ fn a_cra_archive_without_an_nro_table_fails_the_plan() {
             .jobs
             .is_empty()
     );
+}
+
+#[test]
+fn a_cra_archive_takes_its_table_from_an_nro_of_its_own_version() {
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/jb_cra/");
+    let arc = std::fs::read(format!("{data}42")).unwrap();
+    let nro = Arc::new(std::fs::read(format!("{data}b_game.nro")).unwrap());
+    let files = [File {
+        rel: "v327680/42".into(),
+        src: Arc::new(Own(arc)),
+        live: true,
+    }];
+    // the table in the NRO of the first version does not serve the archive of an update
+    let base = NroSet {
+        dir: "RomFS".into(),
+        files: vec![("nro/b_game.nro".into(), nro.clone())],
+    };
+    let Err(SplitError::Red(m)) = plan_with(&files, &base) else {
+        panic!("the plan must fail");
+    };
+    assert_eq!(
+        m,
+        "/v327680/42: a CRA archive, and no NRO holds its file table"
+    );
+    let own = NroSet {
+        dir: "RomFS".into(),
+        files: vec![
+            ("nro/b_game.nro".into(), nro.clone()),
+            ("v327680/nro/b_game.nro".into(), nro),
+        ],
+    };
+    let plan = plan_with(&files, &own).unwrap();
+    assert!(!plan.jobs.is_empty());
+    assert!(plan.taken.contains(&0));
 }

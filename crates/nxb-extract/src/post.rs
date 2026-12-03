@@ -88,6 +88,35 @@ pub fn open_image(p: &Path) -> Result<Arc<std::fs::File>> {
         .map_err(|e| ExtractError::io(format!("open {}", p.display()), e))
 }
 
+/// The `*.nro` files of the RomFS, sorted by path: a CRA archive has its file table in one of them. They are read only
+/// when a held-back file is a CRA archive.
+fn romfs_nros(files: &[File]) -> std::result::Result<jobs::NroSet, SplitError> {
+    let mut set = jobs::NroSet {
+        dir: "RomFS".into(),
+        files: Vec::new(),
+    };
+    let mut any_cra = false;
+    for f in files.iter().filter(|f| f.live) {
+        if f.src.as_ref().read_up(0, 4)? == jobs::cra::MAGIC {
+            any_cra = true;
+            break;
+        }
+    }
+    if !any_cra {
+        return Ok(set);
+    }
+    for f in files {
+        if f.rel.to_ascii_lowercase().ends_with(".nro") {
+            let len = usize::try_from(f.src.len())
+                .map_err(|_| SplitError::Format(format!("/{}: an NRO too large", f.rel)))?;
+            set.files
+                .push((f.rel.clone(), Arc::new(f.src.as_ref().read_up(0, len)?)));
+        }
+    }
+    set.files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(set)
+}
+
 impl Templates {
     /// Plans and runs the archive jobs over `files` (every file of every version, in the reference's order) and scans
     /// the files that were held back but no job took. Call once, after all files went through `scan` or `defer`.
@@ -104,10 +133,7 @@ impl Templates {
                 live: live.contains(&f.label),
             })
             .collect();
-        let nros = jobs::NroSet {
-            dir: "None".into(),
-            files: Vec::new(),
-        };
+        let nros = romfs_nros(&jfiles).map_err(split_err)?;
         let plan = jobs::plan_with(&jfiles, &nros).map_err(split_err)?;
         self.add_notes(plan.notes.iter().cloned());
         let mut taken_labels = std::collections::HashSet::new();
@@ -436,5 +462,43 @@ impl Templates {
     /// Scans a held-back file from its range reader (the plain scan of a file no job took).
     pub(crate) fn scan_src(&self, label: &str, src: &dyn nxb_split::src::Src, digest: Digest) {
         self.scan_with(label, src, digest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn file(rel: &str, b: &[u8], live: bool) -> File {
+        File {
+            rel: rel.into(),
+            src: Arc::new(Own(Arc::new(b.to_vec()))),
+            live,
+        }
+    }
+
+    #[test]
+    fn the_romfs_nros_go_to_the_cra_planner() {
+        let nro = file("nro/game.nro", b"nro bytes", false);
+        let upd = file("v65536/nro/Game.NRO", b"update nro", false);
+        // without a CRA archive the NROs are not read
+        let none = romfs_nros(&[file("a.bin", b"data", true), nro]).unwrap();
+        assert!(none.files.is_empty());
+        let nro = file("nro/game.nro", b"nro bytes", false);
+        let set = romfs_nros(&[upd, file("42", b"CRA.rest", true), nro]).unwrap();
+        let got: Vec<(&str, &[u8])> = set
+            .files
+            .iter()
+            .map(|(r, d)| (r.as_str(), d.as_slice()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("nro/game.nro", &b"nro bytes"[..]),
+                ("v65536/nro/Game.NRO", &b"update nro"[..])
+            ]
+        );
     }
 }

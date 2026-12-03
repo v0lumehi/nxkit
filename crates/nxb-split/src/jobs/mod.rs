@@ -52,13 +52,14 @@ impl File {
     }
 }
 
-/// The NROs of the game's `DM_NRO_DIR`, sorted by name: the CRA archives take their file table from them.
+/// The NROs of the game (the `*.nro` files of its RomFS), sorted by path: the CRA archives take their file table
+/// from them.
 #[derive(Default)]
 pub struct NroSet {
-    /// The folder as the reference names it in its message (`None` when the variable is unset).
+    /// Where the NROs come from, for messages.
     pub dir: String,
-    /// The bytes of each `*.nro` file.
-    pub files: Vec<Arc<Vec<u8>>>,
+    /// The path of each `*.nro` file (as [`File::rel`]) and its bytes.
+    pub files: Vec<(String, Arc<Vec<u8>>)>,
 }
 
 /// What a job reads from.
@@ -156,7 +157,7 @@ pub fn plan(files: &[File]) -> R<Plan> {
     plan_with(files, &NroSet::default())
 }
 
-/// [`plan`] with the NROs of `DM_NRO_DIR`.
+/// [`plan`] with the NROs of the game.
 pub fn plan_with(files: &[File], nros: &NroSet) -> R<Plan> {
     let mut p = Plan::default();
     linkdata::plan(files, &mut p)?;

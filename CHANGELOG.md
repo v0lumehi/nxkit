@@ -4,6 +4,10 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+### Fixed
+
+- `nxb-extract`: give the CRA archive planner the `*.nro` files of the RomFS again. Since nxb builds only nxkit apps it got no NROs, so every CRA archive (Camelot's games) stopped the build with "a CRA archive, and no NRO holds its file table". An archive takes its table only from an NRO of its own version (#120).
+
 ## 0.16.12 - 2026-12-03
 
 ### Added

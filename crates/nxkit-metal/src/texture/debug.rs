@@ -66,6 +66,8 @@ impl Texture {
             );
         }
         enc.endEncoding();
+        #[cfg(target_os = "ios")]
+        let _submission = ctx.begin_submission();
         cb.commit();
         cb.waitUntilCompleted();
         // SAFETY: the GPU is done with `buf` (waited above) and it holds `len` shared bytes.
@@ -109,6 +111,8 @@ impl Texture {
             );
         }
         enc.endEncoding();
+        #[cfg(target_os = "ios")]
+        let _submission = ctx.begin_submission();
         cb.commit();
         cb.waitUntilCompleted();
         Some(())
@@ -164,6 +168,8 @@ impl Texture {
         }
         let count = staging.len();
         enc.endEncoding();
+        #[cfg(target_os = "ios")]
+        let _submission = ctx.begin_submission();
         cb.commit();
         cb.waitUntilCompleted();
         drop(staging);

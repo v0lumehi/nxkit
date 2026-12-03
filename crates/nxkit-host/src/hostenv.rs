@@ -73,6 +73,7 @@ pub struct HostEnv {
     pub gpu_capture: bool,
     /// `NXKIT_PRESENT_UPSCALE` (`metalfx` or `1` for MetalFX, off otherwise, a launch option): how the present scales a
     /// picture that is smaller than the window.
+    #[cfg(any(target_os = "ios", target_os = "macos"))]
     pub present_upscale: nxkit_metal::PresentUpscale,
     /// `NXKIT_FPS_TARGET` (a whole number, a launch option): the frame rate over `fps_target` of the title module.
     /// `Settings::with_env` keeps it only when the title offers it.
@@ -205,6 +206,7 @@ impl HostEnv {
             hd_rumble: env.var(launch::HD_RUMBLE).map_or(true, |v| v.trim() != "0"),
             metal_hud: env.var(launch::METAL_HUD).is_ok_and(|v| v.trim() == "1"),
             gpu_capture: env.var(launch::GPU_CAPTURE).is_ok_and(|v| v.trim() == "1"),
+            #[cfg(any(target_os = "ios", target_os = "macos"))]
             present_upscale: match env.var(launch::PRESENT_UPSCALE).as_deref().map(str::trim) {
                 Ok("metalfx" | "1") => nxkit_metal::PresentUpscale::MetalFx,
                 _ => nxkit_metal::PresentUpscale::Off,
@@ -352,13 +354,13 @@ pub struct RunSettings {
     /// The Unreal take-overs.
     pub ue: nxkit_ue::settings::UeSettings,
     /// The encoder.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub gpu: nxkit_gpu::GpuEnv,
     /// `NXKIT_PIPELINE_BASES` (read by `nxkit-gpu`), for `GpuSettings`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub gpu_bases: bool,
     /// `NXKIT_PIPELINE_SPECIALIZE` (read by `nxkit-gpu`), for `GpuSettings`.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub gpu_specialize: bool,
     /// The meeting point of the control socket and the encoder for the shader hot swap (W37).
     #[cfg(target_os = "macos")]
@@ -368,7 +370,7 @@ pub struct RunSettings {
 impl RunSettings {
     /// Every crate's settings from the one snapshot.
     pub fn from_env(env: &Env) -> Self {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         let gpu = nxkit_gpu::GpuEnv::from_env(env);
         RunSettings {
             #[cfg(target_os = "macos")]
@@ -380,11 +382,11 @@ impl RunSettings {
             video: nxkit_svc_video::settings::VideoSettings::from_env(env),
             input: nxkit_svc_input::settings::InputSettings::from_env(env),
             ue: nxkit_ue::settings::UeSettings::from_env(env),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             gpu,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             gpu_bases: nxkit_gpu::pipeline_bases(env),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
             gpu_specialize: nxkit_gpu::pipeline_specialize(env),
         }
     }
@@ -397,7 +399,7 @@ impl RunSettings {
         nxkit_svc_audio::settings::install(self.audio.clone())?;
         nxkit_svc_video::settings::install(self.video.clone())?;
         nxkit_svc_input::settings::install(self.input.clone())?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         nxkit_gpu::install_env(self.gpu.clone())?;
         Ok(())
     }
@@ -409,7 +411,7 @@ pub fn live_sections() -> Vec<nxkit_abi::live::Section> {
         nxkit_nvn::settings::LIVE,
         nxkit_svc_video::settings::LIVE,
         nxkit_svc_pacing::settings::LIVE,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         nxkit_gpu::LIVE,
     ]
 }
@@ -455,20 +457,23 @@ mod tests {
             (Some(true), Some(false), None)
         );
         assert_eq!(d.handheld, None);
-        let up = |v: &str| {
-            HostEnv::from_env(&Env::from_pairs([("NXKIT_PRESENT_UPSCALE", v)])).present_upscale
-        };
-        assert_eq!(d.present_upscale, nxkit_metal::PresentUpscale::Off);
-        assert_eq!(
-            (up("metalfx"), up(" 1"), up("off"), up("0"), up("fsr")),
-            (
-                nxkit_metal::PresentUpscale::MetalFx,
-                nxkit_metal::PresentUpscale::MetalFx,
-                nxkit_metal::PresentUpscale::Off,
-                nxkit_metal::PresentUpscale::Off,
-                nxkit_metal::PresentUpscale::Off
-            )
-        );
+        #[cfg(any(target_os = "ios", target_os = "macos"))]
+        {
+            let up = |v: &str| {
+                HostEnv::from_env(&Env::from_pairs([("NXKIT_PRESENT_UPSCALE", v)])).present_upscale
+            };
+            assert_eq!(d.present_upscale, nxkit_metal::PresentUpscale::Off);
+            assert_eq!(
+                (up("metalfx"), up(" 1"), up("off"), up("0"), up("fsr")),
+                (
+                    nxkit_metal::PresentUpscale::MetalFx,
+                    nxkit_metal::PresentUpscale::MetalFx,
+                    nxkit_metal::PresentUpscale::Off,
+                    nxkit_metal::PresentUpscale::Off,
+                    nxkit_metal::PresentUpscale::Off
+                )
+            );
+        }
         assert_eq!(
             (d.launcher_pid, d.cursor_hide, d.cursor_hidden),
             (None, 3.0, false)
@@ -489,6 +494,10 @@ mod tests {
     #[test]
     fn every_value_of_a_launch_option_is_read() {
         for o in launch::OPTIONS {
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            if o.env == launch::PRESENT_UPSCALE {
+                continue;
+            }
             let values: Vec<String> = match o.kind {
                 launch::Kind::Choice(list) => list.iter().map(|(v, _)| v.to_string()).collect(),
                 launch::Kind::Toggle { on, off } => vec![on.into(), off.into()],

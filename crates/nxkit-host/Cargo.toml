@@ -39,11 +39,16 @@ nxkit-vk = { workspace = true }
 nxb-sys = { workspace = true }
 nxkit-save-sync = { workspace = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 nxkit-metal = { path = "../nxkit-metal" }
 nxkit-gpu = { workspace = true }
-nxkit-vk-gpu = { workspace = true }
 objc2 = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSLocale", "NSString"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nxkit-vk-gpu = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["std", "NSAnimationContext", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSImageRep", "NSBox", "NSColor", "NSCursor", "NSEvent", "NSControl", "NSFont", "NSFontDescriptor", "NSGraphics", "NSImage", "NSImageView", "NSLayoutConstraint", "NSParagraphStyle", "NSProgressIndicator", "NSResponder", "NSRunningApplication", "NSScreen", "NSText", "NSTextField", "NSAppearance", "NSView", "NSVisualEffectView", "NSWindow", "NSWorkspace", "libc", "objc2-core-foundation", "objc2-quartz-core"] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFBundle", "CFCGTypes", "CFPreferences", "CFString"] }
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSData", "NSDictionary", "NSDistributedNotificationCenter", "NSLocale", "NSNotification", "NSObject", "NSProcessInfo", "NSString", "NSValue"] }

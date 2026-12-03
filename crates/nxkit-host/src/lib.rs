@@ -12,13 +12,14 @@ pub mod capture;
 pub mod control;
 pub mod error;
 mod fields;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod frames;
 pub mod gates;
 pub mod graphics;
 pub mod home;
 pub mod hostenv;
 pub mod input_file;
+#[cfg(any(test, target_os = "macos"))]
 mod input_verbs;
 pub mod json;
 pub mod layout;
@@ -39,58 +40,59 @@ mod shaderctl;
 pub mod stop;
 pub mod textinput;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(unsafe_code)]
 pub mod bigstack;
 
 /// The boot of the SDK on the main guest thread.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod boot;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(unsafe_code)]
 pub mod gate;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod guestjobs;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod guestsym;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod loader;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod memory;
 #[cfg(target_os = "macos")]
 pub mod memreport;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod obswire;
 #[cfg(target_os = "macos")]
 pub mod oodle;
 pub mod oodle_find;
 #[cfg(target_os = "macos")]
 pub mod patchctl;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod place;
 pub mod poolreport;
 #[cfg(target_os = "macos")]
 pub mod probe;
 #[cfg(target_os = "macos")]
 pub mod probe_pools;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod refresh;
 #[cfg(target_os = "macos")]
 pub mod replay;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod run;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod seams;
 #[cfg(target_os = "macos")]
 pub mod stall;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 #[allow(unsafe_code)]
 pub mod sys;
-pub mod texreport;
 #[cfg(target_os = "macos")]
+pub mod texreport;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod thread;
 pub mod tupscale;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub mod wire;
 
 pub use error::{HostError, Result};

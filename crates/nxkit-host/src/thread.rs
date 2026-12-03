@@ -150,6 +150,7 @@ impl ThreadEnv {
 }
 
 fn run(entry: u64, arg: u64, arg1: u64, sp: u64) -> Result<()> {
+    #[cfg(target_os = "macos")]
     crate::sys::crashsig::thread_stack();
     let env = ThreadEnv::new()?;
     gate::enter(entry, arg, arg1, sp);
@@ -168,20 +169,30 @@ pub extern "C" fn guest_thread_entry(entry: u64, arg: u64, stack_top: u64, _user
 /// the core of the NPDM, which the kernel got at its start. Then it runs the boot of the SDK and `nnMain` on `stack_top`
 /// (R57). The handle that the attach returns is the `x0` of `nnosInitialize`.
 pub fn start_main(boot: Boot, stack_top: u64) -> Result<()> {
+    start_main_reporting(boot, stack_top, |message| stop::fatal(message))
+}
+
+/// Reports thread setup failures before any guest code runs.
+pub(crate) fn start_main_reporting(
+    boot: Boot,
+    stack_top: u64,
+    on_error: impl FnOnce(&str) + Send + 'static,
+) -> Result<()> {
     std::thread::Builder::new()
         .name("guest-main".into())
         .spawn(move || {
+            #[cfg(target_os = "macos")]
             crate::sys::crashsig::thread_stack();
             let handle = match seams::attach_main_thread() {
                 Ok(h) => h,
-                Err(e) => stop::fatal(&format!("cannot attach the main guest thread: {e}")),
+                Err(e) => return on_error(&format!("cannot attach the main guest thread: {e}")),
             };
             match ThreadEnv::new() {
                 Ok(env) => {
                     boot.run(handle, stack_top);
                     env.release();
                 }
-                Err(e) => stop::fatal(&format!("cannot run the main guest thread: {e}")),
+                Err(e) => return on_error(&format!("cannot run the main guest thread: {e}")),
             }
             stop::request("the main guest thread ended");
         })

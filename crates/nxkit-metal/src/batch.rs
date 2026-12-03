@@ -377,6 +377,8 @@ impl Split {
             });
         let opts = MTL4CommitOptions::new();
         opts.addFeedbackHandler(&handler);
+        #[cfg(target_os = "ios")]
+        let _submission = self.ctx.begin_submission();
         self.ctx.commit_residency();
         if g == 0
             && let Some(h) = self.hooks

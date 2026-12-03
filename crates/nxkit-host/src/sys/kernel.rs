@@ -107,7 +107,10 @@ pub fn kernel_init(
         main_thread_core: game.main_thread.core,
         main_thread_stack_size: game.main_thread.stack_size,
         process_id: 0,
+        #[cfg(not(target_os = "ios"))]
         process_exit: None,
+        #[cfg(target_os = "ios")]
+        process_exit: Some(crate::stop::guest_exit),
         memory: &memory,
         core_mask: crate::npdm::core_mask(game).unwrap_or(0),
         gate_context: Some(crate::gate::frame_context),

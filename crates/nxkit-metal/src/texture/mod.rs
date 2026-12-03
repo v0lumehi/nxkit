@@ -248,6 +248,8 @@ impl Texture {
             }
         }
         enc.endEncoding();
+        #[cfg(target_os = "ios")]
+        let _submission = ctx.begin_submission();
         cb.commit();
         cb.waitUntilCompleted();
         // SAFETY: the GPU is done with `buf` (waited above) and it holds `bpp * points.len()` shared bytes.

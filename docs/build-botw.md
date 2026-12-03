@@ -70,6 +70,8 @@ The keys file is `<keys>/prod.keys`.
 
 The first build takes a long time. The extract stage reads the 13 GB base game and the shader stage compiles the pipelines. A second build with the same files reuses the extract stage.
 
+To build an unsigned iOS IPA from the same game files, use the [iOS packager](../tools/ios/README.md).
+
 ## Where the app lands
 
 The app is the path you gave with `-o`. Without `-o`, the app is `The Legend of Zelda Breath of the Wild.app` in the folder of the game files. The build writes the app as `<name>.app.partial` first and renames it when all stages are done. A failed build can leave a `.partial` folder. Delete it. The build replaces an old app only when that app was made by `nxb build`. Otherwise it stops.
@@ -89,7 +91,7 @@ The work folder holds the extracted files. You can delete it after the build. A 
 ## What does not work yet
 
 - The build was written without a run on the game files. The first real build can stop at a stage with a named error.
-- `--platform ios` is not supported: nxkit has no iOS host yet. The options of the former engine path (for example `--engine`, `--shaders`, `--companion-app` and `--dump`) do not exist any more and give exit code 2.
+- The options of the former engine path (for example `--engine`, `--shaders`, `--companion-app` and `--dump`) do not exist any more and give exit code 2.
 - A missing pipeline archive is a `[RED]` warning. The game then compiles its pipelines while it runs.
 - The bundle is not sealed. Whether macOS starts it without a seal is not tested.
 - The rules of the title module are the 168 frame-step steps. The screen shape, layout and FOV stubs are not in them. Without them the game keeps its own aspect and field of view.

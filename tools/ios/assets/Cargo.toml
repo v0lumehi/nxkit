@@ -1,0 +1,18 @@
+[package]
+name = "nxkit-ios-assets"
+description = "Build the iOS device guest framework and Metal assets of one prepared nxkit game"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nxkit-host = { path = "../../../crates/nxkit-host" }
+air-lib = { path = "../../../crates/air-lib" }
+nxb-pyjson.workspace = true
+nxb-shader.workspace = true
+nxb-tool.workspace = true
+
+[lints]
+workspace = true

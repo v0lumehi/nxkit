@@ -28,9 +28,9 @@ struct RawTm {
     zone: *const c_char,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const CLOCK_MONOTONIC: c_int = 6;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 const CLOCK_MONOTONIC: c_int = 1;
 
 unsafe extern "C" {

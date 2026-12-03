@@ -1,4 +1,4 @@
-//! The output unit (AUHAL) on the default output device.
+//! The output unit on the default device: AUHAL on macOS and RemoteIO on iOS.
 //!
 //! The unit calls one closure on the device's real-time thread. The first call joins that thread to the `os_workgroup` of
 //! the device, so the scheduler treats it as part of the device's deadline (R20).
@@ -10,14 +10,42 @@
 pub type Fill = Box<dyn FnMut(&mut [f32]) + Send>;
 
 #[cfg(target_vendor = "apple")]
+use objc2_core_audio_types::AudioStreamBasicDescription;
+
+/// The most frames of one callback. A longer request plays silence.
+#[cfg(target_vendor = "apple")]
+pub(super) const MAX_FRAMES: usize = 4096;
+
+/// 48 kHz linear PCM `f32` with `ch` channels, interleaved or one buffer per channel.
+#[cfg(target_vendor = "apple")]
+pub(super) fn format(ch: u32, interleaved: bool) -> AudioStreamBasicDescription {
+    let frame = if interleaved { 4 * ch } else { 4 };
+    AudioStreamBasicDescription {
+        mSampleRate: 48000.0,
+        mFormatID: 0x6c70_636d,
+        mFormatFlags: 1 | 8 | if interleaved { 0 } else { 32 },
+        mBytesPerPacket: frame,
+        mFramesPerPacket: 1,
+        mBytesPerFrame: frame,
+        mChannelsPerFrame: ch,
+        mBitsPerChannel: 32,
+        mReserved: 0,
+    }
+}
+
+#[cfg(target_vendor = "apple")]
 mod imp {
-    use super::Fill;
+    use super::{Fill, MAX_FRAMES, format};
+    #[cfg(not(target_os = "ios"))]
     use crate::sys::spatial::{self, Spatial};
+    #[cfg(not(target_os = "ios"))]
+    use objc2_audio_toolbox::AudioUnitRender;
     use objc2_audio_toolbox::{
         AudioComponentDescription, AudioComponentFindNext, AudioComponentInstance,
         AudioComponentInstanceNew, AudioOutputUnitStart, AudioUnitGetProperty, AudioUnitInitialize,
-        AudioUnitRender, AudioUnitSetProperty,
+        AudioUnitSetProperty,
     };
+    #[cfg(not(target_os = "ios"))]
     use objc2_core_audio::{AudioObjectGetPropertyData, AudioObjectPropertyAddress};
     use objc2_core_audio_types::{AudioBufferList, AudioStreamBasicDescription};
     use std::ffi::c_void;
@@ -28,14 +56,19 @@ mod imp {
     const SCOPE_INPUT: u32 = 1;
     const PROP_STREAM_FORMAT: u32 = 8;
     const PROP_SET_RENDER_CALLBACK: u32 = 23;
+    #[cfg(not(target_os = "ios"))]
     const PROP_CURRENT_DEVICE: u32 = 2000;
     const PROP_OS_WORKGROUP: u32 = 2015;
+    #[cfg(not(target_os = "ios"))]
     const SYSTEM_OBJECT: u32 = 1;
+    #[cfg(not(target_os = "ios"))]
     const SELECTOR_DEFAULT_OUTPUT: u32 = 0x644f_7574;
+    #[cfg(not(target_os = "ios"))]
     const SCOPE_HAL_GLOBAL: u32 = 0x676c_6f62;
 
     unsafe extern "C" {
         fn os_workgroup_join(wg: *mut c_void, token: *mut u64) -> i32;
+        #[cfg(not(target_os = "ios"))]
         fn AudioObjectAddPropertyListener(
             object: u32,
             address: *const AudioObjectPropertyAddress,
@@ -47,6 +80,7 @@ mod imp {
             ) -> i32,
             data: *mut c_void,
         ) -> i32;
+        #[cfg(not(target_os = "ios"))]
         fn AudioObjectSetPropertyData(
             object: u32,
             address: *const AudioObjectPropertyAddress,
@@ -58,16 +92,21 @@ mod imp {
     }
 
     /// `kAudioDevicePropertyBufferFrameSize`.
+    #[cfg(not(target_os = "ios"))]
     const SELECTOR_BUFFER_FRAMES: u32 = 0x6673_697a;
     /// `kAudioDevicePropertyTransportType`.
+    #[cfg(not(target_os = "ios"))]
     const SELECTOR_TRANSPORT: u32 = 0x7472_616e;
     /// `kAudioDeviceProcessorOverload`.
+    #[cfg(not(target_os = "ios"))]
     const SELECTOR_OVERLOAD: u32 = 0x6f76_6572;
 
+    #[cfg(not(target_os = "ios"))]
     static OVERLOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     /// Counts the times the device's IO thread missed its deadline. The listener runs on a notification thread of
     /// Core Audio, not on the IO thread. Each overload is an audible gap, whatever the samples were.
+    #[cfg(not(target_os = "ios"))]
     unsafe extern "C" fn overload(
         _object: u32,
         _n: u32,
@@ -82,6 +121,7 @@ mod imp {
         0
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn device_u32(device: u32, selector: u32) -> Option<u32> {
         let addr = AudioObjectPropertyAddress {
             mSelector: selector,
@@ -105,6 +145,7 @@ mod imp {
 
     /// Logs the transport and the IO buffer of the device, sets the buffer from `NXKIT_AUDIO_DEVICE_FRAMES`, and listens
     /// for overloads of the device.
+    #[cfg(not(target_os = "ios"))]
     fn watch_device(device: u32) {
         if let Some(frames) = crate::settings::settings().device_frames {
             let addr = AudioObjectPropertyAddress {
@@ -161,6 +202,7 @@ mod imp {
     struct Ctx {
         fill: Fill,
         /// The spatial mixer that the callback renders, or null when `fill` plays straight to the device.
+        #[cfg(not(target_os = "ios"))]
         spatial: AudioComponentInstance,
         workgroup: AtomicPtr<c_void>,
         join_status: AtomicI32,
@@ -171,6 +213,8 @@ mod imp {
     /// The running output unit.
     pub struct Output {
         ctx: *const Ctx,
+        #[cfg(target_os = "ios")]
+        unit: AudioComponentInstance,
         mode: &'static str,
     }
 
@@ -210,6 +254,7 @@ mod imp {
     }
 
     /// The callback with spatial audio: the spatial mixer renders into the device's two buffers.
+    #[cfg(not(target_os = "ios"))]
     unsafe extern "C-unwind" fn render_spatial(
         refcon: NonNull<c_void>,
         flags: NonNull<objc2_audio_toolbox::AudioUnitRenderActionFlags>,
@@ -261,6 +306,7 @@ mod imp {
         }
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn default_device() -> Result<u32, String> {
         let addr = AudioObjectPropertyAddress {
             mSelector: SELECTOR_DEFAULT_OUTPUT,
@@ -288,20 +334,32 @@ mod imp {
     }
 
     impl Output {
-        /// Opens the default output device at 48 kHz `f32`, joins its workgroup and starts it. `fill` writes frames of
+        /// Opens the default output at 48 kHz `f32` and starts it on macOS. UIKit controls playback on iOS. `fill` writes frames of
         /// `width` channels: 2, or 6 (5.1), which play as spatial audio where the device has it and are mixed down
         /// to stereo elsewhere.
         pub fn start(fill: Fill, width: usize) -> Result<Output, String> {
+            #[cfg(not(target_os = "ios"))]
             let device = default_device()?;
+            #[cfg(not(target_os = "ios"))]
             watch_device(device);
+            #[cfg(not(target_os = "ios"))]
             let (fill, sp, mode) = if width == 6 {
                 route(device, fill)
             } else {
                 (fill, None, "stereo")
             };
+            #[cfg(target_os = "ios")]
+            let (fill, mode) = if width == 6 {
+                (downmix(fill), "5.1 mixed down to stereo")
+            } else {
+                (fill, "stereo")
+            };
             let desc = AudioComponentDescription {
                 componentType: 0x6175_6f75,
+                #[cfg(not(target_os = "ios"))]
                 componentSubType: 0x6168_616c,
+                #[cfg(target_os = "ios")]
+                componentSubType: 0x7269_6f63, // kAudioUnitSubType_RemoteIO
                 componentManufacturer: 0x6170_706c,
                 componentFlags: 0,
                 componentFlagsMask: 0,
@@ -309,7 +367,7 @@ mod imp {
             // SAFETY: a null start component and a valid description.
             let comp = unsafe { AudioComponentFindNext(std::ptr::null_mut(), &desc) };
             if comp.is_null() {
-                return Err("no HAL output component".to_string());
+                return Err("no output audio component".to_string());
             }
             let mut unit: AudioComponentInstance = std::ptr::null_mut();
             // SAFETY: `comp` is a live component and `unit` receives the instance.
@@ -318,6 +376,7 @@ mod imp {
             })?;
 
             // SAFETY: `device` is 4 bytes, as `CurrentDevice` needs.
+            #[cfg(not(target_os = "ios"))]
             check("set the output device", unsafe {
                 AudioUnitSetProperty(
                     unit,
@@ -329,7 +388,10 @@ mod imp {
                 )
             })?;
             // The spatial mixer renders one buffer per channel.
-            let fmt = spatial::format(2, sp.is_none());
+            #[cfg(not(target_os = "ios"))]
+            let fmt = format(2, sp.is_none());
+            #[cfg(target_os = "ios")]
+            let fmt = format(2, true);
             let fmt_size =
                 u32::try_from(std::mem::size_of::<AudioStreamBasicDescription>()).unwrap_or(40);
             // SAFETY: `fmt` is a complete stream description of `fmt_size` bytes.
@@ -346,12 +408,16 @@ mod imp {
 
             let ctx: &'static mut Ctx = Box::leak(Box::new(Ctx {
                 fill,
+                #[cfg(not(target_os = "ios"))]
                 spatial: sp.as_ref().map_or(std::ptr::null_mut(), |s| s.unit),
                 workgroup: AtomicPtr::new(std::ptr::null_mut()),
                 join_status: AtomicI32::new(i32::MIN),
                 joined: false,
                 token: [0; 8],
             }));
+            #[cfg(target_os = "ios")]
+            let proc_ = render as *const c_void;
+            #[cfg(not(target_os = "ios"))]
             let proc_ = if sp.is_some() {
                 render_spatial as *const c_void
             } else {
@@ -398,13 +464,29 @@ mod imp {
                 );
             }
             // SAFETY: the unit is initialized.
+            #[cfg(not(target_os = "ios"))]
             check("start the output unit", unsafe {
                 AudioOutputUnitStart(unit)
             })?;
             Ok(Output {
                 ctx: std::ptr::from_ref(ctx),
+                #[cfg(target_os = "ios")]
+                unit,
                 mode,
             })
+        }
+
+        #[cfg(target_os = "ios")]
+        pub(crate) fn set_foreground(&self, active: bool) -> Result<(), String> {
+            // SAFETY: the mixer holds its output lock and the initialized RemoteIO unit is live.
+            let status = unsafe {
+                if active {
+                    AudioOutputUnitStart(self.unit)
+                } else {
+                    objc2_audio_toolbox::AudioOutputUnitStop(self.unit)
+                }
+            };
+            check("change RemoteIO activity", status)
         }
 
         /// How the frames reach the device, for the log.
@@ -422,6 +504,7 @@ mod imp {
 
     /// Puts 5.1 frames on `device`: through a spatial mixer where the device has spatial audio, else through the
     /// SDK's stereo downmix. Returns the fill of the device, the mixer and the mode for the log.
+    #[cfg(not(target_os = "ios"))]
     fn route(device: u32, fill: Fill) -> (Fill, Option<Spatial>, &'static str) {
         let head = crate::settings::settings().head_tracking;
         let fill = match spatial::output_type(device) {
@@ -442,9 +525,16 @@ mod imp {
             },
             None => fill,
         };
-        let mut fill = fill;
-        let mut six = vec![0.0f32; spatial::MAX_FRAMES * 6].into_boxed_slice();
-        let down: Fill = Box::new(move |out: &mut [f32]| {
+        (
+            downmix(fill),
+            None,
+            "5.1 mixed down to stereo (the device has no spatial audio)",
+        )
+    }
+
+    fn downmix(mut fill: Fill) -> Fill {
+        let mut six = vec![0.0f32; MAX_FRAMES * 6].into_boxed_slice();
+        Box::new(move |out: &mut [f32]| {
             let n = out.len() / 2;
             if n * 6 > six.len() {
                 out.fill(0.0);
@@ -452,12 +542,7 @@ mod imp {
             }
             fill(&mut six[..n * 6]);
             crate::chans::downmix(&six[..n * 6], out);
-        });
-        (
-            down,
-            None,
-            "5.1 mixed down to stereo (the device has no spatial audio)",
-        )
+        })
     }
 
     /// The layout of `AURenderCallbackStruct`.

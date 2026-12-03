@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use nxkit_hos::{GuestThread, Kernel};
+#[cfg(target_os = "macos")]
 use nxkit_svc_system::TextRequest;
 
 use crate::guestjobs::Jobs;
@@ -229,6 +230,7 @@ fn connected_npad() -> u32 {
 }
 
 /// The software keyboard: the host's text input screen (`textinput.rs`), which the game thread waits for.
+#[cfg(target_os = "macos")]
 fn text_input(req: &TextRequest) -> Option<String> {
     match crate::textinput::ask(req) {
         Ok(answer) => answer,
@@ -257,11 +259,18 @@ pub(crate) fn system_seams() -> nxkit_svc_system::Seams {
     nxkit_svc_system::Seams {
         guest_sym: Some(guestsym::system_lookup),
         hid_connected_npad: Some(connected_npad),
+        #[cfg(target_os = "macos")]
         text_input: Some(text_input),
+        #[cfg(target_os = "ios")]
+        text_input: None,
         native_image_blank: Some(nxkit_svc_video::native_image_blank),
         native_image_free: Some(nxkit_svc_video::native_image_blank_free),
         guest_ns: None,
+        #[cfg(target_os = "macos")]
         execute_program: None,
+        // A single-game UIKit app ends the guest when it asks for another program.
+        #[cfg(target_os = "ios")]
+        execute_program: Some(|_, _| stop::guest_exit(0)),
         nro_load: Some(nro_load),
         nro_unload: Some(nro_unload),
         nro_symbol: Some(nro_symbol),

@@ -5144,6 +5144,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nxkit-ios-assets"
+version = "0.16.12"
+dependencies = [
+ "air-lib",
+ "nxb-pyjson",
+ "nxb-shader",
+ "nxb-tool",
+ "nxkit-host",
+]
+
+[[package]]
 name = "nxkit-ipc"
 version = "0.16.12"
 dependencies = [

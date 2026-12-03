@@ -23,7 +23,9 @@
 //! A library that does not match `game.json` is an error and never a reason to copy (R15). The reason for a fall back
 //! is written to the log.
 
+#[cfg(target_os = "macos")]
 use std::fs::File;
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::FileExt;
 
 use crate::error::{HostError, Result};
@@ -31,8 +33,11 @@ use crate::layout::{self, Layout};
 use crate::macho::{self, Segment as MachSegment};
 use crate::manifest::Game;
 use crate::memory::{self, GuestMemory};
+#[cfg(target_os = "macos")]
 use crate::module::Prot;
-use crate::sys::{self, Dylib, PROT_RW, Reservation};
+#[cfg(target_os = "macos")]
+use crate::sys;
+use crate::sys::{Dylib, PROT_RW, Reservation};
 
 /// How the modules came to their addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,33 +139,10 @@ fn attempt(game: &Game, dylib: &Dylib) -> Result<std::result::Result<Mapped, Str
         macho::verify(m, &segs)?;
     }
     let moved = game.moved(image.slide)?;
-    let floor = segs
-        .iter()
-        .map(|s| {
-            s.vmaddr
-                .wrapping_add_signed(image.slide)
-                .wrapping_add(s.vmsize)
-        })
-        .max()
-        .unwrap_or(0);
-    let layout = layout::plan(&moved, floor)?;
-    if !layout.fits_address_space() {
-        return Ok(Err(format!(
-            "the library at slide {:#x} would end at {:#x}, behind the {:#x} limit of the guest address space",
-            image.slide,
-            layout.all.end(),
-            layout::SPACE_END
-        )));
-    }
-    let tail_len = layout.all.end().saturating_sub(floor);
-    let res = match sys::reserve_tail(layout.all.start, floor, layout.all.end()) {
+    let (layout, res) = match dyld_reservation(&moved, &segs, image.slide)? {
         Ok(r) => r,
-        Err(e) => return Ok(Err(e.to_string())),
+        Err(why) => return Ok(Err(why)),
     };
-    if let Err(e) = fill_gaps(&res, &segs, image.slide, layout.all.start, floor) {
-        let _ = res.unmap(floor, tail_len);
-        return Ok(Err(e.to_string()));
-    }
     if image.slide != 0 {
         eprintln!(
             "nxkit-host: dyld moved the library by {:#x}, the loader relocates the modules",
@@ -172,6 +154,73 @@ fn attempt(game: &Game, dylib: &Dylib) -> Result<std::result::Result<Mapped, Str
         layout,
         res,
     }))
+}
+
+#[cfg(target_os = "macos")]
+fn dyld_reservation(
+    moved: &Game,
+    segs: &[MachSegment],
+    slide: i64,
+) -> Result<std::result::Result<(Layout, Reservation), String>> {
+    let floor = segs
+        .iter()
+        .map(|s| s.vmaddr.wrapping_add_signed(slide).wrapping_add(s.vmsize))
+        .max()
+        .unwrap_or(0);
+    let layout = layout::plan(moved, floor)?;
+    if !layout.fits_address_space() {
+        return Ok(Err(format!(
+            "the library at slide {:#x} would end at {:#x}, behind the {:#x} limit of the guest address space",
+            slide,
+            layout.all.end(),
+            layout::SPACE_END
+        )));
+    }
+    let tail_len = layout.all.end().saturating_sub(floor);
+    let res = match sys::reserve_tail(layout.all.start, floor, layout.all.end()) {
+        Ok(r) => r,
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    if let Err(e) = fill_gaps(&res, segs, slide, layout.all.start, floor) {
+        let _ = res.unmap(floor, tail_len);
+        return Ok(Err(e.to_string()));
+    }
+    Ok(Ok((layout, res)))
+}
+
+#[cfg(target_os = "ios")]
+fn dyld_reservation(
+    moved: &Game,
+    segs: &[MachSegment],
+    slide: i64,
+) -> Result<std::result::Result<(Layout, Reservation), String>> {
+    let mut heaps = segs.iter().filter(|segment| segment.name == "__NX_HEAP");
+    let heap = heaps
+        .next()
+        .ok_or_else(|| HostError::Memory("missing __NX_HEAP".into()))?;
+    let start = heap
+        .vmaddr
+        .checked_add_signed(slide)
+        .ok_or_else(|| HostError::Memory("invalid __NX_HEAP slide".into()))?;
+    let end = start
+        .checked_add(heap.vmsize)
+        .ok_or_else(|| HostError::Memory("invalid __NX_HEAP size".into()))?;
+    let layout = layout::plan(moved, start)?;
+    if heaps.next().is_some()
+        || heap.filesize != 0
+        || heap.initprot != (macho::PROT_READ | macho::PROT_WRITE)
+        || layout.tls.start != start
+        || layout.all.end() > end
+        || !layout.fits_address_space()
+    {
+        return Err(HostError::Memory(
+            "the device framework needs a writable zero-fill __NX_HEAP covering the guest layout"
+                .into(),
+        ));
+    }
+    let res = Reservation::dyld_view(&layout);
+    fill_gaps(&res, segs, slide, layout.all.start, start)?;
+    Ok(Ok((layout, res)))
 }
 
 fn via_dylib(game: &Game) -> Result<std::result::Result<(Mapped, Dylib), String>> {
@@ -192,6 +241,7 @@ fn via_dylib(game: &Game) -> Result<std::result::Result<(Mapped, Dylib), String>
     }
 }
 
+#[cfg(target_os = "macos")]
 fn reserve_fixed_below(
     from: u64,
     len: u64,
@@ -224,6 +274,7 @@ fn reserve_fixed_below(
 /// Reserves the whole guest range below `SPACE_END` and returns the game moved to where the system gave it, with its
 /// layout. The preferred address is tried first, if its range fits. Then the system address and fixed aligned slots
 /// below `SPACE_END` are tried. The slide is a multiple of `REGION_ALIGN`, so the regions keep their alignment.
+#[cfg(target_os = "macos")]
 pub fn reserve_guest(game: &Game) -> Result<(Reservation, Game, Layout)> {
     let wanted = layout::plan(game, 0)?;
     let (start, len) = (wanted.all.start, wanted.all.len);
@@ -284,6 +335,7 @@ pub fn reserve_guest(game: &Game) -> Result<(Reservation, Game, Layout)> {
 }
 
 /// The library file, its segments and where its code signature is.
+#[cfg(target_os = "macos")]
 struct CodeFile {
     file: File,
     segs: Vec<MachSegment>,
@@ -292,6 +344,7 @@ struct CodeFile {
 
 /// Opens the library, reads its load commands and checks every segment of every module against `game.json`. A
 /// library that is missing, not signed or different from `game.json` is an error (R15).
+#[cfg(target_os = "macos")]
 fn open_code_file(game: &Game) -> Result<CodeFile> {
     let path = game.path(&game.dylib);
     let missing = |e: std::io::Error| {
@@ -322,6 +375,7 @@ fn open_code_file(game: &Game) -> Result<CodeFile> {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn via_file_map(game: &Game, images: &[Vec<u8>]) -> Result<Mapped> {
     let code = open_code_file(game)?;
     sys::add_file_signature(&code.file, code.sig.0, code.sig.1).map_err(|e| {
@@ -380,23 +434,28 @@ pub fn place(game: &Game) -> Result<Placed> {
         }
         Err(reason) => reason,
     };
-    eprintln!(
-        "nxkit-host: not using {} ({reason}), copying the data segments and mapping the code from {} instead",
-        game.dylib.display(),
-        game.dylib.display()
-    );
-    let m = via_file_map(game, &images)?;
-    let mem = memory::init(m.layout, m.res)?;
-    Ok(Placed {
-        game: m.game,
-        placement: Placement::FileMap,
-        dylib: None,
-        mem,
-        images,
-    })
+    #[cfg(target_os = "ios")]
+    return Err(HostError::Load(reason));
+    #[cfg(target_os = "macos")]
+    {
+        eprintln!(
+            "nxkit-host: not using {} ({reason}), copying the data segments and mapping the code from {} instead",
+            game.dylib.display(),
+            game.dylib.display()
+        );
+        let m = via_file_map(game, &images)?;
+        let mem = memory::init(m.layout, m.res)?;
+        Ok(Placed {
+            game: m.game,
+            placement: Placement::FileMap,
+            dylib: None,
+            mem,
+            images,
+        })
+    }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
 

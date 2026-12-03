@@ -1,7 +1,7 @@
 # Pipeline stages
 
 This document gives the stages of `nxb build`: extract, split, rewrite, shader step, pipeline archive and the bundle, and the
-signer. `nxb` builds only the app of a game that has a title module, with `nxkit-host` as its program. Each stage is a pure data change.
+signer. `nxb` builds a Mac app with `nxkit-host` as its program. A game without a title module needs `--auto-analyze`. Each stage is a pure data change.
 The acceptance rule is byte identity with stored expected output.
 
 ## Scope
@@ -18,8 +18,7 @@ These stages are in `nxb`:
 For the timings, refer to [benchmarks.md](benchmarks.md). These items are not in scope:
 
 - a replacement of `metal-tt`, `metal-pack` or `clang`
-- an iOS app (nxkit has no iOS host yet)
-- a game without a title module
+- iOS packaging, which the [iOS packager](../tools/ios/README.md) handles after the Mac build
 - a change of the host file formats (`DMROMFS1`, package records, `romfs.id`, `prebuilt.tsv`)
 - network access
 
@@ -205,9 +204,8 @@ The tests in `tests/oracle.rs` compare the output with `codesign` for many Mach-
 ## `nxb build`: inputs, options and exit codes
 
 `nxb build` is the one command for the full build. The first argument is a folder of packages or a `.nup` file.
-`nxb help build` shows the usage. Only a game that has a title module is built, and the result is an app with `nxkit-host` as its program.
-A game without a title module stops with exit code 4. `--platform` takes `mac` or `mac-app` (the same app, `mac` is the default).
-`--platform ios` is not supported: nxkit has no iOS host yet.
+`nxb help build` shows the usage. Use `--auto-analyze` for a game without a title module.
+`--platform` takes `mac` or `mac-app` (the same app, `mac` is the default). For iOS, prepare the NVN game with `NXB_KEEP_MSL=1`, then run `tools/ios/build-ipa.sh` on the resulting app.
 
 | input | how to give it | test condition |
 |---|---|---|

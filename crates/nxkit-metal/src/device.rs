@@ -27,6 +27,10 @@ struct Inner {
     residency_dirty: AtomicBool,
     // The residency set is not safe for concurrent changes, and a texture can drop on a Metal thread.
     residency_lock: Mutex<()>,
+    #[cfg(target_os = "ios")]
+    foreground: Mutex<bool>,
+    #[cfg(target_os = "ios")]
+    resumed: std::sync::Condvar,
 }
 
 // SAFETY: the device, queue and compiler are documented as thread safe. All changes of the residency set
@@ -52,6 +56,17 @@ impl Context {
         Self::with_device(device)
     }
 
+    /// Creates the device for an iOS scene that is still preparing its game. Only the active scene opens the queue.
+    #[cfg(target_os = "ios")]
+    pub fn for_pending_scene() -> Result<Self> {
+        let ctx = Self::system_default()?;
+        *ctx.inner
+            .foreground
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+        Ok(ctx)
+    }
+
     pub(crate) fn with_device(device: RawDevice) -> Result<Self> {
         let queue = device.newMTL4CommandQueue().ok_or(MetalError::NoDevice(
             "the device has no Metal 4 command queue",
@@ -70,9 +85,60 @@ impl Context {
                 compiler,
                 residency,
                 residency_lock: Mutex::new(()),
+                #[cfg(target_os = "ios")]
+                foreground: Mutex::new(true),
+                #[cfg(target_os = "ios")]
+                resumed: std::sync::Condvar::new(),
                 residency_dirty: AtomicBool::new(false),
             }),
         })
+    }
+
+    /// Serializes queue commits with the UIKit transition to the background.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn begin_submission(&self) -> std::sync::MutexGuard<'_, bool> {
+        let active = self
+            .inner
+            .foreground
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.inner
+            .resumed
+            .wait_while(active, |active| !*active)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Stops new commits and waits for work already on this queue, or releases the waiting submitters.
+    #[cfg(target_os = "ios")]
+    pub fn set_foreground(&self, active: bool) -> Result<()> {
+        use objc2_metal::MTLSharedEvent;
+
+        let mut foreground = self
+            .inner
+            .foreground
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *foreground == active {
+            return Ok(());
+        }
+        *foreground = active;
+        if active {
+            self.inner.resumed.notify_all();
+            return Ok(());
+        }
+        let fence = self
+            .device()
+            .newSharedEvent()
+            .ok_or(MetalError::Invalid("no background fence"))?;
+        self.queue()
+            .signalEvent_value(ProtocolObject::from_ref(&*fence), 1);
+        drop(foreground);
+        if !fence.waitUntilSignaledValue_timeoutMS(1, 1000) {
+            return Err(MetalError::Invalid(
+                "the GPU did not finish before backgrounding",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn device(&self) -> &RawDevice {

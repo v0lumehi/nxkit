@@ -6,16 +6,14 @@
 //! the player and, with `NXKIT_HEAD_TRACKING=1`, the head tracking of AirPods. The output unit pulls the mixer in its
 //! callback, and the mixer pulls the frames in its input callback on the same thread.
 
-use super::au::Fill;
+use super::au::{Fill, MAX_FRAMES, format};
 use objc2_audio_toolbox::{
     AudioComponentDescription, AudioComponentFindNext, AudioComponentInstance,
     AudioComponentInstanceDispose, AudioUnitInitialize, AudioUnitRenderActionFlags,
     AudioUnitSetProperty,
 };
 use objc2_core_audio::{AudioObjectGetPropertyData, AudioObjectPropertyAddress};
-use objc2_core_audio_types::{
-    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
-};
+use objc2_core_audio_types::{AudioBuffer, AudioBufferList, AudioTimeStamp};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
@@ -38,29 +36,10 @@ const HRTF_AUTO: u32 = 2;
 const LAYOUT_5_1: u32 = (121 << 16) | 6;
 const LAYOUT_STEREO: u32 = (101 << 16) | 2;
 
-/// The most frames of one callback. A longer request plays silence.
-pub const MAX_FRAMES: usize = 4096;
-
 /// `kSpatialMixerOutputType_Headphones`.
 pub const HEADPHONES: u32 = 1;
 /// `kSpatialMixerOutputType_BuiltInSpeakers`.
 pub const SPEAKERS: u32 = 2;
-
-/// 48 kHz linear PCM `f32` with `ch` channels, interleaved or one buffer per channel.
-pub fn format(ch: u32, interleaved: bool) -> AudioStreamBasicDescription {
-    let frame = if interleaved { 4 * ch } else { 4 };
-    AudioStreamBasicDescription {
-        mSampleRate: 48000.0,
-        mFormatID: 0x6c70_636d,
-        mFormatFlags: 1 | 8 | if interleaved { 0 } else { 32 },
-        mBytesPerPacket: frame,
-        mFramesPerPacket: 1,
-        mBytesPerFrame: frame,
-        mChannelsPerFrame: ch,
-        mBitsPerChannel: 32,
-        mReserved: 0,
-    }
-}
 
 fn check(what: &str, status: i32) -> Result<(), String> {
     if status == 0 {

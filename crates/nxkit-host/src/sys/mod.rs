@@ -3,40 +3,71 @@
 //! The rest of the host sees safe types. A [`Reservation`] checks every address against its own range before it
 //! touches memory.
 
+#[cfg(target_os = "macos")]
 pub mod allocspy;
+#[cfg(target_os = "macos")]
 pub mod appkit;
+#[cfg(target_os = "macos")]
 pub mod crashsig;
 mod dylib;
+#[cfg(target_os = "macos")]
 pub mod exitflush;
+#[cfg(target_os = "macos")]
+mod filemap;
+#[cfg(target_os = "macos")]
 mod font;
+#[cfg(target_os = "macos")]
 mod fullscreen;
+#[cfg(target_os = "macos")]
 pub mod homepreview;
+#[cfg(target_os = "macos")]
 mod homeui;
+#[cfg(target_os = "macos")]
 mod homeviews;
+#[cfg(target_os = "macos")]
 pub(crate) mod hud;
 mod kernel;
+#[cfg(target_os = "macos")]
 mod keyboardviews;
+#[cfg(target_os = "macos")]
 pub mod loading;
+#[cfg(target_os = "macos")]
 pub mod logpipe;
+#[cfg(target_os = "macos")]
 mod look;
+#[cfg(target_os = "macos")]
 mod mouse;
+#[cfg(target_os = "macos")]
 mod notify;
+#[cfg(target_os = "macos")]
 pub mod paging;
+#[cfg(target_os = "macos")]
 pub mod patchlib;
+#[cfg(target_os = "macos")]
 mod pointer;
+#[cfg(target_os = "macos")]
 mod prefs;
+#[cfg(target_os = "macos")]
 mod present;
+#[cfg(target_os = "macos")]
 pub mod rlimit;
+#[cfg(target_os = "macos")]
 mod screen;
+#[cfg(target_os = "macos")]
 mod stophooks;
+#[cfg(target_os = "macos")]
 mod textinputui;
+#[cfg(target_os = "macos")]
 pub mod vm;
 
 pub use dylib::{Dylib, Image};
+#[cfg(target_os = "macos")]
+pub use filemap::add_file_signature;
 pub use kernel::*;
 
 /// Adds the saved choices of the player from the preferences of the app to `env` (`hostenv::with_saved`) and logs
 /// them. A run outside an app bundle has none.
+#[cfg(target_os = "macos")]
 pub fn saved_choices(env: &mut nxkit_abi::env::Env) {
     let Some(prefs) = prefs::Prefs::of_app() else {
         return;
@@ -47,6 +78,7 @@ pub fn saved_choices(env: &mut nxkit_abi::env::Env) {
 }
 
 /// The game's picture shows something: an overlay window may show (`present.rs`). Any thread.
+#[cfg(target_os = "macos")]
 pub fn present_picture_done() {
     present::picture_done();
 }
@@ -62,8 +94,6 @@ pub fn preferred_languages() -> Vec<String> {
 }
 
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::fs::File;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 
@@ -82,12 +112,13 @@ pub const PROT_RW: i32 = 3;
 pub const PROT_RX: i32 = 5;
 
 const MAP_PRIVATE: c_int = 0x2;
+#[cfg(target_os = "macos")]
 const MAP_FIXED: c_int = 0x10;
 const MAP_NORESERVE: c_int = 0x40;
-const F_ADDFILESIGS_RETURN: c_int = 97;
 const MAP_ANON: c_int = 0x1000;
 const RTLD_NOW: c_int = 2;
 const RTLD_LOCAL: c_int = 4;
+#[cfg(target_os = "macos")]
 const VM_FLAGS_FIXED: c_int = 0;
 
 unsafe extern "C" {
@@ -102,10 +133,10 @@ unsafe extern "C" {
     fn munmap(addr: *mut c_void, len: usize) -> c_int;
     fn mprotect(addr: *mut c_void, len: usize, prot: c_int) -> c_int;
     fn mlock(addr: *const c_void, len: usize) -> c_int;
-    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
     fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
     fn dlerror() -> *const c_char;
+    #[cfg(target_os = "macos")]
     fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
     fn _dyld_image_count() -> u32;
     fn _dyld_get_image_name(index: u32) -> *const c_char;
@@ -115,6 +146,7 @@ unsafe extern "C" {
     -> c_int;
     fn pthread_setspecific(key: usize, value: *const c_void) -> c_int;
     fn pthread_getspecific(key: usize) -> *mut c_void;
+    #[cfg(target_os = "macos")]
     fn mach_vm_allocate(task: u32, addr: *mut u64, size: u64, flags: c_int) -> c_int;
     fn mach_vm_deallocate(task: u32, addr: u64, size: u64) -> c_int;
     static mach_task_self_: u32;
@@ -140,6 +172,15 @@ pub struct Reservation {
 }
 
 impl Reservation {
+    /// Views the verified guest segments and zero-fill tail of the live device framework.
+    #[cfg(target_os = "ios")]
+    pub(crate) fn dyld_view(layout: &Layout) -> Self {
+        Self {
+            base: layout.all.start,
+            len: layout.all.len,
+        }
+    }
+
     /// The first address.
     pub fn base(&self) -> u64 {
         self.base
@@ -213,32 +254,6 @@ impl Reservation {
                 "{addr:#x} is taken, the system gave {:#x}",
                 got as usize
             )));
-        }
-        Ok(())
-    }
-
-    /// Maps a range of a signed file read and execute over the reservation, with `MAP_FIXED`. macOS arm64 does not
-    /// run code in anonymous pages, so code runs only from file pages whose signature the system has seen
-    /// ([`add_file_signature`]). The pages that were there are replaced, so this must come before the GPU buffer is
-    /// created. `offset` and `len` are multiples of the page size.
-    pub fn map_file_exec(&self, addr: u64, len: u64, file: &File, offset: u64) -> Result<()> {
-        let p = self.check(addr, len)?;
-        let off = i64::try_from(offset)
-            .map_err(|_| HostError::Memory(format!("file offset {offset:#x} is too big")))?;
-        // SAFETY: the range lies inside the reservation, which this process owns. `MAP_FIXED` replaces the anonymous
-        // pages there on purpose, and nothing uses them yet.
-        let got = unsafe {
-            mmap(
-                p,
-                len as usize,
-                PROT_RX,
-                MAP_PRIVATE | MAP_FIXED,
-                file.as_raw_fd(),
-                off,
-            )
-        };
-        if got == map_failed() {
-            return Err(mem_err("mmap of the code", errno()));
         }
         Ok(())
     }
@@ -320,44 +335,6 @@ impl Reservation {
             HostError::Memory(format!("the guest space over {start:#x} + {len:#x}: {e}"))
         })
     }
-}
-
-/// The argument of `fcntl(F_ADDFILESIGS_RETURN)`, `fsignatures_t` of `<sys/fcntl.h>`. The last fields are for
-/// `F_ADDFILESIGS_INFO` and stay zero.
-#[repr(C)]
-struct FSignatures {
-    file_start: u64,
-    blob_start: *mut c_void,
-    blob_size: usize,
-    signatures_size: usize,
-    cdhash: [u8; 20],
-    hash_type: c_int,
-}
-
-/// Tells the system where the code signature of a file is, so that it runs pages that it maps from the file. The blob
-/// is at `blob_off` in the file and has `blob_size` bytes. Call it once before the first `map_file_exec`.
-pub fn add_file_signature(file: &File, blob_off: u64, blob_size: u64) -> Result<()> {
-    let mut sig = FSignatures {
-        file_start: 0,
-        blob_start: blob_off as usize as *mut c_void,
-        blob_size: blob_size as usize,
-        signatures_size: 0,
-        cdhash: [0; 20],
-        hash_type: 0,
-    };
-    // SAFETY: `sig` is a valid `fsignatures_t` that outlives the call. The kernel reads the blob from the file at the
-    // offset in `blob_start` and does not read memory at that value.
-    if unsafe {
-        fcntl(
-            file.as_raw_fd(),
-            F_ADDFILESIGS_RETURN,
-            &mut sig as *mut FSignatures,
-        )
-    } != 0
-    {
-        return Err(mem_err("fcntl F_ADDFILESIGS_RETURN", errno()));
-    }
-    Ok(())
 }
 
 /// Reserves `[tail_start, end)` as address space (read and write, no commit), behind an image that dyld mapped, and returns a view
@@ -478,6 +455,7 @@ pub fn map_hint(addr: u64, len: u64, prot: i32) -> Result<u64> {
 
 /// Maps anonymous memory at `addr` with `MAP_FIXED`. It replaces what is there. Only the probe uses it, on ranges that
 /// it knows to be free.
+#[cfg(target_os = "macos")]
 pub fn map_fixed(addr: u64, len: u64) -> Result<()> {
     let flags = MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | MAP_FIXED;
     let p = addr as usize as *mut c_void;
@@ -489,6 +467,7 @@ pub fn map_fixed(addr: u64, len: u64) -> Result<()> {
 }
 
 /// Allocates at `addr` with `mach_vm_allocate` and `VM_FLAGS_FIXED`. It fails when the range is not free.
+#[cfg(target_os = "macos")]
 pub fn mach_allocate_fixed(addr: u64, len: u64) -> Result<()> {
     let mut a = addr;
     // SAFETY: `a` is a valid pointer and `VM_FLAGS_FIXED` never replaces a mapping.
@@ -502,6 +481,7 @@ pub fn mach_allocate_fixed(addr: u64, len: u64) -> Result<()> {
 }
 
 /// Reserves a free range at `addr` using `VM_FLAGS_FIXED`, then applies `MAP_NORESERVE`.
+#[cfg(target_os = "macos")]
 pub fn reserve_fixed(addr: u64, len: u64) -> Result<Reservation> {
     mach_allocate_fixed(addr, len)?;
     let r = Reservation { base: addr, len };

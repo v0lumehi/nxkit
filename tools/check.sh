@@ -25,6 +25,8 @@ run_clippy() {
 }
 
 run_test() {
+  step "iOS package staging"
+  sh tools/ios/test-package.sh
   step "tests"
   cargo test --workspace --locked --offline --no-fail-fast
 }

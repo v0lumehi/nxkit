@@ -1,11 +1,12 @@
-//! Process stop. Any thread asks, the main thread ends the application, and a watchdog ends the process when that
-//! does not happen.
+//! Any thread can request a stop. The macOS window closes with a watchdog as a fallback. On iOS, UIKit stays
+//! available after the guest stops.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
 
 /// How long the application gets to stop before the watchdog ends the process.
+#[cfg(not(target_os = "ios"))]
 const GRACE: Duration = Duration::from_secs(5);
 
 fn cell() -> &'static Arc<AtomicBool> {
@@ -23,12 +24,13 @@ pub fn requested() -> bool {
     cell().load(Ordering::Acquire)
 }
 
-/// Asks the host to stop. The reason goes to stderr. The first call arms the watchdog.
+/// Asks the host to stop and logs the reason. Outside iOS the first call also arms the watchdog.
 pub fn request(why: &str) {
     static ARM: Once = Once::new();
     ARM.call_once(|| {
         eprintln!("nxkit-host: stopping, {why}");
         cell().store(true, Ordering::Release);
+        #[cfg(not(target_os = "ios"))]
         std::thread::spawn(|| {
             std::thread::sleep(GRACE);
             eprintln!(
@@ -40,8 +42,21 @@ pub fn request(why: &str) {
     });
 }
 
-/// Stops the calling thread for good. The process ends from the main thread.
+/// Ends the calling guest thread while UIKit keeps ownership of the app lifecycle.
+#[cfg(target_os = "ios")]
+pub(crate) extern "C" fn guest_exit(code: u32) {
+    request(&format!("guest exited with status {code}"));
+    park_forever();
+}
+
+/// Parks the calling thread until the process ends. On macOS the window closes after a stop request, with a
+/// watchdog as a fallback. On iOS the guest thread stays parked while UIKit runs. Calling this on the UIKit
+/// main thread aborts the process.
 pub fn park_forever() -> ! {
+    #[cfg(target_os = "ios")]
+    if objc2::MainThreadMarker::new().is_some() {
+        fatal("cannot park the UIKit main thread");
+    }
     loop {
         std::thread::sleep(Duration::from_secs(3600));
     }
@@ -75,6 +90,12 @@ fn log_error_in_home(home: &std::path::Path, message: &str) {
 /// Ends the process with an error message. Used where the host cannot go on and cannot return an error (R15).
 pub fn fatal(message: &str) -> ! {
     log_error(message);
+    #[cfg(target_os = "ios")]
+    {
+        eprintln!("nxkit-host: fatal: {message}");
+        std::process::abort();
+    }
+    #[cfg(not(target_os = "ios"))]
     tool_fatal(message)
 }
 

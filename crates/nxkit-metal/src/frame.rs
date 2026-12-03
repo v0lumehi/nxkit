@@ -304,11 +304,15 @@ impl Frame {
         let opts = MTL4CommitOptions::new();
         opts.addFeedbackHandler(&handler);
         self.done.set_pending();
+        if self.drawable.is_some()
+            && let Some(h) = &self.hooks
+        {
+            h.before_present(number);
+        }
+        #[cfg(target_os = "ios")]
+        let _submission = self.ctx.begin_submission();
         let queue = self.ctx.queue();
         if let Some(p) = &self.drawable {
-            if let Some(h) = &self.hooks {
-                h.before_present(number);
-            }
             queue.waitForDrawable(&p.drawable);
         }
         let ptr: NonNull<ProtocolObject<dyn MTL4CommandBuffer>> = NonNull::from(&**self.cb.raw());

@@ -62,7 +62,7 @@ pub(crate) fn six_axis_bytes(d: &SixAxisData, sampling: i64) -> [u8; SIX_AXIS_ST
 /// Everything the service knows.
 pub(crate) struct Input {
     pub(crate) config: Config,
-    bindings: Bindings,
+    pub(super) bindings: Bindings,
     map: MotionMap,
     platform: Platform,
     slots: Slots,

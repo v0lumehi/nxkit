@@ -83,6 +83,16 @@ pub fn init(config: &Config) {
     MOUSE_CAPTURE.store(config.keyboard && config.mouse_capture, Ordering::Relaxed);
 }
 
+/// Snapshot of the mapped physical keys for the UIKit scene, taken before the guest starts.
+#[cfg(target_os = "ios")]
+pub fn gameplay_keys() -> Vec<u8> {
+    let Some(input) = INPUT.get() else {
+        return Vec::new();
+    };
+    let input = input.lock().unwrap_or_else(PoisonError::into_inner);
+    input.bindings.gameplay_keys(input.config.keyboard)
+}
+
 /// The messages of the `(key, action)` pairs of [`Config::binds`] that do not parse. The service skips them.
 pub fn bind_errors(pairs: &[(String, String)]) -> Vec<String> {
     bind::Bindings::pc().rebind_all(pairs)

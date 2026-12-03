@@ -116,7 +116,8 @@ nxb build "<folder with the game files>" -k <prod.keys> --platform mac \
 - `--dry-run` prints the plan and writes nothing. Check it first.
 - A Switch 2 package needs `--nup <file>` and no keys.
 - `nxb` builds only nxkit apps, with `nxkit-host` as their program. A game without a title module needs
-  `--auto-analyze`. There is no iOS build, no `--engine` and no Python.
+  `--auto-analyze`. The build has no `--engine` option or Python dependency.
+- For an unsigned iPhone or iPad IPA, build one NVN game with [`tools/ios/build-game-ipa.sh`](tools/ios/README.md).
 - Ocarina of Time can keep a fixed render scale: `--resource-patch resolution-scale=<0..1>`.
 - The work folder takes many GB. A second build with the same files reuses the finished stages. After a change of the
   translator, only the shaders whose MSL changed compile again (refer to [docs/early-cutoff.md](docs/early-cutoff.md)).

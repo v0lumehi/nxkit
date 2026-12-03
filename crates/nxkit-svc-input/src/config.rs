@@ -192,6 +192,23 @@ mod tests {
     }
 
     #[test]
+    fn responder_keys_follow_the_effective_keyboard_bindings() {
+        use crate::keys::usage;
+        let c = Config {
+            key_map: KeyMap::parse("A=40").unwrap(),
+            binds: vec![("w".into(), "none".into()), ("v".into(), "a".into())],
+            ..Config::default()
+        };
+        let bindings = c.bindings();
+        let keys = bindings.gameplay_keys(true);
+        assert!(keys.contains(&usage::letter(b'k')) && keys.contains(&usage::letter(b'v')));
+        assert!(keys.contains(&usage::UP));
+        assert!(!keys.contains(&usage::letter(b'e')) && !keys.contains(&usage::letter(b'w')));
+        assert!(!keys.contains(&usage::letter(b'b')));
+        assert!(bindings.gameplay_keys(false).is_empty());
+    }
+
+    #[test]
     fn binds_change_the_pc_layout() {
         use crate::bind::{Action, Source};
         use crate::keys::usage;

@@ -236,6 +236,21 @@ impl Bindings {
         Bindings { list }
     }
 
+    /// Keyboard usages with a gameplay action after all remaps have been applied.
+    #[cfg(any(target_os = "ios", test))]
+    pub(crate) fn gameplay_keys(&self, keyboard: bool) -> Vec<u8> {
+        if !keyboard {
+            return Vec::new();
+        }
+        self.list
+            .iter()
+            .filter_map(|(source, _)| match source {
+                Source::Key(key) => Some(*key),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The action of a source.
     #[cfg(test)]
     pub(crate) fn get(&self, source: Source) -> Option<Action> {

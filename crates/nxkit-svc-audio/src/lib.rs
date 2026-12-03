@@ -100,3 +100,9 @@ pub fn services() -> Vec<Named> {
         },
     ]
 }
+
+/// Starts or stops the mixer output with the UIKit scene.
+#[cfg(target_os = "ios")]
+pub fn set_foreground(active: bool) -> Result<(), String> {
+    engine::mixer().set_foreground(active)
+}

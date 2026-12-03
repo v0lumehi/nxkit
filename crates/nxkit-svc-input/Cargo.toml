@@ -14,7 +14,7 @@ in_v = false
 [dependencies]
 nxkit-abi = { workspace = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = { workspace = true, features = ["std"] }
 objc2-core-foundation = { workspace = true, features = ["std", "CFBase", "CFDictionary", "CFNumber", "CFString"] }
 objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSEnumerator", "NSError", "NSSet", "NSString"] }
@@ -35,8 +35,6 @@ objc2-game-controller = { workspace = true, features = [
     "GCKeyboard",
     "GCKeyboardInput",
     "GCMotion",
-    "GCMouse",
-    "GCMouseInput",
     "GCPhysicalInputProfile",
 ] }
 objc2-core-haptics = { workspace = true, features = [
@@ -47,6 +45,9 @@ objc2-core-haptics = { workspace = true, features = [
     "CHHapticPattern",
     "CHHapticPatternPlayer",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-game-controller = { workspace = true, features = ["GCMouse", "GCMouseInput"] }
 
 # Not `workspace = true`: `unsafe` is denied for the crate and allowed in one module, `sys`, which calls GameController,
 # Core Haptics and IOKit.

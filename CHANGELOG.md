@@ -4,6 +4,15 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+### Added
+
+- Games that load NRO modules with `nn::ro::LoadModule` run them instead of stopping with "system seam nro_load is not wired" (R76, #136, #107). `nxb build` finds every RomFS file with the `NRO0` magic, rewrites it like the ExeFS modules as `nro<n>` and places it in `nxgame.dylib`. `game.json` gives its SHA-256 (`nro`) and its RomFS path (`nro_path`). At run time `nxkit-host` finds the module by the SHA-256 of the image, copies its data again, applies its relocations and imports, fills the pending import slots of the loaded modules, publishes its exports to the symbol lookup, and runs `DT_INIT`. `UnloadModule` runs `DT_FINI` and unbinds the module. An ExeFS import that only an NRO exports is 0 until that NRO loads, so Village in the Shade's `main` starts. An NRO that is only inside an archive of the game is not found, and its load fails with the hash in the log. Checked with a synthetic NRO in tests, not in a game.
+
+### Changed
+
+- `nxkit-svc-system`: the seam `nro_load` returns `NroLoaded` (the token and the `DT_INIT` address), and the new seam `nro_fini` gives the `DT_FINI` address. `nn::ro::LoadModule` and `UnloadModule` run them on the calling thread.
+- `nxkit-host`: the binding of one module (relocations, imports, services) is in `bind.rs`, shared by the loader and the NRO loader.
+
 ### Fixed
 
 - `nxb-extract`: give the CRA archive planner the `*.nro` files of the RomFS again. Since nxb builds only nxkit apps it got no NROs, so every CRA archive (Camelot's games) stopped the build with "a CRA archive, and no NRO holds its file table". An archive takes its table only from an NRO of its own version (#120).

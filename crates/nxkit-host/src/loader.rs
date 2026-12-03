@@ -12,23 +12,28 @@
 //! lists it in `settings.optional_imports`. The slot of an import gets the address plus the addend. The relocation
 //! plan and the import list must cover the same slots: a count that differs stops the load. Then the thread-specific
 //! data is checked and the gates are installed. Last, the `sdk` module tells which console the game was built for
-//! (`find_platform`).
+//! (`find_platform`). The binding itself is in `bind.rs`, which `nro.rs` uses too.
+//!
+//! An NRO module of the RomFS (R76) gets its bss, its key page and its gates here, and nothing else: `nro.rs` binds it
+//! when the game loads it. An import that nothing provides at the start, but that an NRO module exports, gets 0 and is
+//! a pending slot that `nro.rs` fills.
 
 use std::collections::{HashMap, HashSet};
 
 use nxkit_abi::platform::{self, Platform};
-use nxkit_rt::{Entry, entries_for, find_big_in, find_in};
+use nxkit_rt::entries_for;
 
-use crate::bigstack;
+use crate::bind::{self, ImportSource, Services};
 use crate::error::{HostError, Result};
 use crate::gate;
 use crate::gates::{self, GateTable};
+use crate::guestsym;
 use crate::layout::PAGE;
 use crate::manifest::{self, Game, Import, Slot};
 use crate::memory::GuestMemory;
-use crate::module::{Module, Prot};
+use crate::module::Module;
+use crate::nro;
 use crate::place::{Placed, Placement};
-use crate::reloc;
 use crate::seams;
 use crate::sys::{self, Dylib, PROT_R};
 use crate::thread::{self, Keys};
@@ -74,6 +79,9 @@ fn read_lists(game: &Game) -> Result<Vec<Lists>> {
 fn collect_exports(game: &Game, lists: &[Lists]) -> HashMap<String, u64> {
     let mut out = HashMap::new();
     for (m, l) in game.modules.iter().zip(lists) {
+        if m.nro.is_some() {
+            continue;
+        }
         for s in &l.exports {
             out.entry(s.name.clone()).or_insert(m.base + s.slot);
         }
@@ -83,28 +91,14 @@ fn collect_exports(game: &Game, lists: &[Lists]) -> HashMap<String, u64> {
 
 /// Finds what an import or a relocation needs.
 struct Resolver<'a> {
-    /// The functions of the runtime for the graphics API of the game.
-    table: &'static [Entry],
-    mask: u64,
+    services: &'a Services,
     exports: &'a HashMap<String, u64>,
-    big: &'a HashSet<String>,
 }
 
 impl Resolver<'_> {
-    /// The function of a service. One that is in `big` is reached through a big-stack stub.
-    fn service(&self, name: &str) -> Result<Option<u64>> {
-        if self.big.contains(name) {
-            return match find_big_in(self.table, self.mask, name.as_bytes()) {
-                Some(a) => bigstack::wrap(a as u64).map(Some),
-                None => Ok(None),
-            };
-        }
-        Ok(find_in(self.table, self.mask, name.as_bytes()).map(|a| a as u64))
-    }
-
     /// A service function, or else an export of a module.
     fn find(&self, name: &str) -> Result<Option<u64>> {
-        match self.service(name)? {
+        match self.services.find(name)? {
             Some(a) => Ok(Some(a)),
             None => Ok(self.exports.get(name).copied()),
         }
@@ -156,97 +150,6 @@ fn fill_key_page(mem: &GuestMemory, m: &Module, keys: &Keys) -> Result<()> {
     mem.res.zero(page, PAGE)?;
     for (i, k) in keys.in_page_order().iter().enumerate() {
         mem.res.write_u64(page + 8 * i as u64, 8 * *k as u64)?;
-    }
-    Ok(())
-}
-
-/// Applies the relocations of the image. It returns how many of them name an undefined symbol, and the `DT_INIT`
-/// function of the module.
-fn apply_relocations(
-    mem: &GuestMemory,
-    m: &Module,
-    image: &[u8],
-    r: &Resolver,
-) -> Result<(usize, Option<ModuleInit>)> {
-    let plan = reloc::plan(m, image, &mut |name| r.find(name))?;
-    for w in &plan.writes {
-        if !m.writable(w.offset, 8) {
-            let seg = m
-                .segment_at(w.offset)
-                .map_or("no segment", |s| s.name.as_str());
-            return Err(HostError::Load(format!(
-                "module {}: a relocation targets offset {:#x} in {seg}, which is not writable",
-                m.name, w.offset
-            )));
-        }
-        mem.res.write_u64(m.base + w.offset, w.value)?;
-    }
-    eprintln!(
-        "nxkit-host: module {}: {} relative, {} relr, {} symbol relocations, {} left to the imports",
-        m.name, plan.counts.relative, plan.counts.relr, plan.counts.symbols, plan.counts.undefined
-    );
-    let init = match plan.init {
-        Some(offset) if m.segment_at(offset).is_none_or(|s| s.prot != Prot::Exec) => {
-            return Err(HostError::Load(format!(
-                "module {}: DT_INIT {offset:#x} is not in an r-x segment",
-                m.name
-            )));
-        }
-        Some(offset) => Some(ModuleInit {
-            module: m.name.clone(),
-            offset,
-            addr: m.base + offset,
-        }),
-        None => None,
-    };
-    Ok((plan.counts.undefined, init))
-}
-
-fn fill_imports(
-    mem: &GuestMemory,
-    m: &Module,
-    imports: &[Import],
-    r: &Resolver,
-    optional: &[String],
-) -> Result<()> {
-    let mut weak_missing: Vec<&str> = Vec::new();
-    for s in imports {
-        if s.slot % 8 != 0 || !m.writable(s.slot, 8) {
-            return Err(HostError::Load(format!(
-                "module {}: the import slot of {} at {:#x} is not in a writable segment",
-                m.name, s.name, s.slot
-            )));
-        }
-        let addr = match r.find(&s.name)? {
-            Some(a) => a.wrapping_add_signed(s.addend),
-            None if s.weak => {
-                weak_missing.push(&s.name);
-                0
-            }
-            None if optional.contains(&s.name) => 0,
-            None => {
-                return Err(HostError::MissingImport {
-                    module: m.name.clone(),
-                    name: s.name.clone(),
-                });
-            }
-        };
-        mem.res.write_u64(m.base + s.slot, addr)?;
-    }
-    if !weak_missing.is_empty() {
-        weak_missing.dedup();
-        let shown = weak_missing
-            .iter()
-            .take(8)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-        eprintln!(
-            "nxkit-host: module {}: {} weak imports have no provider and are 0: {shown}{}",
-            m.name,
-            weak_missing.len(),
-            if weak_missing.len() > 8 { ", ..." } else { "" }
-        );
     }
     Ok(())
 }
@@ -321,35 +224,61 @@ pub fn load(placed: Placed, mask: u64) -> Result<Loaded> {
     let lists = read_lists(&game)?;
     let exports = collect_exports(&game, &lists);
     let table = entries_for(game.graphics.layer());
-    let big = seams::big_stack_exports(table, mask);
+    let services = Services::new(table, mask, seams::big_stack_exports(table, mask));
     let resolver = Resolver {
-        table,
-        mask,
+        services: &services,
         exports: &exports,
-        big: &big,
     };
+    let later: HashSet<String> = game
+        .modules
+        .iter()
+        .zip(&lists)
+        .filter(|(m, _)| m.nro.is_some())
+        .flat_map(|(_, l)| l.exports.iter().map(|s| s.name.clone()))
+        .collect();
     let mut inits = Vec::new();
+    let mut pending = Vec::new();
+    let mut nros = Vec::new();
     for ((m, l), image) in game.modules.iter().zip(&lists).zip(&images) {
         zero_bss(mem, m)?;
         fill_key_page(mem, m, &keys)?;
-        let (undefined, init) = apply_relocations(mem, m, image, &resolver)?;
-        inits.extend(init);
-        if undefined != l.imports.len() {
-            return Err(HostError::Load(format!(
-                "module {}: the image has {undefined} relocations of undefined symbols and the import list has {} slots",
-                m.name,
-                l.imports.len()
-            )));
+        mem.res.protect(m.base + m.key_page, PAGE, PROT_R)?;
+        if m.nro.is_some() {
+            // bound when the game loads it (R76)
+            nros.push(nro::Unloaded {
+                module: m.clone(),
+                image: game.path(&m.image),
+                imports: l.imports.clone(),
+                exports: l.exports.clone(),
+            });
+            continue;
         }
-        fill_imports(
-            mem,
+        let b = bind::apply_relocations(&mem.res, m, image, &mut |name| resolver.find(name))?;
+        inits.extend(b.init.map(|offset| ModuleInit {
+            module: m.name.clone(),
+            offset,
+            addr: m.base + offset,
+        }));
+        bind::check_import_count(m, b.undefined, l.imports.len())?;
+        pending.extend(bind::fill_imports(
+            &mem.res,
             m,
             &l.imports,
-            &resolver,
-            &game.settings.optional_imports,
-        )?;
-        mem.res.protect(m.base + m.key_page, PAGE, PROT_R)?;
+            &mut ImportSource {
+                find: &mut |name| resolver.find(name),
+                later: &|name| later.contains(name),
+                optional: &game.settings.optional_imports,
+            },
+        )?);
     }
+    nro::install(nro::Setup {
+        res: &mem.res,
+        services,
+        optional: game.settings.optional_imports.clone(),
+        nros,
+        pending,
+        exefs: guestsym::find_exefs,
+    });
     drop(images);
     let main = game.main_module()?;
     tsd_check(mem, main, &keys)?;

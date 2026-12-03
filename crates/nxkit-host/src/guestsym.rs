@@ -16,8 +16,13 @@ pub fn set(symbols: HashMap<String, u64>) -> bool {
     SYMBOLS.set(symbols).is_ok()
 }
 
-/// The address of the game's own definition of `name`.
+/// The address of the game's own definition of `name`: an export of an ExeFS module, else of a loaded NRO (R76).
 pub fn find(name: &str) -> Option<u64> {
+    find_exefs(name).or_else(|| crate::nro::find_export(name))
+}
+
+/// The address of `name` in the exports of the ExeFS modules alone.
+pub fn find_exefs(name: &str) -> Option<u64> {
     SYMBOLS.get()?.get(name).copied()
 }
 

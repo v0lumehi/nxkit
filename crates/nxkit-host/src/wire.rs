@@ -236,16 +236,51 @@ fn text_input(req: &TextRequest) -> Option<String> {
     }
 }
 
-fn nro_load(_: u64, _: u32) -> Option<u64> {
-    stop::fatal("system seam nro_load is not wired (the host loads no NRO)")
+/// `nn::ro::LoadModule`: the module whose file has the SHA-256 of the image (R76).
+fn nro_load(image: u64, size: u32) -> Option<nxkit_svc_system::NroLoaded> {
+    let hash = match nxkit_abi::guest::with_slice(image, u64::from(size), nxb_model::sha256) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!(
+                "nxkit-host: nn::ro::LoadModule: the image at {image:#x} + {size:#x} is not guest memory: {e:?}"
+            );
+            return None;
+        }
+    };
+    match crate::nro::load(hash.as_bytes()) {
+        Ok(l) => Some(nxkit_svc_system::NroLoaded {
+            token: l.token,
+            init: l.init,
+        }),
+        Err(crate::nro::LoadError::Unknown) => {
+            eprintln!(
+                "nxkit-host: nn::ro::LoadModule: the build shipped no NRO with SHA-256 {} ({size:#x} bytes): it was not a file of the RomFS, so the load fails",
+                hash.to_hex()
+            );
+            None
+        }
+        Err(crate::nro::LoadError::Twice(path)) => {
+            eprintln!(
+                "nxkit-host: nn::ro::LoadModule: the NRO {path} is loaded already, so the load fails"
+            );
+            None
+        }
+        Err(crate::nro::LoadError::Failed(e)) => stop::fatal(&format!("nn::ro::LoadModule: {e}")),
+    }
 }
 
-fn nro_unload(_: u64) {
-    stop::fatal("system seam nro_unload is not wired (the host loads no NRO)")
+fn nro_fini(token: u64) -> Option<u64> {
+    crate::nro::fini(token)
 }
 
-fn nro_symbol(_: u64, _: &str) -> Option<u64> {
-    stop::fatal("system seam nro_symbol is not wired (the host loads no NRO)")
+fn nro_unload(token: u64) {
+    if let Err(e) = crate::nro::unload(token) {
+        stop::fatal(&format!("nn::ro::UnloadModule: {e}"));
+    }
+}
+
+fn nro_symbol(token: u64, name: &str) -> Option<u64> {
+    crate::nro::symbol(token, name)
 }
 
 fn quit() {
@@ -263,6 +298,7 @@ pub(crate) fn system_seams() -> nxkit_svc_system::Seams {
         guest_ns: None,
         execute_program: None,
         nro_load: Some(nro_load),
+        nro_fini: Some(nro_fini),
         nro_unload: Some(nro_unload),
         nro_symbol: Some(nro_symbol),
         quit: Some(quit),

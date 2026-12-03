@@ -395,6 +395,7 @@ pub(crate) fn run(a: &Args, p: &Say) -> Result<(), String> {
     let built = stage(p, "rewrite", "modules", || {
         let built = modules::rewrite_all(
             &exefs,
+            &run_dir.join("romfs"),
             &t.st,
             &format!("{:016X}", t.id),
             t.rules,

@@ -114,4 +114,4 @@ There are no scheduling helpers for hand-off between threads, because the core g
 - The thread names of Breath of the Wild. On 2026-11-07 no extracted main NSO was found.
 - The pc that `GetThreadContext3` gives for a thread in a svc. Horizon gives the address after the `svc`, the kernel gives the return point of the gate block.
 - The guest `x18` of a suspended thread. The rewritten code keeps it in the `K18` slot, and Mach reports the host's `x18`.
-- Code that the game loads at run time (NRO modules) is not in the guest's code ranges. Thus a pause of a thread that runs there does not end.
+- A pause of a thread that runs in an NRO module. The build places each NRO of the RomFS as a module (R76), so its code is in the guest's code ranges, but no game was paused there yet. An NRO that the build did not find is not loaded at all.

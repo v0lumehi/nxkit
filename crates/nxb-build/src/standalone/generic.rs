@@ -74,7 +74,7 @@ pub(super) fn run(a: &Args, p: &Say) -> Result<(), String> {
         .bundle_id
         .clone()
         .unwrap_or_else(|| bundle::default_bundle_id(game.title_id));
-    let analyzed = stage(
+    let mut analyzed = stage(
         p,
         "analysis",
         "derive and rewrite modules without executable title patches",
@@ -117,12 +117,6 @@ pub(super) fn run(a: &Args, p: &Say) -> Result<(), String> {
             &host,
             &bundle::info_plist(&bundle::file_name(name), &id, &game.version.to_string()),
         )?;
-        put(&run, "game.json", analyzed.manifest(&game).as_bytes())?;
-        put(
-            &run,
-            nxkit_abi::launch::FILE,
-            analyzed.launcher(&game).as_bytes(),
-        )?;
         put(&run, "main.npdm", &game.npdm)?;
         for (name, bytes) in &game.files {
             put(&run, name, bytes)?;
@@ -147,6 +141,14 @@ pub(super) fn run(a: &Args, p: &Say) -> Result<(), String> {
                 std::fs::create_dir_all(run.join(&rel)).map_err(|e| io(&run.join(&rel), e))?;
             }
         }
+        // the NROs of the linked RomFS go after the ExeFS modules (R76), before game.json names the modules
+        analysis::add_nros(&mut analyzed, &run.join("romfs"), &mut |l| p.say(l))?;
+        put(&run, "game.json", analyzed.manifest(&game).as_bytes())?;
+        put(
+            &run,
+            nxkit_abi::launch::FILE,
+            analyzed.launcher(&game).as_bytes(),
+        )?;
         link::module_files(&run, &analyzed.modules, |_, _| {})?;
         link::write_dylib(&run, &analyzed.modules, |_, _| {})?;
         Ok((run, "Mac host and guest linked".into()))

@@ -96,6 +96,40 @@ pub struct Module {
     /// The `fixups.tsv` of the rewriter. It names offsets for the engine hooks of the services. The host does not
     /// read it.
     pub fixups: PathBuf,
+    /// For an NRO of the RomFS (R76), what the game's image is matched by. `None` for an ExeFS module.
+    pub nro: Option<NroOf>,
+}
+
+/// What makes a module an NRO that the game loads at run time (R76).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NroOf {
+    /// The SHA-256 of the NRO file.
+    pub sha256: [u8; 32],
+    /// The path of the file in the RomFS, for the log.
+    pub path: String,
+}
+
+fn nro_of(v: &Value, ctx: &str) -> Result<Option<NroOf>> {
+    let Some(h) = v.get("nro") else {
+        return Ok(None);
+    };
+    let hex = h
+        .as_str()
+        .ok_or_else(|| bad(format!("{ctx}: \"nro\" is not a string")))?;
+    let mut sha256 = [0u8; 32];
+    if hex.len() != 64 || !hex.is_ascii() {
+        return Err(bad(format!("{ctx}: \"nro\" is not 64 hex digits")));
+    }
+    for (i, b) in sha256.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+            .map_err(|_| bad(format!("{ctx}: \"nro\" is not 64 hex digits")))?;
+    }
+    let path = v
+        .get("nro_path")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    Ok(Some(NroOf { sha256, path }))
 }
 
 impl Module {
@@ -308,6 +342,7 @@ pub fn parse(v: &Value, i: usize) -> Result<Module> {
         },
         build_id: text(v, "build_id", &ctx)?,
         fixups: PathBuf::from(text(v, "fixups", &ctx)?),
+        nro: nro_of(v, &ctx)?,
         name,
     })
 }

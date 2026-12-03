@@ -43,6 +43,8 @@ pub mod textinput;
 #[allow(unsafe_code)]
 pub mod bigstack;
 
+#[cfg(target_os = "macos")]
+pub mod bind;
 /// The boot of the SDK on the main guest thread.
 #[cfg(target_os = "macos")]
 pub mod boot;
@@ -59,6 +61,8 @@ pub mod loader;
 pub mod memory;
 #[cfg(target_os = "macos")]
 pub mod memreport;
+#[cfg(target_os = "macos")]
+pub mod nro;
 #[cfg(target_os = "macos")]
 pub mod obswire;
 #[cfg(target_os = "macos")]

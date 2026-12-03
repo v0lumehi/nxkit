@@ -24,6 +24,15 @@ pub struct TextRequest {
     pub min_len: u32,
 }
 
+/// A module that the host bound for `nn::ro::LoadModule` (R76).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NroLoaded {
+    /// The token that the game's `Module` object keeps. Never 0.
+    pub token: u64,
+    /// The `DT_INIT` function, which the export runs on the calling thread.
+    pub init: Option<u64>,
+}
+
 /// The hooks of the host. Every field is optional.
 #[derive(Clone, Copy)]
 pub struct Seams {
@@ -44,9 +53,12 @@ pub struct Seams {
     /// Starts another program of the application (`nn::oe::ExecuteProgram`). Gets the program index and the parameter
     /// bytes. The host ends the running program. The export does not return after the hook.
     pub execute_program: Option<fn(i32, &[u8])>,
-    /// Maps the NRO image at the guest address with its size and gives the module token (`nn::ro::LoadModule`).
-    pub nro_load: Option<fn(u64, u32) -> Option<u64>>,
-    /// Unloads the module of a token (`nn::ro::UnloadModule`).
+    /// Binds the module of the NRO image at the guest address with its size (`nn::ro::LoadModule`). `None` fails the
+    /// call.
+    pub nro_load: Option<fn(u64, u32) -> Option<NroLoaded>>,
+    /// The `DT_FINI` function of the module of a token, which `nn::ro::UnloadModule` runs before `nro_unload`.
+    pub nro_fini: Option<fn(u64) -> Option<u64>>,
+    /// Unbinds the module of a token (`nn::ro::UnloadModule`).
     pub nro_unload: Option<fn(u64)>,
     /// A symbol of the module of a token (`nn::ro::LookupModuleSymbol`).
     pub nro_symbol: Option<fn(u64, &str) -> Option<u64>>,
@@ -66,6 +78,7 @@ impl Seams {
         guest_ns: None,
         execute_program: None,
         nro_load: None,
+        nro_fini: None,
         nro_unload: None,
         nro_symbol: None,
         quit: None,

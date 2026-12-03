@@ -38,7 +38,7 @@ mod users;
 mod util;
 
 pub use sdk::quit;
-pub use seams::{Seams, TextRequest, set_seams};
+pub use seams::{NroLoaded, Seams, TextRequest, set_seams};
 pub use set::console_language;
 pub use state::{Focus, push_message, set_focus, set_operation_mode};
 

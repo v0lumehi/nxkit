@@ -128,6 +128,7 @@ mod tests {
             symbols: Symbols::default(),
             fixups: fixups.into(),
             gates: Vec::new(),
+            nro: None,
         };
         let bytes = dylib(&[(built, bases[0])]).unwrap();
         // Verify Mach-O header and that all 4 module segment names are present.

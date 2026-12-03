@@ -85,6 +85,27 @@ fn api_of(selected: &[&(String, Vec<u8>)]) -> Result<(GraphicsApi, Vec<String>),
     Ok((api, replaced))
 }
 
+/// Rewrites the NROs of the linked RomFS `romfs` with the SDK-wide rules and places them after the modules (R76).
+pub(super) fn add_nros(
+    a: &mut Analysis,
+    romfs: &std::path::Path,
+    say: &mut impl FnMut(&str),
+) -> Result<(), String> {
+    let rules = modules::Rules::new("generic", SDK_RULES, &[])?;
+    let nros = modules::nros::rewrite(romfs, a.modules.len(), &rules, say)?;
+    if nros.is_empty() {
+        return Ok(());
+    }
+    let mut built: Vec<modules::Built> = std::mem::take(&mut a.modules)
+        .into_iter()
+        .map(|(b, _)| b)
+        .collect();
+    built.extend(nros);
+    let bases = layout::bases(&built.iter().map(|m| m.shape.clone()).collect::<Vec<_>>());
+    a.modules = built.into_iter().zip(bases).collect();
+    Ok(())
+}
+
 pub(super) fn analyze(game: &extract::Extracted) -> Result<Analysis, String> {
     let thread = npdm::main_thread(&game.npdm)?;
     let mut selected = ordered(&game.modules)?;

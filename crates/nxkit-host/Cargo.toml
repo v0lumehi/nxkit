@@ -36,6 +36,7 @@ nxkit-svc-system = { workspace = true }
 nxkit-ue = { workspace = true }
 nxkit-nvn = { workspace = true }
 nxkit-vk = { workspace = true }
+nxb-model = { workspace = true }
 nxb-sys = { workspace = true }
 nxkit-save-sync = { workspace = true }
 

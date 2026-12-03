@@ -5115,6 +5115,7 @@ dependencies = [
 name = "nxkit-host"
 version = "0.16.12"
 dependencies = [
+ "nxb-model",
  "nxb-sys",
  "nxkit-abi",
  "nxkit-gpu",

@@ -47,7 +47,7 @@ A number is a JSON number or a string in decimal or with a `0x` prefix. Every pa
 
 | key | meaning |
 |---|---|
-| `name` | `rtld`, `main`, `subsdk0` and so on, and `sdk`. |
+| `name` | `rtld`, `main`, `subsdk0` and so on, and `sdk`. The NROs of the RomFS follow as `nro0`, `nro1` and so on (R76). |
 | `base` | The preferred guest address of offset 0. It is a multiple of 0x4000. dyld may slide the library, and the host moves the guest below `1 << 39`, so the real address can differ (R47a, R56). |
 | `size` | The offset after the last byte of the highest segment, counted from `base`. A far layout has a patch segment below `base` that `size` does not count. |
 | `low` | The offset of the first byte of the lowest segment. It is 0 or negative. |
@@ -64,6 +64,8 @@ A number is a JSON number or a string in decimal or with a `0x` prefix. Every pa
 | `patch` | `{ "offset", "size" }` of the patch area of the rewriter. It lies in the `__NX_<NAME>_PATCH` segment. |
 | `build_id` | The build ID of the module as 64 hex digits. The host reads it and keeps it. |
 | `fixups` | The path of `<name>.fixups.tsv`. It holds header comments of the rewriter. The host does not read the file, and it is not a relocation table. |
+| `nro` | Only an NRO module has it: the SHA-256 of the NRO file as 64 hex digits. `nn::ro::LoadModule` finds the module by the hash of the image that the game gives (R76). |
+| `nro_path` | The path of the NRO file in the RomFS, for the log. |
 
 The relocations are not in `game.json`. The host reads `RELATIVE`, `RELR`, `ABS64`, `GLOB_DAT` and `JUMP_SLOT` from the dynamic section of the `image` file (through MOD0) and applies them at the real base. The build lists only what the image cannot say, the undefined symbols, in `imports`. A relocation of a symbol that the module defines binds to a service first. If no service has it, it binds to the export of the first module that has the name. Else it binds to the module itself.
 
@@ -363,9 +365,15 @@ For each module:
 4. The import slots are filled. A name comes first from the functions of the enabled services (`nxkit_rt::entries()`), then from the exports of the modules. A name that nothing provides stops the host with the module and the name (R15), unless it is in `settings.optional_imports`. Then it gets 0 and a line on stderr.
 5. The key page becomes read-only.
 
+An NRO module (`nro` in `game.json`) gets steps 1, 2 and 5 only. Its code is placed and its gates are installed, but nothing binds it until the game loads it (see "NRO modules"). Its exports are not exports of the modules for step 3 and 4. An import of an ExeFS module that nothing else provides, but that an NRO module exports, gets 0 and is pending: the load of that NRO fills it.
+
 The relocation pass also reads `DT_INIT` from the dynamic section. A module without `DT_INIT` has none. The offset must lie in an `r-x` segment. The host keeps the real address of each one in module order.
 
 Then the host checks the thread-specific data, reads the gate lists with the real bases and installs the gate table.
+
+### NRO modules
+
+`nro.rs` binds an NRO module when the game calls `nn::ro::LoadModule` (R76). The `nro_load` seam takes the SHA-256 of the image bytes and finds the module with that `nro` hash. An unknown hash and a module that is loaded already fail the call with a line on stderr. Else the host copies the data from the image file again and zeroes the bss, so a module that was unloaded starts clean. It applies the relocations and fills the imports with the code of the loader (`bind.rs`). A name comes from the services, then from the exports of the ExeFS modules, then from the exports of the loaded NROs in load order. An import that nothing provides yet, but that another NRO module exports, is pending. Then the pending slots of the loaded modules that the new module exports are written, and the exports become visible to the symbol lookup. `nn::ro` runs `DT_INIT` on the calling thread. `UnloadModule` runs `DT_FINI` (seam `nro_fini`), and `nro_unload` gives each slot that the module filled another loaded provider or 0 and removes the exports. A failure of the binding stops the game (R15).
 
 ## Gates and threads
 
@@ -499,11 +507,11 @@ ring (`Screen`) and the refresh plan (`Refresh`), and passes them to the service
 
 ### The symbol lookup
 
-`guestsym.rs` holds the game's own symbols: every export of every module, by Switch mangled name, with the address of the SDK's definition. It is never the take-over export. The loader fills it after the load. The kernel, fs, system, audio and video each have their own seam for it, and all of them read this table.
+`guestsym.rs` holds the game's own symbols: every export of every ExeFS module, by Switch mangled name, with the address of the SDK's definition. It is never the take-over export. The loader fills it after the load. A name that no ExeFS module exports is then looked up in the loaded NRO modules, in load order. The kernel, fs, system, audio and video each have their own seam for it, and all of them read this table.
 
 ### The hooks of the system service
 
-`wire.rs` holds the adapters. System events bind and signal through the kernel. The guest threads of the audio service and of the video service come from `nxkit_hos::GuestThread`. The system hooks `text_input`, `nro_load`, `nro_unload` and `nro_symbol` stop the game with their name. `quit` asks the host to stop.
+`wire.rs` holds the adapters. System events bind and signal through the kernel. The guest threads of the audio service and of the video service come from `nxkit_hos::GuestThread`. The system hook `text_input` shows the text input screen. `nro_load`, `nro_fini`, `nro_unload` and `nro_symbol` go to `nro.rs` (see "NRO modules"). `quit` asks the host to stop.
 
 ### The display tick
 

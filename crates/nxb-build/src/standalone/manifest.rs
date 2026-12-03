@@ -353,6 +353,10 @@ fn module(b: &Built, base: u64) -> Value {
         f.push(("entry", n(0)));
     }
     f.push(("build_id", s(&b.build_id)));
+    if let Some(nro) = &b.nro {
+        f.push(("nro", s(&nro.sha256)));
+        f.push(("nro_path", s(&nro.path)));
+    }
     f.push((
         "segments",
         Value::List(b.shape.segments.iter().map(segment).collect()),

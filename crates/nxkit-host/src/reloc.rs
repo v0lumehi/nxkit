@@ -19,6 +19,7 @@ const DT_SYMTAB: u64 = 6;
 const DT_RELA: u64 = 7;
 const DT_RELASZ: u64 = 8;
 const DT_INIT: u64 = 12;
+const DT_FINI: u64 = 13;
 const DT_JMPREL: u64 = 23;
 const DT_RELRSZ: u64 = 35;
 const DT_RELR: u64 = 36;
@@ -65,6 +66,8 @@ pub struct Plan {
     pub counts: Counts,
     /// The offset of the `DT_INIT` function from the module base, or `None` when the module has none.
     pub init: Option<u64>,
+    /// The offset of the `DT_FINI` function from the module base, or `None` when the module has none.
+    pub fini: Option<u64>,
 }
 
 fn err(m: &Module, what: impl std::fmt::Display) -> HostError {
@@ -136,6 +139,7 @@ struct Dynamic {
     symtab: u64,
     strtab: u64,
     init: Option<u64>,
+    fini: Option<u64>,
 }
 
 /// Finds the dynamic section through the `MOD0` header. A module without one has nothing to relocate.
@@ -166,6 +170,7 @@ fn dynamic(img: &Image) -> Result<Option<Dynamic>> {
             DT_SYMTAB => d.symtab = val,
             DT_STRTAB => d.strtab = val,
             DT_INIT => d.init = Some(val),
+            DT_FINI => d.fini = Some(val),
             _ => {}
         }
     }
@@ -282,6 +287,7 @@ pub fn plan(
         return Ok(p);
     };
     p.init = d.init;
+    p.fini = d.fini;
     if d.relr != 0 {
         relr(&img, &d, m.base, &mut p)?;
     }

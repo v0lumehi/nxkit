@@ -7,7 +7,7 @@
 nxkit-abi: 6
 nxkit-gpu: 127
 nxkit-hos: 19
-nxkit-host: 25
+nxkit-host: 26
 nxkit-metal: 14
 nxkit-nvn: 33
 nxkit-patch-abi: 2

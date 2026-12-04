@@ -1,7 +1,7 @@
 //! Mesh outputs for the pixel shaders that read them.
 #![cfg(test)]
 
-use super::mesh_tests::{mesh, ms_ops, run, run_paired};
+use super::mesh_tests::{ast, isberd, mesh, ms_ops, run, run_paired};
 use super::{StageInputs, Varying};
 
 /// A pixel shader that reads the components (one bit each) of the locations.
@@ -84,4 +84,29 @@ fn a_mesh_with_no_partners_has_no_pad() {
         .msl
         .clone();
     assert!(!msl.contains("dm_pad"), "{msl}");
+}
+
+#[test]
+fn wrapper_elides_zero_loop_and_uses_simdgroup_barrier_when_safe() {
+    let mut no_task = mesh("ms");
+    no_task.task = false;
+    let ops = [isberd(0x78), ast(0xf8, 3), ast(0x88, 3), ast(0x80, 3)];
+    let t = run(&no_task, &ops).expect("translate");
+    let msl = &t.libraries[0].msl;
+    assert!(!msl.contains("dm_mem[i] = 0u;"), "{msl}");
+    assert!(
+        msl.contains("simdgroup_barrier(mem_flags::mem_threadgroup);"),
+        "{msl}"
+    );
+    assert!(!msl.contains("threadgroup_barrier("), "{msl}");
+    assert!(msl.contains("if (np == 0u) return;"), "{msl}");
+
+    assert!(super::mesh::body_reads_output(
+        "uint x = sm0[as_type<int>(v1)];",
+        &mesh("ms")
+    ));
+    assert!(!super::mesh::body_reads_output(
+        "uint x = sm0[0]; sm0[8] = x;",
+        &no_task
+    ));
 }

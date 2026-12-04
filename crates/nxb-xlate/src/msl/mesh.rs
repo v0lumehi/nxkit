@@ -256,6 +256,67 @@ fn topology(verts: u32) -> &'static str {
     }
 }
 
+/// Returns `true` if `body_msl` may read uninitialized stage memory before writing it (requiring full zero-init of
+/// `dm_mem`). Any dynamic index, compound read-modify-write, address-of, or constant index outside pre-initialized
+/// header/payload words returns `true`.
+pub(super) fn body_reads_output(body_msl: &str, m: &MeshStage) -> bool {
+    let (lay, _) = memory(m);
+    let wg = (lay[0] >> 2) as u32;
+    let inp = (lay[1] >> 2) as u32;
+    let pay = (m.payload + 3) >> 2;
+    let bytes = body_msl.as_bytes();
+    let mut pos = 0;
+    while let Some(rel) = body_msl[pos..].find("sm0[") {
+        let start = pos + rel;
+        pos = start + 4;
+        if start > 0 {
+            let prev = bytes[start - 1];
+            if prev == b'&' || prev.is_ascii_alphanumeric() || prev == b'_' {
+                return prev == b'&' || body_reads_output_tail(body_msl, pos, m);
+            }
+        }
+        let mut depth = 1u32;
+        let mut i = pos;
+        while i < bytes.len() && depth > 0 {
+            match bytes[i] {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => {}
+            }
+            i += 1;
+        }
+        if depth != 0 {
+            return true;
+        }
+        let close = i - 1;
+        let after = body_msl[close + 1..].trim_start();
+        if after.starts_with('=') && !after.starts_with("==") {
+            continue;
+        }
+        let idx_str = body_msl[pos..close].trim();
+        let idx_num = idx_str
+            .strip_suffix('u')
+            .or_else(|| idx_str.strip_suffix('U'))
+            .unwrap_or(idx_str);
+        let Ok(idx) = idx_num.parse::<u32>() else {
+            return true;
+        };
+        let safe = if m.kind == "ms" && m.task {
+            idx == wg || (idx >= inp && idx < inp + pay)
+        } else {
+            idx == wg
+        };
+        if !safe {
+            return true;
+        }
+    }
+    false
+}
+
+fn body_reads_output_tail(body_msl: &str, from: usize, m: &MeshStage) -> bool {
+    body_reads_output(&body_msl[from..], m)
+}
+
 /// The wrapper functions around the body: the object function `main0` of a task shader, or the mesh functions `main0`
 /// and `main0_z` (the two depth conventions of a vertex shader) of a mesh shader. `shared` is the number of shared
 /// memories of the body and `words` the words of the stage memory. A location that a paired pixel shader reads and the
@@ -266,6 +327,7 @@ pub fn wrap(
     shared: usize,
     words: i64,
     partners: &[StageInputs],
+    reads_output: bool,
 ) -> R<String> {
     if shared > 1 {
         return Err(
@@ -308,19 +370,21 @@ pub fn wrap(
     let thr = m.threads;
     let pay = (m.payload + 3) >> 2;
     let (wg, inp, out, prim) = (lay[0] >> 2, lay[1] >> 2, lay[2] >> 2, lay[3]);
-    let start = format!(
-        "    threadgroup uint dm_mem[{words}];\n\
-         \x20   for (uint i = {lid}; i < {words}u; i += {thr}u) dm_mem[i] = 0u;\n\
-         \x20   threadgroup_barrier(mem_flags::mem_threadgroup);\n"
-    );
+    let prim_w = prim >> 2;
+    let decl = format!("    threadgroup uint dm_mem[{words}];\n");
+    let zero = format!("    for (uint i = {lid}; i < {words}u; i += {thr}u) dm_mem[i] = 0u;\n");
     let first = format!("constant uint* dm_first [[buffer({MESH_FIRST_SLOT})]]");
     let mut t = format!("struct dm_payload_t {{ uint w[{}]; }};\n", pay.max(1));
     let sig = sig.join(", ");
-    let sync = "    threadgroup_barrier(mem_flags::mem_threadgroup);\n";
+    let sync = if thr <= 32 {
+        "    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
+    } else {
+        "    threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+    };
     if m.kind == "ts" {
         let _ = write!(
             t,
-            "[[object]] void main0({sig}, object_data dm_payload_t& dm_payload [[payload]], mesh_grid_properties dm_grid, {first})\n{{\n{start}\
+            "[[object]] void main0({sig}, object_data dm_payload_t& dm_payload [[payload]], mesh_grid_properties dm_grid, {first})\n{{\n{decl}{zero}\
              \x20   if ({lid} == 0u) dm_mem[{wg}] = dm_first[0] + {tg};\n{sync}    {call}\n{sync}\
              \x20   for (uint i = {lid}; i < {pay}u; i += {thr}u) dm_payload.w[i] = dm_mem[{out}u + i];\n\
              \x20   if ({lid} == 0u) dm_grid.set_threadgroups_per_grid(uint3(min(dm_mem[{}], {MAX_GRID}u), 1u, 1u));\n}}\n",
@@ -407,27 +471,40 @@ pub fn wrap(
         let _ = writeln!(psets, "        p.{member} = {};", vector(idx, "dm_mem", w));
     }
     for (name, gl) in [("main0", true), ("main0_z", false)] {
-        let (prelude, fill) = if m.task {
-            (
-                String::new(),
+        let (prelude, setup) = if m.task {
+            let pay_copy = format!(
+                "    for (uint i = {lid}; i < {pay}u; i += {thr}u) dm_mem[{inp}u + i] = dm_payload.w[i];\n"
+            );
+            let setup = if reads_output {
                 format!(
-                    "    for (uint i = {lid}; i < {pay}u; i += {thr}u) dm_mem[{inp}u + i] = dm_payload.w[i];\n{sync}\
-                     \x20   if ({lid} == 0u) {{ dm_mem[{wg}] = {tg}; dm_mem[{inp}] = {tg}; }}\n"
-                ),
-            )
-        } else if grid_2d {
-            (
+                    "{decl}{zero}{sync}{pay_copy}    if ({lid} == 0u) {{ dm_mem[{wg}] = {tg}; dm_mem[{inp}] = {tg}; }}\n"
+                )
+            } else {
                 format!(
-                    "    uint dm_gid = {tg}.y * {MAX_GRID}u + {tg}.x;\n\
-                     \x20   if (dm_gid >= dm_first[1]) {{ if ({lid} == 0u) dm_out.set_primitive_count(0u); return; }}\n"
-                ),
-                format!("    if ({lid} == 0u) dm_mem[{wg}] = dm_first[0] + dm_gid;\n"),
-            )
+                    "{decl}{pay_copy}    if ({lid} == 0u) {{ dm_mem[{wg}] = {tg}; dm_mem[{inp}] = {tg}; dm_mem[{prim_w}] = 0u; }}\n"
+                )
+            };
+            (String::new(), setup)
         } else {
-            (
-                String::new(),
-                format!("    if ({lid} == 0u) dm_mem[{wg}] = dm_first[0] + {tg};\n"),
-            )
+            let (prelude, wg_expr) = if grid_2d {
+                (
+                    format!(
+                        "    uint dm_gid = {tg}.y * {MAX_GRID}u + {tg}.x;\n\
+                         \x20   if (dm_gid >= dm_first[1]) {{ if ({lid} == 0u) dm_out.set_primitive_count(0u); return; }}\n"
+                    ),
+                    "dm_first[0] + dm_gid".to_string(),
+                )
+            } else {
+                (String::new(), format!("dm_first[0] + {tg}"))
+            };
+            let setup = if reads_output {
+                format!("{decl}{zero}    if ({lid} == 0u) dm_mem[{wg}] = {wg_expr};\n")
+            } else {
+                format!(
+                    "{decl}    if ({lid} == 0u) {{ dm_mem[{wg}] = {wg_expr}; dm_mem[{prim_w}] = 0u; }}\n"
+                )
+            };
+            (prelude, setup)
         };
         let input = if m.task {
             "const object_data dm_payload_t& dm_payload [[payload]]".to_string()
@@ -436,11 +513,11 @@ pub fn wrap(
         };
         let _ = write!(
             t,
-            "\n[[mesh]] void {name}({sig}, dm_mesh_t dm_out, {input})\n{{\n{prelude}{start}{fill}{sync}    {call}\n{sync}\
-             \x20   uint np = min(dm_mem[{}] >> 24, {max_p}u);\n\
+            "\n[[mesh]] void {name}({sig}, dm_mesh_t dm_out, {input})\n{{\n{prelude}{setup}{sync}    {call}\n{sync}\
+             \x20   uint np = min(dm_mem[{prim_w}] >> 24, {max_p}u);\n\
              \x20   if ({lid} == 0u) dm_out.set_primitive_count(np);\n\
+             \x20   if (np == 0u) return;\n\
              \x20   for (uint n = {lid}; n < {max_v}u; n += {thr}u)\n    {{\n        uint b = {v_block};\n        dm_vertex_t v;\n{sets}",
-            prim >> 2
         );
         if gl {
             t.push_str("        v.position.z = fma(v.position.z, 0.5, v.position.w * 0.5);\n");

@@ -121,7 +121,12 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         shared.skip = f.skip.clone();
     }
     shared.wide = wide::plan(&s.info, &res, &shared.skip);
-    let mut em = Em::new(&s.info, props, &res, opt, &shared, &plan, shader);
+    let mut em_opt = opt.clone();
+    if shader == Shader::Compute {
+        let [lx, ly, lz] = local_size(s);
+        em_opt.single_wave = lx.saturating_mul(ly).saturating_mul(lz) <= 32;
+    }
+    let mut em = Em::new(&s.info, props, &res, &em_opt, &shared, &plan, shader);
     em.probe = (!domain && shader == Shader::Vertex && ints.is_empty()).then(Vec::new);
     let mut bodies = Vec::new();
     for i in 0..s.info.functions.len() {
@@ -205,6 +210,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
                     ..EntryName::new("main0")
                 };
                 entries.text = entry_text(s, &body, shader, &res, &plan, main)?;
+                let reads_output = mesh::body_reads_output(&entries.text, m);
                 let words = (job.shared.max(0) + 3) / 4;
                 let shared = s.props.properties.shared_memories.len();
                 entries.text.push('\n');
@@ -214,6 +220,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
                     shared,
                     words,
                     ctx.partners,
+                    reads_output,
                 )?);
             }
             None => {

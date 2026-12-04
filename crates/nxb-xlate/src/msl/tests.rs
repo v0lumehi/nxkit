@@ -355,7 +355,7 @@ fn compute_library_and_reflection() {
         "kernel void main0(",
         "uint3 gl_LocalInvocationID [[thread_position_in_threadgroup]]",
         "threadgroup uint sm0[8];",
-        "threadgroup_barrier(mem_flags::mem_threadgroup);",
+        "simdgroup_barrier(mem_flags::mem_threadgroup);",
         "atomic_fetch_add_explicit",
     ] {
         assert!(l.msl.contains(want), "missing {want}\n{}", l.msl);

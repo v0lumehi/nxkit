@@ -57,6 +57,9 @@ pub struct Options {
     /// Declare every local on a line of its own, with its zero value. The text transform of the lean geometry kernel
     /// reads the declarations line by line (see `geom_lean`).
     pub plain_decls: bool,
+    /// Workgroup has at most 32 threads (one Apple GPU SIMD group) and no spilled shared memory, so `Inst::Barrier`
+    /// can emit `simdgroup_barrier` instead of `threadgroup_barrier`.
+    pub single_wave: bool,
 }
 
 /// The reads of the driver constant banks.

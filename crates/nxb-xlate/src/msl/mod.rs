@@ -211,6 +211,7 @@ fn options(stage: &str, code: &[u8], ctx: &Context<'_>) -> Options {
         dual_source: ctx.dual_source,
         fetch_outputs_only: ctx.fetch_outputs_only,
         plain_decls: false,
+        single_wave: false,
     }
 }
 

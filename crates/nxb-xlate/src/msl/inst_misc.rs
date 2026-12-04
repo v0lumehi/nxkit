@@ -42,7 +42,15 @@ impl Em<'_> {
             Inst::Barrier => {
                 if !self.barrier_diverges() {
                     let flags = self.tg_flags();
-                    self.line(&format!("threadgroup_barrier({flags});"));
+                    let bar = if self.shader == Shader::Compute
+                        && !self.shared.spill
+                        && self.opt.single_wave
+                    {
+                        "simdgroup_barrier"
+                    } else {
+                        "threadgroup_barrier"
+                    };
+                    self.line(&format!("{bar}({flags});"));
                 }
                 Ok(None)
             }

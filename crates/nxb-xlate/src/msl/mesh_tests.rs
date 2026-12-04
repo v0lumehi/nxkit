@@ -61,12 +61,12 @@ fn mesh_json(m: &MeshStage) -> String {
 }
 
 /// ISBERD R1, R2 of the stage memory.
-fn isberd(mode: u64) -> (u64, u64) {
+pub(super) fn isberd(mode: u64) -> (u64, u64) {
     (0x923 | APT | 1 << 16 | 2 << 24, mode << 8)
 }
 
 /// AST [R2 + 4], Rb of the stage memory.
-fn ast(mode: u64, rb: u64) -> (u64, u64) {
+pub(super) fn ast(mode: u64, rb: u64) -> (u64, u64) {
     (0x927 | APT | 2 << 24 | rb << 32 | 4 << 40, mode << 8)
 }
 

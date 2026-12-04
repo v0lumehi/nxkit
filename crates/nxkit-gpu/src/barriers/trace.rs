@@ -27,17 +27,18 @@ impl BarrierState {
         ids.iter()
             .map(|id| {
                 let r = aliases.get(id).unwrap_or(id);
-                let h = self.pending.get(r);
+                let h = self.pending.get(r).map(|th| &th.whole);
                 let alias = if r == id {
                     String::new()
                 } else {
                     format!("->{r:?}")
                 };
                 format!(
-                    "{id:?}{alias} write={:?} read={:?} last={:?}",
+                    "{id:?}{alias} write={:?} read={:?} last_w={:?} last_r={:?}",
                     h.and_then(|h| h.write),
                     h.and_then(|h| h.read),
-                    h.and_then(|h| h.last)
+                    h.and_then(|h| h.last_write),
+                    h.and_then(|h| h.last_read),
                 )
             })
             .collect::<Vec<_>>()
@@ -63,22 +64,34 @@ impl BarrierState {
         if !nxkit_nvn::diag::every(&N, EVERY) {
             return;
         }
-        let all_reads: Vec<TexId> = t.pre_reads.iter().chain(&t.reads).copied().collect();
+        let all_reads: Vec<TexId> = t
+            .pre_reads
+            .iter()
+            .chain(&t.mesh_reads)
+            .chain(&t.reads)
+            .copied()
+            .chain(t.att_loads.iter().map(|&(id, _)| id))
+            .collect();
+        let all_writes: Vec<TexId> = t.writes.iter().map(|&(id, _)| id).collect();
         eprintln!(
             "DIAG barpass {index} kind {:?} cmds {:?} dependency {dep:?}\n  reads: {}\n  writes: {}",
             p.kind,
             p.cmds,
             self.show(&all_reads, aliases),
-            self.show(&t.writes, aliases)
+            self.show(&all_writes, aliases)
         );
         for (j, q) in plan.passes.iter().enumerate().take(index) {
-            let mut written = touch(frame, plan, q).writes;
+            let mut written: Vec<TexId> = touch(frame, plan, q)
+                .writes
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
             if let Some(x) = images.get(j) {
                 written.extend_from_slice(&x.writes);
             }
             let hit: Vec<TexId> = written
                 .into_iter()
-                .filter(|w| t.pre_reads.contains(w) || t.reads.contains(w))
+                .filter(|w| all_reads.contains(w))
                 .collect();
             if !hit.is_empty() {
                 eprintln!("  earlier pass {j} {:?} writes {hit:?}", q.kind);

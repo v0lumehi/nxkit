@@ -1,0 +1,258 @@
+//! Per-pass fact extraction (`PassFacts`) for hazard-safe DAG scheduling and render-pass merging.
+
+use nxkit_metal::{Storage, TextureKind};
+use nxkit_nvn::frame::{Cmd, Frame};
+use nxkit_nvn::passes::{Pass, PassKind, PassPlan};
+use nxkit_nvn::resource::TexId;
+
+use super::{PassFacts, bid_of, push_unique};
+use crate::barriers::reads::{PassReadMeta, ReadsScratch};
+use crate::clearfold::ClearFold;
+use crate::detail::FrameDetail;
+use crate::fastmap::FastMap;
+use crate::images::PassImages;
+use crate::ordinal::Ordinal;
+use crate::programs::Programs;
+use crate::textures::Res;
+
+fn draw_range(ords: &[Ordinal], p: &Pass) -> std::ops::Range<u32> {
+    let first = ords.get(p.cmds.start as usize).map_or(0, |o| o.draw);
+    let end = ords
+        .get(p.cmds.end as usize)
+        .map_or(first, |o| o.draw)
+        .max(first);
+    first..end
+}
+
+fn dispatch_range(ords: &[Ordinal], p: &Pass) -> std::ops::Range<u32> {
+    let first = ords.get(p.cmds.start as usize).map_or(0, |o| o.dispatch);
+    let end = ords
+        .get(p.cmds.end as usize)
+        .map_or(first, |o| o.dispatch)
+        .max(first);
+    first..end
+}
+
+fn has_partial_clear(frame: &Frame, p: &Pass) -> bool {
+    p.cmds.clone().any(|c| {
+        !frame.skips(c)
+            && matches!(
+                frame.cmds.get(c as usize),
+                Some(
+                    Cmd::ClearColor { full: false, .. }
+                        | Cmd::ClearDepthStencil { full: false, .. }
+                )
+            )
+    })
+}
+
+fn has_gate_or_cond(frame: &Frame, p: &Pass) -> bool {
+    frame
+        .gates
+        .iter()
+        .any(|g| g.range.start < p.cmds.end && g.range.end > p.cmds.start)
+        || frame
+            .gpu_conds
+            .iter()
+            .any(|g| g.cmds.start < p.cmds.end && g.cmds.end > p.cmds.start)
+}
+
+fn record_shader_and_image_reads(
+    reads: &ReadsScratch,
+    meta: &PassReadMeta,
+    imgs: Option<&PassImages>,
+    textures: &FastMap<TexId, Res>,
+    f: &mut PassFacts,
+) {
+    for &id in reads
+        .pre_frag_reads(meta)
+        .iter()
+        .chain(reads.mesh_reads(meta))
+        .chain(reads.frag_reads(meta))
+    {
+        let b = bid_of(textures, id);
+        push_unique(&mut f.shader_reads, b);
+        push_unique(&mut f.whole_reads, b);
+        push_unique(&mut f.all_reads, b);
+    }
+    if let Some(imgs) = imgs {
+        for &id in &imgs.reads {
+            let b = bid_of(textures, id);
+            push_unique(&mut f.shader_reads, b);
+            push_unique(&mut f.whole_reads, b);
+            push_unique(&mut f.all_reads, b);
+        }
+        for &id in &imgs.writes {
+            let b = bid_of(textures, id);
+            push_unique(&mut f.shader_reads, b);
+            push_unique(&mut f.whole_reads, b);
+            push_unique(&mut f.all_reads, b);
+            push_unique(&mut f.whole_writes, b);
+            push_unique(&mut f.all_writes, b);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn collect_facts(
+    frame: &Frame,
+    plan: &PassPlan,
+    detail: &FrameDetail,
+    ords: &[Ordinal],
+    textures: &FastMap<TexId, Res>,
+    programs: &Programs,
+    reads: &ReadsScratch,
+    pass_images: &[PassImages],
+    clear_fold: &ClearFold,
+    has_query: &dyn Fn(usize, std::ops::Range<u32>) -> bool,
+    is_kpass: &[bool],
+) -> Vec<PassFacts> {
+    let mut out = Vec::with_capacity(plan.passes.len());
+    let mut writes_cache: FastMap<(usize, bool), bool> =
+        FastMap::with_capacity_and_hasher(128, Default::default());
+    let mut stage_wm = |k: &str, kptr: usize, vertex: bool| -> bool {
+        *writes_cache
+            .entry((kptr, vertex))
+            .or_insert_with(|| programs.stage(k, vertex).is_ok_and(|s| s.writes_memory))
+    };
+    for (idx, p) in plan.passes.iter().enumerate() {
+        let mut f = PassFacts {
+            kind: p.kind,
+            ..Default::default()
+        };
+        if p.kind == PassKind::Sync || clear_fold.skips(idx) {
+            f.noop = true;
+            out.push(f);
+            continue;
+        }
+        if !matches!(p.kind, PassKind::Render | PassKind::Compute)
+            || is_kpass.get(idx).copied().unwrap_or(false)
+        {
+            f.anchor = true;
+            out.push(f);
+            continue;
+        }
+        let Some(meta) = reads.pass(idx) else {
+            f.anchor = true;
+            out.push(f);
+            continue;
+        };
+        let has_buffer_copy = p
+            .cmds
+            .clone()
+            .any(|i| matches!(frame.cmds.get(i as usize), Some(Cmd::BufferCopy)));
+        let pool_fb = meta.use_plan_fallback || meta.pre_frag_fallback || meta.mesh_fallback;
+        let has_gate = has_gate_or_cond(frame, p);
+
+        if p.kind == PassKind::Compute {
+            let dispatches = dispatch_range(ords, p);
+            let mut is_indirect = false;
+            for n in dispatches {
+                let Some(dd) = detail.dispatches.get(n as usize) else {
+                    is_indirect = true;
+                    continue;
+                };
+                is_indirect |= dd.indirect.is_some();
+                if !f.writes_memory && !dd.program.is_empty() {
+                    let kptr = dd.program.as_ptr() as usize;
+                    f.writes_memory = stage_wm(&dd.program, kptr, false);
+                }
+            }
+            for i in p.cmds.clone() {
+                if let Some(Cmd::Dispatch { writes, .. }) = frame.cmds.get(i as usize)
+                    && pass_images.get(idx).is_none_or(|x| x.conservative_writes)
+                {
+                    for &id in frame.list(*writes) {
+                        let b = bid_of(textures, id);
+                        push_unique(&mut f.whole_writes, b);
+                        push_unique(&mut f.all_writes, b);
+                    }
+                }
+            }
+            record_shader_and_image_reads(reads, meta, pass_images.get(idx), textures, &mut f);
+            f.anchor = has_gate || pool_fb || has_buffer_copy || f.writes_memory || is_indirect;
+            out.push(f);
+            continue;
+        }
+
+        let atts = plan.attachments_of(p);
+        let touched_count = atts.iter().filter(|a| !a.is_untouched()).count();
+        let range = draw_range(ords, p);
+        let has_query = has_query(idx, range.clone());
+        let bad_att = touched_count == 0
+            || atts.iter().filter(|a| !a.is_untouched()).any(|a| {
+                textures.get(&a.tex).is_none_or(|r| {
+                    r.desc.format.is_compressed()
+                        || r.desc.storage == Storage::Memoryless
+                        || r.desc.kind == TextureKind::D3
+                })
+            });
+        let mut is_indirect = false;
+        let mut has_cap = false;
+        let mut has_store_split = false;
+        let mut prev_ptr = 0usize;
+        for n in range {
+            let Some(d) = detail.draws.get(n as usize) else {
+                continue;
+            };
+            is_indirect |= d.args.is_indirect();
+            has_cap |= d.capture.is_some();
+            has_store_split |= d.raster.discard;
+            let ptr = std::sync::Arc::as_ptr(d) as usize;
+            if ptr == prev_ptr {
+                continue;
+            }
+            prev_ptr = ptr;
+            if f.writes_memory {
+                continue;
+            }
+            let stages = [
+                Some((&d.program.vertex, true)),
+                d.program.fragment.as_ref().map(|k| (k, false)),
+                d.program.task.as_ref().map(|k| (k, false)),
+                d.program.mesh.as_ref().map(|k| (k, false)),
+            ];
+            for (k, vertex) in stages.into_iter().flatten() {
+                if k.is_empty() {
+                    continue;
+                }
+                let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+                if stage_wm(k, kptr, vertex) {
+                    f.writes_memory = true;
+                    break;
+                }
+            }
+        }
+        for a in atts.iter().filter(|a| !a.is_untouched()) {
+            let b = bid_of(textures, a.tex);
+            let sub = (a.view.level() as u16, a.view.layer() as u16);
+            push_unique(&mut f.att_writes, (b, sub));
+            push_unique(&mut f.all_writes, b);
+            if a.loads_old() && clear_fold.folded_clear(idx, a.slot).is_none() {
+                push_unique(&mut f.att_loads, (b, sub));
+                push_unique(&mut f.all_reads, b);
+            }
+            if a.load != nxkit_nvn::passes::LoadAction::Load
+                || (a.flags_byte() & 0b00_0011) != 0
+                || clear_fold.folded_clear(idx, a.slot).is_some()
+            {
+                f.has_clear_or_discard = true;
+            }
+        }
+        if has_partial_clear(frame, p) {
+            f.has_clear_or_discard = true;
+        }
+        record_shader_and_image_reads(reads, meta, pass_images.get(idx), textures, &mut f);
+        let clean = !has_gate
+            && !has_query
+            && !bad_att
+            && !has_cap
+            && !has_store_split
+            && !pool_fb
+            && !has_buffer_copy;
+        f.eligible = clean;
+        f.anchor = !clean || f.writes_memory || is_indirect;
+        out.push(f);
+    }
+    out
+}

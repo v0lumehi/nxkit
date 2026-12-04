@@ -13,109 +13,23 @@ use nxkit_nvn::passes::{Pass, PassKind, PassPlan};
 use nxkit_nvn::resource::TexId;
 
 use crate::bindless::Resolved;
+mod decls;
 #[cfg(test)]
 use crate::detail::TextureBind;
 use crate::detail::{FrameDetail, Stage};
 use crate::fastmap::FastMap;
 use crate::ordinal::Ordinal;
-use crate::programs::{BindKind, Programs};
+#[cfg(test)]
+use crate::programs::BindKind;
+use crate::programs::Programs;
+#[cfg(test)]
+pub(crate) use decls::StageTexDecl;
+pub(crate) use decls::TexDecls;
+use decls::{ComboTexInfo, StageSlot};
 
 const SEEN_DRAWS_LEN: usize = 1024;
 const FRAG_SLOTS: usize = 512;
 const PRE_SLOTS: usize = 128;
-
-/// Texture slots declared by one translated shader stage (`BindKind::Tex`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StageTexDecl {
-    /// Declared `BindKind::Tex` register bitmask for slots `0..64`.
-    pub(crate) slots_mask: u64,
-    /// Declared `BindKind::Tex` registers `>= 64` (including `ubotex` slots at `SLOT_BASE + i`).
-    pub(crate) high_slots: Box<[u32]>,
-    /// True when the stage binds `tex_pool` (unbounded bindless reads; requires `PassPlan` fallback).
-    pub(crate) binds_pool: bool,
-    /// True when the stage declares any texture, image, image-words, or texture-pool binding.
-    pub(crate) samples_textures: bool,
-}
-
-impl StageTexDecl {
-    /// True when this shader stage declares a sampled texture binding at register `slot`.
-    #[inline]
-    pub(crate) fn has_slot(&self, slot: u32) -> bool {
-        if slot < 64 {
-            (self.slots_mask & (1u64 << slot)) != 0
-        } else {
-            self.high_slots.contains(&slot)
-        }
-    }
-
-    fn from_binds(
-        binds: &[crate::programs::Bind],
-        binds_pool: bool,
-        samples_textures: bool,
-    ) -> Self {
-        let (mut slots_mask, mut high) = (0u64, Vec::new());
-        for b in binds {
-            if b.kind != BindKind::Tex {
-                continue;
-            }
-            if b.reg < 64 {
-                slots_mask |= 1u64 << b.reg;
-            } else if !high.contains(&b.reg) {
-                high.push(b.reg);
-            }
-        }
-        Self {
-            slots_mask,
-            high_slots: high.into_boxed_slice(),
-            binds_pool,
-            samples_textures,
-        }
-    }
-}
-
-/// Persistent per-program [`StageTexDecl`] arena (`index 0`: non-vertex, `index 1`: vertex).
-#[derive(Default)]
-pub(crate) struct TexDecls {
-    by_key: [FastMap<String, Option<usize>>; 2],
-    arena: Vec<StageTexDecl>,
-}
-
-impl TexDecls {
-    /// Drops cached declarations (for example after a shader hot swap).
-    pub(crate) fn clear(&mut self) {
-        self.by_key[0].clear();
-        self.by_key[1].clear();
-        self.arena.clear();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn insert_for_test(&mut self, vertex: bool, key: &str, decl: Option<StageTexDecl>) {
-        let slot = decl.map(|d| {
-            let idx = self.arena.len();
-            self.arena.push(d);
-            idx
-        });
-        self.by_key[usize::from(vertex)].insert(key.to_owned(), slot);
-    }
-
-    fn lookup_or_load(&mut self, programs: &Programs, key: &str, vertex: bool) -> StageSlot {
-        let vi = usize::from(vertex);
-        if let Some(&opt) = self.by_key[vi].get(key) {
-            return opt.map_or(StageSlot::Failed, StageSlot::Decl);
-        }
-        let loaded = programs.stage(key, vertex).ok().map(|p| {
-            let p_tex_pool = p.binds.iter().any(|b| b.kind == BindKind::TexPool);
-            StageTexDecl::from_binds(&p.binds, p_tex_pool, p.samples_textures)
-        });
-        let slot = loaded.map(|d| {
-            let idx = self.arena.len();
-            self.arena.push(d);
-            idx
-        });
-        self.by_key[vi].insert(key.to_owned(), slot);
-        slot.map_or(StageSlot::Failed, StageSlot::Decl)
-    }
-}
 
 /// Per-pass metadata pointing into [`ReadsScratch::flat_reads`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -124,15 +38,21 @@ pub(crate) struct PassReadMeta {
     pub(crate) frag_start: u32,
     /// Number of fragment (or compute) sampled reads.
     pub(crate) frag_len: u32,
-    /// Start offset into [`ReadsScratch::flat_reads`] for pre-fragment (`Vertex`/`Task`/`Mesh`) sampled reads.
+    /// Start offset into [`ReadsScratch::flat_reads`] for vertex-stage sampled reads.
     pub(crate) pre_frag_start: u32,
-    /// Number of pre-fragment sampled reads.
+    /// Number of vertex-stage sampled reads.
     pub(crate) pre_frag_len: u32,
+    /// Start offset into [`ReadsScratch::flat_reads`] for task/mesh-stage sampled reads.
+    pub(crate) mesh_start: u32,
+    /// Number of task/mesh-stage sampled reads.
+    pub(crate) mesh_len: u32,
     /// True when `barriers.rs` must merge `PassPlan::reads_of(p)` for fragment/compute reads.
     pub(crate) use_plan_fallback: bool,
-    /// True when `barriers.rs` must also treat `PassPlan::reads_of(p)` as pre-fragment reads.
+    /// True when `barriers.rs` must also treat `PassPlan::reads_of(p)` as vertex-stage reads.
     pub(crate) pre_frag_fallback: bool,
-    /// True when a `Task` or `Mesh` stage samples textures or falls back.
+    /// True when `barriers.rs` must also treat `PassPlan::reads_of(p)` as task/mesh-stage reads.
+    pub(crate) mesh_fallback: bool,
+    /// True when a `Task` or `Mesh` stage declares any texture/image/pool access or falls back.
     pub(crate) mesh_samples: bool,
 }
 
@@ -140,16 +60,19 @@ pub(crate) struct PassReadMeta {
 pub(crate) struct ReadsScratch {
     /// Metadata for each pass in the current frame's `PassPlan`.
     pub(crate) passes: Vec<PassReadMeta>,
-    /// Flat backing storage for all per-pass fragment/compute and pre-fragment `TexId` slices.
+    /// Flat backing storage for all per-pass fragment/compute, vertex, and task/mesh `TexId` slices.
     pub(crate) flat_reads: Vec<TexId>,
     pre_buf: Vec<TexId>,
+    mesh_buf: Vec<TexId>,
     idx_map: FastMap<(usize, bool), StageSlot>,
     combo_cache: FastMap<(usize, usize, usize, usize), ComboTexInfo>,
     seen_draws: Vec<(usize, u32)>,
     seen_handles_frag: Vec<(u64, u32)>,
     seen_handles_pre: Vec<(u64, u32)>,
+    seen_handles_mesh: Vec<(u64, u32)>,
     seen_tex_frag: Vec<(u32, u32)>,
     seen_tex_pre: Vec<(u32, u32)>,
+    seen_tex_mesh: Vec<(u32, u32)>,
     epoch: u32,
 }
 
@@ -159,16 +82,26 @@ impl Default for ReadsScratch {
             passes: Vec::new(),
             flat_reads: Vec::new(),
             pre_buf: Vec::new(),
+            mesh_buf: Vec::new(),
             idx_map: FastMap::default(),
             combo_cache: FastMap::default(),
             seen_draws: vec![(0, 0); SEEN_DRAWS_LEN],
             seen_handles_frag: vec![(0, 0); FRAG_SLOTS],
             seen_handles_pre: vec![(0, 0); PRE_SLOTS],
+            seen_handles_mesh: vec![(0, 0); PRE_SLOTS],
             seen_tex_frag: vec![(0, 0); FRAG_SLOTS],
             seen_tex_pre: vec![(0, 0); PRE_SLOTS],
+            seen_tex_mesh: vec![(0, 0); PRE_SLOTS],
             epoch: 0,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum ReadBucket {
+    Frag,
+    Vertex,
+    Mesh,
 }
 
 impl ReadsScratch {
@@ -185,11 +118,18 @@ impl ReadsScratch {
         &self.flat_reads[s..s + m.frag_len as usize]
     }
 
-    /// Returns the resolved pre-fragment sampled texture ids for `m`.
+    /// Returns the resolved vertex-stage sampled texture ids for `m`.
     #[inline]
     pub(crate) fn pre_frag_reads(&self, m: &PassReadMeta) -> &[TexId] {
         let s = m.pre_frag_start as usize;
         &self.flat_reads[s..s + m.pre_frag_len as usize]
+    }
+
+    /// Returns the resolved task/mesh-stage sampled texture ids for `m`.
+    #[inline]
+    pub(crate) fn mesh_reads(&self, m: &PassReadMeta) -> &[TexId] {
+        let s = m.mesh_start as usize;
+        &self.flat_reads[s..s + m.mesh_len as usize]
     }
 
     fn next_epoch(&mut self) -> u32 {
@@ -198,8 +138,10 @@ impl ReadsScratch {
             self.seen_draws.fill((0, 0));
             self.seen_handles_frag.fill((0, 0));
             self.seen_handles_pre.fill((0, 0));
+            self.seen_handles_mesh.fill((0, 0));
             self.seen_tex_frag.fill((0, 0));
             self.seen_tex_pre.fill((0, 0));
+            self.seen_tex_mesh.fill((0, 0));
             self.epoch = 1;
         }
         self.epoch
@@ -225,22 +167,32 @@ impl ReadsScratch {
     }
 
     #[inline]
-    fn resolve(&mut self, handle: u64, handles: &FastMap<u64, Resolved>, pre: bool, epoch: u32) {
+    fn resolve(
+        &mut self,
+        handle: u64,
+        handles: &FastMap<u64, Resolved>,
+        bucket: ReadBucket,
+        epoch: u32,
+    ) {
         if handle == 0 {
             return;
         }
-        let (seen_h, seen_t, out) = if pre {
-            (
+        let (seen_h, seen_t, out) = match bucket {
+            ReadBucket::Vertex => (
                 &mut self.seen_handles_pre,
                 &mut self.seen_tex_pre,
                 &mut self.pre_buf,
-            )
-        } else {
-            (
+            ),
+            ReadBucket::Mesh => (
+                &mut self.seen_handles_mesh,
+                &mut self.seen_tex_mesh,
+                &mut self.mesh_buf,
+            ),
+            ReadBucket::Frag => (
                 &mut self.seen_handles_frag,
                 &mut self.seen_tex_frag,
                 &mut self.flat_reads,
-            )
+            ),
         };
         if !handle_seen(seen_h, epoch, handle)
             && let Some(id) = handles.get(&handle).and_then(|r| r.tex_id)
@@ -248,25 +200,6 @@ impl ReadsScratch {
             push_unique_tex(out, seen_t, epoch, id);
         }
     }
-}
-
-#[derive(Clone, Copy)]
-enum StageSlot {
-    Absent,
-    Failed,
-    Decl(usize),
-}
-
-#[derive(Clone, Copy)]
-struct ComboTexInfo {
-    stages: [StageSlot; 4],
-    stage_mask: [u64; 4],
-    has_high_mask: u8,
-    use_plan_fallback: bool,
-    pre_frag_fallback: bool,
-    mesh_samples: bool,
-    any_frag_slots: bool,
-    any_pre_slots: bool,
 }
 
 #[inline]
@@ -330,17 +263,20 @@ fn build_combo(
         has_high_mask: 0,
         use_plan_fallback: false,
         pre_frag_fallback: false,
+        mesh_fallback: false,
         mesh_samples: false,
         any_frag_slots: false,
         any_pre_slots: false,
     };
     for (si, s) in stages.iter().enumerate() {
-        let (is_pre, is_mesh) = (si != 1, si >= 2);
+        let (is_vs, is_mesh) = (si == 0, si >= 2);
+        let is_pre = is_vs || is_mesh;
         match *s {
             StageSlot::Absent => {}
             StageSlot::Failed => {
                 info.use_plan_fallback = true;
-                info.pre_frag_fallback |= is_pre;
+                info.pre_frag_fallback |= is_vs;
+                info.mesh_fallback |= is_mesh;
                 info.mesh_samples |= is_mesh;
             }
             StageSlot::Decl(i) => {
@@ -351,7 +287,8 @@ fn build_combo(
                 }
                 if decl.binds_pool {
                     info.use_plan_fallback = true;
-                    info.pre_frag_fallback |= is_pre;
+                    info.pre_frag_fallback |= is_vs;
+                    info.mesh_fallback |= is_mesh;
                     info.mesh_samples |= is_mesh;
                 }
                 info.mesh_samples |= is_mesh && decl.samples_textures;
@@ -389,13 +326,17 @@ fn collect_render_pass(
             frag_len: 0,
             pre_frag_start: frag_start,
             pre_frag_len: 0,
+            mesh_start: frag_start,
+            mesh_len: 0,
             use_plan_fallback: true,
             pre_frag_fallback: true,
+            mesh_fallback: true,
             mesh_samples: true,
         };
     };
     let epoch = scratch.next_epoch();
     scratch.pre_buf.clear();
+    scratch.mesh_buf.clear();
     let key_ptr = |k: Option<&Arc<str>>| {
         k.filter(|k| !k.is_empty())
             .map_or(0, |k| Arc::as_ptr(k).cast::<u8>() as usize)
@@ -403,7 +344,8 @@ fn collect_render_pass(
     let mut prev_ptr = 0usize;
     let mut prev_tex: (usize, usize, (usize, usize, usize, usize)) = (0, 0, (0, 0, 0, 0));
     let mut last_combo: Option<((usize, usize, usize, usize), ComboTexInfo)> = None;
-    let (mut use_plan_fallback, mut pre_frag_fallback, mut mesh_samples) = (false, false, false);
+    let (mut use_plan_fallback, mut pre_frag_fallback, mut mesh_fallback, mut mesh_samples) =
+        (false, false, false, false);
 
     for d in draws {
         let ptr = Arc::as_ptr(d) as usize;
@@ -439,6 +381,7 @@ fn collect_render_pass(
 
         use_plan_fallback |= info.use_plan_fallback;
         pre_frag_fallback |= info.pre_frag_fallback;
+        mesh_fallback |= info.mesh_fallback;
         mesh_samples |= info.mesh_samples;
         if d.textures.is_empty() || (!info.any_frag_slots && !info.any_pre_slots) {
             continue;
@@ -450,17 +393,18 @@ fn collect_render_pass(
         prev_tex = tex_slice;
 
         let filter_frag = !info.use_plan_fallback;
-        let filter_pre = !info.pre_frag_fallback;
+        let filter_vs = !info.pre_frag_fallback;
+        let filter_mesh = !info.mesh_fallback;
         let any_pre = info.any_pre_slots;
         for t in &d.textures {
             if t.handle == 0 {
                 continue;
             }
-            let (pre, si, filter) = match t.stage {
-                Stage::Fragment => (false, 1, filter_frag),
-                Stage::Vertex if any_pre || !filter_pre => (true, 0, filter_pre),
-                Stage::Task if any_pre || !filter_pre => (true, 2, filter_pre),
-                Stage::Mesh if any_pre || !filter_pre => (true, 3, filter_pre),
+            let (bucket, si, filter) = match t.stage {
+                Stage::Fragment => (ReadBucket::Frag, 1, filter_frag),
+                Stage::Vertex if any_pre || !filter_vs => (ReadBucket::Vertex, 0, filter_vs),
+                Stage::Task if any_pre || !filter_mesh => (ReadBucket::Mesh, 2, filter_mesh),
+                Stage::Mesh if any_pre || !filter_mesh => (ReadBucket::Mesh, 3, filter_mesh),
                 _ => continue,
             };
             let want = if filter {
@@ -474,7 +418,7 @@ fn collect_render_pass(
                 t.slot >= crate::ubotex::SLOT_BASE
             };
             if want {
-                scratch.resolve(t.handle, handles, pre, epoch);
+                scratch.resolve(t.handle, handles, bucket, epoch);
             }
         }
     }
@@ -485,13 +429,21 @@ fn collect_render_pass(
     if !scratch.pre_buf.is_empty() {
         scratch.flat_reads.extend_from_slice(&scratch.pre_buf);
     }
+    let mesh_start = scratch.flat_reads.len() as u32;
+    let mesh_len = scratch.mesh_buf.len() as u32;
+    if !scratch.mesh_buf.is_empty() {
+        scratch.flat_reads.extend_from_slice(&scratch.mesh_buf);
+    }
     PassReadMeta {
         frag_start,
         frag_len,
         pre_frag_start,
         pre_frag_len,
+        mesh_start,
+        mesh_len,
         use_plan_fallback,
         pre_frag_fallback,
+        mesh_fallback,
         mesh_samples,
     }
 }
@@ -536,7 +488,7 @@ fn collect_compute_pass(
             StageSlot::Decl(i) if !cache.arena[i].binds_pool => {
                 for t in &dd.textures {
                     if t.stage == Stage::Compute && cache.arena[i].has_slot(t.slot) {
-                        scratch.resolve(t.handle, handles, false, epoch);
+                        scratch.resolve(t.handle, handles, ReadBucket::Frag, epoch);
                     }
                 }
             }
@@ -544,7 +496,7 @@ fn collect_compute_pass(
                 use_plan_fallback = true;
                 for t in &dd.textures {
                     if t.stage == Stage::Compute && t.slot >= crate::ubotex::SLOT_BASE {
-                        scratch.resolve(t.handle, handles, false, epoch);
+                        scratch.resolve(t.handle, handles, ReadBucket::Frag, epoch);
                     }
                 }
             }
@@ -556,8 +508,11 @@ fn collect_compute_pass(
         frag_len: end - frag_start,
         pre_frag_start: end,
         pre_frag_len: 0,
+        mesh_start: end,
+        mesh_len: 0,
         use_plan_fallback,
         pre_frag_fallback: false,
+        mesh_fallback: false,
         mesh_samples: false,
     }
 }

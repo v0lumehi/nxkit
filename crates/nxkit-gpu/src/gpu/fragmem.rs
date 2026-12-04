@@ -21,34 +21,79 @@ struct FragWrite {
     end: u64,
 }
 
-fn overlaps(a_start: u64, a_end: u64, b_start: u64, b_end: u64) -> bool {
-    a_start < b_end && b_start < a_end
-}
-
-fn any_overlaps(writes: &[FragWrite], reader_pos: usize, start: u64, end: u64) -> bool {
+fn overlaps(writes: &[FragWrite], reader_pos: usize, start: u64, end: u64) -> bool {
     start < end
         && writes
             .iter()
-            .any(|w| w.exec_pos < reader_pos && overlaps(w.start, w.end, start, end))
+            .any(|w| w.exec_pos < reader_pos && w.start < end && start < w.end)
 }
 
-fn has_gmem_or_geom(p: &StageProgram) -> bool {
-    p.binds
-        .iter()
-        .any(|b| matches!(b.kind, BindKind::GmemLog | BindKind::Geometry))
+fn span_overlaps(writes: &[FragWrite], reader_pos: usize, addr: u64, bytes: u64) -> bool {
+    overlaps(writes, reader_pos, addr, addr.saturating_add(bytes))
 }
 
-fn stage_program(
-    cache: &mut FastMap<(usize, bool), Option<std::sync::Arc<StageProgram>>>,
+fn bufs_overlap(
+    writes: &[FragWrite],
+    reader_pos: usize,
+    bufs: &[crate::detail::UboDetail],
+) -> bool {
+    bufs.iter()
+        .any(|b| span_overlaps(writes, reader_pos, b.address, u64::from(b.size)))
+}
+
+#[derive(Clone, Copy, Default)]
+struct StageMeta {
+    writes_memory: bool,
+    non_sbuf_write: bool,
+    has_gmem_or_geom: bool,
+    rw_sbuf_mask: u32,
+}
+
+fn stage_meta_of(p: &StageProgram) -> StageMeta {
+    let mut meta = StageMeta {
+        writes_memory: p.writes_memory,
+        non_sbuf_write: false,
+        has_gmem_or_geom: false,
+        rw_sbuf_mask: 0,
+    };
+    for b in &p.binds {
+        match b.kind {
+            BindKind::GmemLog | BindKind::Geometry => {
+                meta.has_gmem_or_geom = true;
+                if p.writes_memory {
+                    meta.non_sbuf_write = true;
+                }
+            }
+            BindKind::Img => {
+                if p.writes_memory && b.img.is_some_and(|i| i.buffer && i.writes()) {
+                    meta.non_sbuf_write = true;
+                }
+            }
+            BindKind::Sbuf if p.writes_memory && b.rw => {
+                if b.reg < 32 {
+                    meta.rw_sbuf_mask |= 1u32 << b.reg;
+                } else {
+                    meta.non_sbuf_write = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    meta
+}
+
+fn stage_meta(
+    cache: &mut FastMap<(usize, bool), StageMeta>,
     programs: &Programs,
     key: &std::sync::Arc<str>,
     vertex: bool,
-) -> Option<std::sync::Arc<StageProgram>> {
+) -> StageMeta {
     let kptr = std::sync::Arc::as_ptr(key).cast::<u8>() as usize;
-    cache
-        .entry((kptr, vertex))
-        .or_insert_with(|| programs.stage(key, vertex).ok())
-        .clone()
+    *cache.entry((kptr, vertex)).or_insert_with(|| {
+        programs
+            .stage(key, vertex)
+            .map_or_else(|_| StageMeta::default(), |p| stage_meta_of(&p))
+    })
 }
 
 fn copy_touches_write(
@@ -66,46 +111,19 @@ fn copy_touches_write(
     };
     match c.kind {
         CopyKind::BufferToBuffer => {
-            any_overlaps(
-                writes,
-                reader_pos,
-                c.src_addr,
-                c.src_addr.saturating_add(c.bytes),
-            ) || any_overlaps(
-                writes,
-                reader_pos,
-                c.dst_addr,
-                c.dst_addr.saturating_add(c.bytes),
-            )
+            span_overlaps(writes, reader_pos, c.src_addr, c.bytes)
+                || span_overlaps(writes, reader_pos, c.dst_addr, c.bytes)
         }
-        CopyKind::BufferFill => any_overlaps(
-            writes,
-            reader_pos,
-            c.dst_addr,
-            c.dst_addr.saturating_add(c.bytes),
-        ),
+        CopyKind::BufferFill => span_overlaps(writes, reader_pos, c.dst_addr, c.bytes),
         CopyKind::BufferToTexture | CopyKind::TextureToBuffer => {
             let span = c
                 .image_stride
                 .max(c.row_stride.saturating_mul(u64::from(c.size[1].max(1))))
                 .saturating_mul(u64::from(c.size[2].max(1)))
                 .max(4096);
-            (c.buffer != 0
-                && any_overlaps(writes, reader_pos, c.buffer, c.buffer.saturating_add(span)))
-                || (c.src_addr != 0
-                    && any_overlaps(
-                        writes,
-                        reader_pos,
-                        c.src_addr,
-                        c.src_addr.saturating_add(span),
-                    ))
-                || (c.dst_addr != 0
-                    && any_overlaps(
-                        writes,
-                        reader_pos,
-                        c.dst_addr,
-                        c.dst_addr.saturating_add(span),
-                    ))
+            (c.buffer != 0 && span_overlaps(writes, reader_pos, c.buffer, span))
+                || (c.src_addr != 0 && span_overlaps(writes, reader_pos, c.src_addr, span))
+                || (c.dst_addr != 0 && span_overlaps(writes, reader_pos, c.dst_addr, span))
         }
         _ => false,
     }
@@ -116,25 +134,14 @@ fn draw_touches_write(
     writes: &[FragWrite],
     reader_pos: usize,
 ) -> bool {
-    for b in d.ubos.iter().chain(&d.sbufs) {
-        if any_overlaps(
-            writes,
-            reader_pos,
-            b.address,
-            b.address.saturating_add(u64::from(b.size)),
-        ) {
-            return true;
-        }
+    if bufs_overlap(writes, reader_pos, &d.ubos) || bufs_overlap(writes, reader_pos, &d.sbufs) {
+        return true;
     }
-    for s in &d.streams {
-        if any_overlaps(
-            writes,
-            reader_pos,
-            s.address,
-            s.address.saturating_add(s.size),
-        ) {
-            return true;
-        }
+    if d.streams
+        .iter()
+        .any(|s| span_overlaps(writes, reader_pos, s.address, s.size))
+    {
+        return true;
     }
     match d.args {
         DrawArgs::Indexed {
@@ -148,14 +155,16 @@ fn draw_touches_write(
                 2 => 2,
                 _ => 4,
             };
-            let bytes = u64::from(count).saturating_mul(elem).max(4);
-            any_overlaps(writes, reader_pos, address, address.saturating_add(bytes))
+            span_overlaps(
+                writes,
+                reader_pos,
+                address,
+                u64::from(count).saturating_mul(elem).max(4),
+            )
         }
-        DrawArgs::ArraysIndirect { indirect } => {
-            any_overlaps(writes, reader_pos, indirect, indirect.saturating_add(16))
-        }
+        DrawArgs::ArraysIndirect { indirect } => span_overlaps(writes, reader_pos, indirect, 16),
         DrawArgs::IndexedIndirect { indirect, .. } => {
-            any_overlaps(writes, reader_pos, indirect, indirect.saturating_add(20))
+            span_overlaps(writes, reader_pos, indirect, 20)
         }
         DrawArgs::MultiIndirectCount {
             indirect,
@@ -166,12 +175,10 @@ fn draw_touches_write(
         } => {
             let bytes =
                 u64::from(max.min(crate::geometry::MAX_MULTI)).saturating_mul(stride.max(20));
-            any_overlaps(writes, reader_pos, indirect, indirect.saturating_add(bytes))
-                || any_overlaps(writes, reader_pos, count, count.saturating_add(4))
+            span_overlaps(writes, reader_pos, indirect, bytes)
+                || span_overlaps(writes, reader_pos, count, 4)
         }
-        DrawArgs::MeshTasksIndirect { indirect } => {
-            any_overlaps(writes, reader_pos, indirect, indirect.saturating_add(8))
-        }
+        DrawArgs::MeshTasksIndirect { indirect } => span_overlaps(writes, reader_pos, indirect, 8),
         DrawArgs::Arrays { .. } | DrawArgs::MeshTasks { .. } => false,
     }
 }
@@ -203,8 +210,8 @@ pub(super) fn pass_frag_mem_barriers(
         }
     }
 
-    let mut stage_cache: FastMap<(usize, bool), Option<std::sync::Arc<StageProgram>>> =
-        FastMap::default();
+    let mut stage_cache: FastMap<(usize, bool), StageMeta> = FastMap::default();
+    let mut prev_fs: (usize, StageMeta) = (0, StageMeta::default());
     let mut writes: Vec<FragWrite> = Vec::new();
     let mut conservative_from: Option<usize> = None;
 
@@ -225,32 +232,32 @@ pub(super) fn pass_frag_mem_barriers(
             let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty()) else {
                 continue;
             };
-            let Some(fs) = stage_program(&mut stage_cache, programs, k, false) else {
-                continue;
+            let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+            let meta = if kptr == prev_fs.0 {
+                prev_fs.1
+            } else {
+                let m = stage_meta(&mut stage_cache, programs, k, false);
+                prev_fs = (kptr, m);
+                m
             };
-            if !fs.writes_memory {
+            if !meta.writes_memory {
                 continue;
             }
             if overlap {
                 return vec![true; n];
             }
-            let non_sbuf = fs.binds.iter().any(|b| match b.kind {
-                BindKind::GmemLog | BindKind::Geometry => true,
-                BindKind::Img => b.img.is_some_and(|i| i.buffer && i.writes()),
-                _ => false,
-            });
-            if non_sbuf {
+            if meta.non_sbuf_write {
                 conservative_from = Some(conservative_from.map_or(ep, |c| c.min(ep)));
                 continue;
             }
-            for b in &fs.binds {
-                if b.kind != BindKind::Sbuf || !b.rw {
-                    continue;
-                }
+            let mut mask = meta.rw_sbuf_mask;
+            while mask != 0 {
+                let reg = mask.trailing_zeros();
+                mask &= mask - 1;
                 if let Some(sb) = d
                     .sbufs
                     .iter()
-                    .find(|s| s.stage == Stage::Fragment && s.slot == b.reg && s.size > 0)
+                    .find(|s| s.stage == Stage::Fragment && s.slot == reg && s.size > 0)
                 {
                     let end_addr = sb.address.saturating_add(u64::from(sb.size));
                     if !writes
@@ -285,24 +292,24 @@ pub(super) fn pass_frag_mem_barriers(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_passes(
+fn evaluate_passes<'a>(
     programs: &Programs,
     frame: &Frame,
     plan: &PassPlan,
-    detail: &FrameDetail,
+    detail: &'a FrameDetail,
     ords: &[Ordinal],
     pass_merge: &PassMerge,
     exec_of: &[usize],
     writes: &[FragWrite],
     conservative_from: Option<usize>,
-    stage_cache: &mut FastMap<(usize, bool), Option<std::sync::Arc<StageProgram>>>,
+    stage_cache: &mut FastMap<(usize, bool), StageMeta>,
 ) -> Vec<bool> {
     let n = plan.passes.len();
     let mut out = vec![false; n];
     if writes.is_empty() && conservative_from.is_none() {
         return out;
     }
-    let mut cs_cache: FastMap<String, Option<std::sync::Arc<StageProgram>>> = FastMap::default();
+    let mut cs_cache: FastMap<&'a str, StageMeta> = FastMap::default();
     for (pi, p) in plan.passes.iter().enumerate() {
         let ep = exec_of[pi];
         if conservative_from.is_some_and(|c| ep > c) {
@@ -320,7 +327,15 @@ fn evaluate_passes(
                     .get(p.cmds.end as usize)
                     .map_or(first, |o| o.draw as usize)
                     .max(first);
-                for d in detail.draws.get(first..end).unwrap_or(&[]) {
+                let draws = detail.draws.get(first..end).unwrap_or(&[]);
+                if !draws
+                    .iter()
+                    .any(|d| d.args.is_mesh() || d.args.is_indirect())
+                {
+                    continue;
+                }
+                let mut prev = [(0usize, false); 4];
+                for d in draws {
                     if draw_touches_write(d, writes, ep) {
                         hit = true;
                         break;
@@ -328,46 +343,59 @@ fn evaluate_passes(
                     let stages = [
                         (Some(&d.program.vertex).filter(|k| !k.is_empty()), true),
                         (d.program.fragment.as_ref().filter(|k| !k.is_empty()), false),
-                        (d.program.task.as_ref(), false),
-                        (d.program.mesh.as_ref(), false),
+                        (d.program.task.as_ref().filter(|k| !k.is_empty()), false),
+                        (d.program.mesh.as_ref().filter(|k| !k.is_empty()), false),
                     ];
-                    if stages
-                        .into_iter()
-                        .filter_map(|(k, v)| k.map(|k| (k, v)))
-                        .any(|(k, v)| {
-                            stage_program(stage_cache, programs, k, v)
-                                .is_some_and(|s| has_gmem_or_geom(&s))
-                        })
-                    {
+                    if stages.into_iter().enumerate().any(|(si, (key, vertex))| {
+                        let Some(k) = key else { return false };
+                        let ptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+                        if prev[si].0 == ptr {
+                            return prev[si].1;
+                        }
+                        let gmem = stage_meta(stage_cache, programs, k, vertex).has_gmem_or_geom;
+                        prev[si] = (ptr, gmem);
+                        gmem
+                    }) {
                         hit = true;
                         break;
                     }
                 }
             }
             PassKind::Compute => {
+                let has_indirect = p.cmds.clone().any(|ci| {
+                    matches!(frame.cmds.get(ci as usize), Some(Cmd::Dispatch { .. }))
+                        && ords
+                            .get(ci as usize)
+                            .and_then(|o| detail.dispatches.get(o.dispatch as usize))
+                            .is_some_and(|dd| dd.indirect.is_some())
+                });
+                if !has_indirect {
+                    continue;
+                }
                 for ci in p.cmds.clone() {
                     if let Some(Cmd::Dispatch { .. }) = frame.cmds.get(ci as usize)
                         && let Some(di) = ords.get(ci as usize).map(|o| o.dispatch as usize)
                         && let Some(dd) = detail.dispatches.get(di)
                     {
-                        if dd.ubos.iter().chain(&dd.sbufs).any(|b| {
-                            any_overlaps(
-                                writes,
-                                ep,
-                                b.address,
-                                b.address.saturating_add(u64::from(b.size)),
-                            )
-                        }) || dd.indirect.is_some_and(|ind| {
-                            any_overlaps(writes, ep, ind, ind.saturating_add(12))
-                        }) {
+                        if bufs_overlap(writes, ep, &dd.ubos)
+                            || bufs_overlap(writes, ep, &dd.sbufs)
+                            || dd
+                                .indirect
+                                .is_some_and(|ind| span_overlaps(writes, ep, ind, 12))
+                        {
                             hit = true;
                             break;
                         }
-                        let cs = cs_cache
-                            .entry(dd.program.clone())
-                            .or_insert_with(|| programs.stage(&dd.program, false).ok())
-                            .as_ref();
-                        if cs.is_some_and(|s| has_gmem_or_geom(s)) {
+                        let key = dd.program.as_str();
+                        let gmem = cs_cache
+                            .entry(key)
+                            .or_insert_with(|| {
+                                programs
+                                    .stage(key, false)
+                                    .map_or_else(|_| StageMeta::default(), |s| stage_meta_of(&s))
+                            })
+                            .has_gmem_or_geom;
+                        if gmem {
                             hit = true;
                             break;
                         }
@@ -376,10 +404,8 @@ fn evaluate_passes(
             }
             PassKind::Copy => {
                 for ci in p.cmds.clone() {
-                    if matches!(
-                        frame.cmds.get(ci as usize),
-                        Some(Cmd::BufferCopy | Cmd::Copy { .. })
-                    ) && copy_touches_write(detail, ci, ords, writes, ep)
+                    if matches!(frame.cmds.get(ci as usize), Some(Cmd::BufferCopy))
+                        && copy_touches_write(detail, ci, ords, writes, ep)
                     {
                         hit = true;
                         break;
@@ -520,7 +546,7 @@ mod tests {
         );
         assert_eq!(r, vec![false, false, true]);
         detail.copies[0].src_addr = 0x9000;
-        let r2 = evaluate_passes(
+        let mut r2 = evaluate_passes(
             &progs,
             &frame,
             &plan,
@@ -533,5 +559,30 @@ mod tests {
             &mut cache,
         );
         assert_eq!(r2, vec![false, true, true]);
+        let mut arrays = empty_draw();
+        arrays.sbufs.push(UboDetail {
+            stage: Stage::Fragment,
+            slot: 0,
+            address: 0x5040,
+            size: 64,
+            snapshot: None,
+        });
+        detail.draws.push(Arc::new(arrays));
+        let writes0 = [FragWrite {
+            exec_pos: 0,
+            start: 0x5000,
+            end: 0x5100,
+        }];
+        r2 = evaluate_passes(
+            &progs, &frame, &plan, &detail, &ords, &merge, &exec_of, &writes0, None, &mut cache,
+        );
+        assert!(!r2[1]);
+        let mut mesh_ind = empty_draw();
+        mesh_ind.args = DrawArgs::MeshTasksIndirect { indirect: 0x5040 };
+        detail.draws[0] = Arc::new(mesh_ind);
+        let r3 = evaluate_passes(
+            &progs, &frame, &plan, &detail, &ords, &merge, &exec_of, &writes0, None, &mut cache,
+        );
+        assert!(r3[1]);
     }
 }

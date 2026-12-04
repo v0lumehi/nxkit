@@ -12,10 +12,18 @@ pub(crate) fn write_guest_chunks(
     space: &GuestSpace,
     chunks: &[(u64, Vec<u8>)],
 ) -> std::result::Result<(), String> {
+    write_guest_chunk_indices(space, chunks, None)
+}
+
+pub(crate) fn write_guest_chunk_indices(
+    space: &GuestSpace,
+    chunks: &[(u64, Vec<u8>)],
+    indices: Option<&[usize]>,
+) -> std::result::Result<(), String> {
     let base = space.address_map().gpu_base();
-    for (addr, data) in chunks {
+    let write_one = |addr: u64, data: &[u8]| -> std::result::Result<(), String> {
         let Some(off) = addr.checked_sub(base) else {
-            continue;
+            return Ok(());
         };
         if off
             .checked_add(data.len() as u64)
@@ -25,8 +33,46 @@ pub(crate) fn write_guest_chunks(
                 .write(off, data)
                 .map_err(|e| format!("write chunk {addr:#x}: {e}"))?;
         }
+        Ok(())
+    };
+    match indices {
+        None => {
+            for (addr, data) in chunks {
+                write_one(*addr, data)?;
+            }
+        }
+        Some(idxs) => {
+            for &i in idxs {
+                if let Some((addr, data)) = chunks.get(i) {
+                    write_one(*addr, data)?;
+                }
+            }
+        }
     }
     Ok(())
+}
+
+/// Returns indices of guest chunks whose contents in `space` differ from `chunks`.
+pub(crate) fn diff_guest_chunks(space: &GuestSpace, chunks: &[(u64, Vec<u8>)]) -> Vec<usize> {
+    let base = space.address_map().gpu_base();
+    let mut dirty = Vec::new();
+    let mut buf = Vec::new();
+    for (i, (addr, data)) in chunks.iter().enumerate() {
+        let Some(off) = addr.checked_sub(base) else {
+            continue;
+        };
+        if !off
+            .checked_add(data.len() as u64)
+            .is_some_and(|e| e <= space.len())
+        {
+            continue;
+        }
+        buf.resize(data.len(), 0);
+        if space.read(off, &mut buf).is_err() || buf.as_slice() != data.as_slice() {
+            dirty.push(i);
+        }
+    }
+    dirty
 }
 
 impl Gpu {
@@ -41,8 +87,9 @@ impl Gpu {
         dump: &FrameDump,
         scale: f32,
         dirty: Option<&[TexId]>,
+        dirty_chunks: Option<&[usize]>,
     ) -> std::result::Result<(), String> {
-        write_guest_chunks(&self.guest, &dump.chunks)?;
+        write_guest_chunk_indices(&self.guest, &dump.chunks, dirty_chunks)?;
         match dirty {
             None => self.store.reset_for_replay(),
             Some(ids) => {
@@ -53,6 +100,7 @@ impl Gpu {
         }
         self.copyback = crate::copyback::CopyBack::default();
         self.pool_release();
+        let reseed_only_missing = dirty.is_some();
         self.replay_seed_textures(
             pools,
             &dump.frame,
@@ -61,6 +109,7 @@ impl Gpu {
             &dump.detail,
             scale,
             &dump.gpu_textures,
+            reseed_only_missing,
         );
         Ok(())
     }
@@ -76,8 +125,17 @@ impl Gpu {
         detail: &FrameDetail,
         scale: f32,
         gpu_textures: &[GpuTexDump],
+        only_missing: bool,
     ) {
         if gpu_textures.is_empty() {
+            return;
+        }
+        if only_missing
+            && gpu_textures
+                .iter()
+                .all(|gt| self.store.get(gt.id).is_some())
+        {
+            self.store.set_pools(pools);
             return;
         }
         let mut uses = collect_uses(frame, plan, &detail.copies);
@@ -117,6 +175,9 @@ impl Gpu {
         let mut stats = EncodeStats::default();
         let mut ensured: Vec<(TexId, Texture, usize)> = Vec::with_capacity(gpu_textures.len());
         for (idx, gt) in gpu_textures.iter().enumerate() {
+            if only_missing && self.store.get(gt.id).is_some() {
+                continue;
+            }
             let Ok(rec) = snapshot.record(gt.id) else {
                 continue;
             };

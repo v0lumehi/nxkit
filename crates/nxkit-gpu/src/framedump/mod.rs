@@ -3,6 +3,7 @@
 mod codec;
 mod codec_detail;
 mod codec_frame;
+mod codec_intern;
 mod codec_snap;
 mod collect;
 mod data;

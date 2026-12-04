@@ -9,7 +9,10 @@ use nxkit_nvn::frame::Cmd;
 use nxkit_nvn::resource::TexId;
 
 use crate::framedump::{FrameDump, decode};
-use crate::gpu::{Gpu, GpuConfig, seed::write_guest_chunks};
+use crate::gpu::{
+    Gpu, GpuConfig,
+    seed::{diff_guest_chunks, write_guest_chunks},
+};
 use crate::guestpools::{NoPins, per_pool};
 use crate::inspect::{convert_image, png};
 
@@ -167,6 +170,7 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         runtime,
         max_entries: 0,
     };
+    let guest = space.clone();
     let mut gpu = Gpu::with_config(
         &ctx,
         space,
@@ -198,7 +202,7 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
 
     // 1 un-timed warmup iteration primes Metal pipelines/caches cleanly.
     let t_warm = Instant::now();
-    gpu.replay_reset(&pools, &dump, scale, None)?;
+    gpu.replay_reset(&pools, &dump, scale, None, None)?;
     let warm_report = gpu
         .encode_frame(
             &dump.frame,
@@ -210,6 +214,16 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         )
         .map_err(|e| format!("warmup encode: {e}"))?;
     let _ = gpu.wait().map_err(|e| format!("warmup wait: {e}"))?;
+    let dirty_chunks = diff_guest_chunks(&guest, &dump.chunks);
+    if crate::diag("hitch") {
+        let dirty_bytes: usize = dirty_chunks.iter().map(|&i| dump.chunks[i].1.len()).sum();
+        eprintln!(
+            "DIAG hitch replay dirty_chunks={}/{} ({:.2}MiB)",
+            dirty_chunks.len(),
+            dump.chunks.len(),
+            dirty_bytes as f64 / (1024.0 * 1024.0)
+        );
+    }
     let warmup_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
 
     let mut pipeline_builds = warm_report.stats.pipeline_builds;
@@ -218,9 +232,10 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
     let mut gpu_ms = Vec::with_capacity(iters);
     let mut last_draws = 0u32;
     let mut last_deswizzled = 0usize;
+    let mut last_kinds = crate::stats::KindStats::default();
 
     for _ in 0..iters {
-        gpu.replay_reset(&pools, &dump, scale, Some(&dirty))?;
+        gpu.replay_reset(&pools, &dump, scale, Some(&dirty), Some(&dirty_chunks))?;
         let t0 = Instant::now();
         let report = gpu
             .encode_frame(
@@ -239,10 +254,45 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         gpu_ms.push(g_ms);
         last_draws = report.stats.draws;
         last_deswizzled = report.deswizzled.len();
+        last_kinds = report.stats.kinds;
         pipeline_builds += report.stats.pipeline_builds;
         dirty = report.gpu_wrote;
     }
     crate::passprof::flush();
+    if crate::diag("mesh") && !last_kinds.is_empty() {
+        eprintln!("DIAG mesh (replay): {}", last_kinds.describe());
+        let ords = crate::ordinal::ordinals(&dump.frame);
+        for (pi, p) in dump.plan.passes.iter().enumerate() {
+            let first = ords.get(p.cmds.start as usize).map_or(0, |o| o.draw) as usize;
+            let end = ords
+                .get(p.cmds.end as usize)
+                .map_or(first, |o| o.draw as usize)
+                .max(first);
+            let draws = dump.detail.draws.get(first..end).unwrap_or(&[]);
+            let (mut md, mut mi, mut mi_notask, mut idr) = (0u32, 0u32, 0u32, 0u32);
+            for d in draws {
+                match d.args {
+                    crate::detail::DrawArgs::MeshTasks { .. } => md += 1,
+                    crate::detail::DrawArgs::MeshTasksIndirect { .. } => {
+                        mi += 1;
+                        if d.program.task.is_none() {
+                            mi_notask += 1;
+                        }
+                    }
+                    crate::detail::DrawArgs::ArraysIndirect { .. }
+                    | crate::detail::DrawArgs::IndexedIndirect { .. }
+                    | crate::detail::DrawArgs::MultiIndirectCount { .. } => idr += 1,
+                    _ => {}
+                }
+            }
+            if md + mi + idr > 0 {
+                eprintln!(
+                    "  DIAG mesh P{pi:3}: draws={} mesh_dir={md} mesh_ind={mi} (taskless={mi_notask}) vtx_ind={idr}",
+                    draws.len()
+                );
+            }
+        }
+    }
 
     let Some(pres_id) = presented_tex(&dump) else {
         return Err("dumped frame has no Present command".to_owned());

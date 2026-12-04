@@ -3,43 +3,25 @@
 use std::sync::Arc;
 
 use super::codec::{Reader, Writer};
+use super::codec_intern::{
+    DetailIntern, read_samp_bind, read_stage, read_stencil, read_tex_bind, write_samp_bind,
+    write_stage, write_stencil, write_tex_bind,
+};
 use crate::detail::{
     AttributeDetail, BlendDetail, CaptureDetail, ClearDetail, CopyDetail, CopyKind, CounterReport,
     DepthStencilDetail, DispatchDetail, DrawArgs, DrawDetail, DynamicDetail, FrameDetail,
-    ProgramRef, RasterDetail, RecordingRun, SamplerBind, Stage, StencilDetail, StreamDetail,
-    TextureBind, UboDetail,
+    ProgramRef, RasterDetail, RecordingRun, StreamDetail, UboDetail,
 };
-
-fn write_stage(w: &mut Writer, s: Stage) {
-    let code = match s {
-        Stage::Vertex => 0u8,
-        Stage::Fragment => 1,
-        Stage::Compute => 2,
-        Stage::Task => 3,
-        Stage::Mesh => 4,
-        Stage::Geometry => 5,
-    };
-    w.u8(code);
-}
-
-fn read_stage(r: &mut Reader<'_>) -> Result<Stage, String> {
-    match r.u8()? {
-        0 => Ok(Stage::Vertex),
-        1 => Ok(Stage::Fragment),
-        2 => Ok(Stage::Compute),
-        3 => Ok(Stage::Task),
-        4 => Ok(Stage::Mesh),
-        5 => Ok(Stage::Geometry),
-        x => Err(format!("invalid Stage code {x}")),
-    }
-}
 
 fn write_opt_arc_str(w: &mut Writer, s: &Option<Arc<str>>) {
     w.opt(s.as_ref(), |w, v| w.str(v));
 }
 
-fn read_opt_arc_str(r: &mut Reader<'_>) -> Result<Option<Arc<str>>, String> {
-    r.opt(|r| Ok(Arc::<str>::from(r.str()?)))
+fn read_opt_arc_str(
+    r: &mut Reader<'_>,
+    intern: &mut DetailIntern,
+) -> Result<Option<Arc<str>>, String> {
+    r.opt(|r| Ok(intern.str(r.str()?)))
 }
 
 fn write_ubo(w: &mut Writer, u: &UboDetail) {
@@ -50,66 +32,15 @@ fn write_ubo(w: &mut Writer, u: &UboDetail) {
     w.opt(u.snapshot.as_ref(), |w, s| w.bytes(s));
 }
 
-fn read_ubo(r: &mut Reader<'_>) -> Result<UboDetail, String> {
-    let stage = read_stage(r)?;
-    let slot = r.u32()?;
-    let address = r.u64()?;
-    let size = r.u32()?;
-    let snapshot = r.opt(|r| Ok(Arc::<[u8]>::from(r.bytes()?)))?;
+fn read_ubo(r: &mut Reader<'_>, intern: &mut DetailIntern) -> Result<UboDetail, String> {
+    let (stage, slot, address, size) = (read_stage(r)?, r.u32()?, r.u64()?, r.u32()?);
+    let snapshot = r.opt(|r| Ok(intern.bytes(r.bytes()?)))?;
     Ok(UboDetail {
         stage,
         slot,
         address,
         size,
         snapshot,
-    })
-}
-
-fn write_tex_bind(w: &mut Writer, t: &TextureBind) {
-    write_stage(w, t.stage);
-    w.u32(t.slot);
-    w.u64(t.handle);
-}
-
-fn read_tex_bind(r: &mut Reader<'_>) -> Result<TextureBind, String> {
-    Ok(TextureBind {
-        stage: read_stage(r)?,
-        slot: r.u32()?,
-        handle: r.u64()?,
-    })
-}
-
-fn write_samp_bind(w: &mut Writer, s: &SamplerBind) {
-    write_stage(w, s.stage);
-    w.u32(s.slot);
-    w.u32(s.id);
-}
-
-fn read_samp_bind(r: &mut Reader<'_>) -> Result<SamplerBind, String> {
-    Ok(SamplerBind {
-        stage: read_stage(r)?,
-        slot: r.u32()?,
-        id: r.u32()?,
-    })
-}
-
-fn write_stencil(w: &mut Writer, s: &StencilDetail) {
-    w.u32(s.func);
-    w.u32(s.fail);
-    w.u32(s.depth_fail);
-    w.u32(s.pass);
-    w.u8(s.read_mask);
-    w.u8(s.write_mask);
-}
-
-fn read_stencil(r: &mut Reader<'_>) -> Result<StencilDetail, String> {
-    Ok(StencilDetail {
-        func: r.u32()?,
-        fail: r.u32()?,
-        depth_fail: r.u32()?,
-        pass: r.u32()?,
-        read_mask: r.u8()?,
-        write_mask: r.u8()?,
     })
 }
 
@@ -235,7 +166,7 @@ fn write_capture(w: &mut Writer, c: &CaptureDetail) {
     write_opt_arc_str(w, &c.geometry);
 }
 
-fn read_capture(r: &mut Reader<'_>) -> Result<CaptureDetail, String> {
+fn read_capture(r: &mut Reader<'_>, intern: &mut DetailIntern) -> Result<CaptureDetail, String> {
     let mut buffers = [(0u64, 0u64); 4];
     for b in &mut buffers {
         *b = (r.u64()?, r.u64()?);
@@ -245,7 +176,7 @@ fn read_capture(r: &mut Reader<'_>) -> Result<CaptureDetail, String> {
         begin: r.bool()?,
         load: r.opt(|r| r.u64())?,
         save: r.opt(|r| r.u64())?,
-        geometry: read_opt_arc_str(r)?,
+        geometry: read_opt_arc_str(r, intern)?,
     })
 }
 
@@ -326,15 +257,15 @@ fn write_draw(w: &mut Writer, d: &DrawDetail) {
     w.opt(d.capture.as_deref(), write_capture);
 }
 
-fn read_draw(r: &mut Reader<'_>) -> Result<DrawDetail, String> {
+fn read_draw(r: &mut Reader<'_>, intern: &mut DetailIntern) -> Result<DrawDetail, String> {
     let program = ProgramRef {
-        vertex: Arc::<str>::from(r.str()?),
-        fragment: read_opt_arc_str(r)?,
-        task: read_opt_arc_str(r)?,
-        mesh: read_opt_arc_str(r)?,
-        geometry: read_opt_arc_str(r)?,
+        vertex: intern.str(r.str()?),
+        fragment: read_opt_arc_str(r, intern)?,
+        task: read_opt_arc_str(r, intern)?,
+        mesh: read_opt_arc_str(r, intern)?,
+        geometry: read_opt_arc_str(r, intern)?,
     };
-    let push = r.opt(|r| Ok(Arc::<[u8]>::from(r.bytes()?)))?;
+    let push = r.opt(|r| Ok(intern.bytes(r.bytes()?)))?;
     let mut blend = [BlendDetail::default(); 8];
     for b in &mut blend {
         *b = BlendDetail {
@@ -387,8 +318,8 @@ fn read_draw(r: &mut Reader<'_>) -> Result<DrawDetail, String> {
         })
     })?;
     let args = read_draw_args(r)?;
-    let ubos = r.vec(read_ubo)?;
-    let sbufs = r.vec(read_ubo)?;
+    let ubos = r.vec(|r| read_ubo(r, intern))?;
+    let sbufs = r.vec(|r| read_ubo(r, intern))?;
     let textures = r.vec(read_tex_bind)?;
     let samplers = r.vec(read_samp_bind)?;
     let images = r.vec(read_tex_bind)?;
@@ -418,7 +349,7 @@ fn read_draw(r: &mut Reader<'_>) -> Result<DrawDetail, String> {
         images,
         dynamic,
         feedback_input: r.bool()?,
-        capture: r.opt(|r| Ok(Box::new(read_capture(r)?)))?,
+        capture: r.opt(|r| Ok(Box::new(read_capture(r, intern)?)))?,
     })
 }
 
@@ -506,7 +437,8 @@ pub(super) fn write_detail(w: &mut Writer, d: &FrameDetail) {
 }
 
 pub(super) fn read_detail(r: &mut Reader<'_>) -> Result<FrameDetail, String> {
-    let draws = r.vec(|r| Ok(Arc::new(read_draw(r)?)))?;
+    let mut intern = DetailIntern::default();
+    let draws = r.vec(|r| Ok(Arc::new(read_draw(r, &mut intern)?)))?;
     let clears = r.vec(|r| {
         Ok(ClearDetail {
             color: [r.f32()?, r.f32()?, r.f32()?, r.f32()?],
@@ -555,11 +487,11 @@ pub(super) fn read_detail(r: &mut Reader<'_>) -> Result<FrameDetail, String> {
     let dispatches = r.vec(|r| {
         Ok(DispatchDetail {
             program: r.str()?,
-            push: r.opt(|r| Ok(Arc::<[u8]>::from(r.bytes()?)))?,
+            push: r.opt(|r| Ok(intern.bytes(r.bytes()?)))?,
             groups: [r.u32()?, r.u32()?, r.u32()?],
             indirect: r.opt(|r| r.u64())?,
-            ubos: r.vec(read_ubo)?,
-            sbufs: r.vec(read_ubo)?,
+            ubos: r.vec(|r| read_ubo(r, &mut intern))?,
+            sbufs: r.vec(|r| read_ubo(r, &mut intern))?,
             textures: r.vec(read_tex_bind)?,
             samplers: r.vec(read_samp_bind)?,
             images: r.vec(read_tex_bind)?,

@@ -123,23 +123,39 @@ pub fn check(job: &Job, code: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// True when a taskless mesh wrapper can pack large grids into 2D (`width <= 1024`) to avoid splitting.
+pub fn uses_grid_2d(m: &MeshStage, params: &[Param]) -> bool {
+    !m.task
+        && !params
+            .iter()
+            .any(|p| p.attr == "threadgroup_position_in_grid")
+}
+
 /// The reflection fields of a task or mesh library.
-pub fn reflect(m: &MeshStage, r: &mut Reflection) {
+pub fn reflect(m: &MeshStage, grid_2d: bool, r: &mut Reflection) {
     if m.kind == "ms" {
         r.entries
             .push(("entry_z".to_string(), Value::str("main0_z")));
     }
     // The entry is an object or mesh function, which has none of the kinds of a vertex, fragment or kernel function
     r.set_extra("msl_entry_kind", Value::Null);
-    r.set_extra(
-        "mesh_stage",
+    let mesh_stage = if grid_2d {
         Value::obj([
             ("kind", Value::str(m.kind.clone())),
             ("threads", Value::Int(i64::from(m.threads))),
             ("payload", Value::Int(i64::from(m.payload))),
             ("task", Value::Bool(m.task)),
-        ]),
-    );
+            ("grid_2d", Value::Bool(true)),
+        ])
+    } else {
+        Value::obj([
+            ("kind", Value::str(m.kind.clone())),
+            ("threads", Value::Int(i64::from(m.threads))),
+            ("payload", Value::Int(i64::from(m.payload))),
+            ("task", Value::Bool(m.task)),
+        ])
+    };
+    r.set_extra("mesh_stage", mesh_stage);
 }
 
 /// The locations the paired pixel shaders read that neither the vertex nor the primitive attributes write.
@@ -272,12 +288,14 @@ pub fn wrap(
         own("thread_position_in_threadgroup"),
         own("threadgroup_position_in_grid"),
     );
+    let grid_2d = !m.task && tg.is_none();
     let mut sig: Vec<String> = params.iter().map(Param::full).collect();
     if lid.is_none() {
         sig.push("uint dm_lid [[thread_position_in_threadgroup]]".into());
     }
     if tg.is_none() {
-        sig.push("uint dm_tg [[threadgroup_position_in_grid]]".into());
+        let tg_ty = if grid_2d { "uint3" } else { "uint" };
+        sig.push(format!("{tg_ty} dm_tg [[threadgroup_position_in_grid]]"));
     }
     let lid = lid.unwrap_or_else(|| "dm_lid".into());
     let tg = tg.unwrap_or_else(|| "dm_tg".into());
@@ -389,13 +407,27 @@ pub fn wrap(
         let _ = writeln!(psets, "        p.{member} = {};", vector(idx, "dm_mem", w));
     }
     for (name, gl) in [("main0", true), ("main0_z", false)] {
-        let fill = if m.task {
-            format!(
-                "    for (uint i = {lid}; i < {pay}u; i += {thr}u) dm_mem[{inp}u + i] = dm_payload.w[i];\n{sync}\
-                 \x20   if ({lid} == 0u) {{ dm_mem[{wg}] = {tg}; dm_mem[{inp}] = {tg}; }}\n"
+        let (prelude, fill) = if m.task {
+            (
+                String::new(),
+                format!(
+                    "    for (uint i = {lid}; i < {pay}u; i += {thr}u) dm_mem[{inp}u + i] = dm_payload.w[i];\n{sync}\
+                     \x20   if ({lid} == 0u) {{ dm_mem[{wg}] = {tg}; dm_mem[{inp}] = {tg}; }}\n"
+                ),
+            )
+        } else if grid_2d {
+            (
+                format!(
+                    "    uint dm_gid = {tg}.y * {MAX_GRID}u + {tg}.x;\n\
+                     \x20   if (dm_gid >= dm_first[1]) {{ if ({lid} == 0u) dm_out.set_primitive_count(0u); return; }}\n"
+                ),
+                format!("    if ({lid} == 0u) dm_mem[{wg}] = dm_first[0] + dm_gid;\n"),
             )
         } else {
-            format!("    if ({lid} == 0u) dm_mem[{wg}] = dm_first[0] + {tg};\n")
+            (
+                String::new(),
+                format!("    if ({lid} == 0u) dm_mem[{wg}] = dm_first[0] + {tg};\n"),
+            )
         };
         let input = if m.task {
             "const object_data dm_payload_t& dm_payload [[payload]]".to_string()
@@ -404,7 +436,7 @@ pub fn wrap(
         };
         let _ = write!(
             t,
-            "\n[[mesh]] void {name}({sig}, dm_mesh_t dm_out, {input})\n{{\n{start}{fill}{sync}    {call}\n{sync}\
+            "\n[[mesh]] void {name}({sig}, dm_mesh_t dm_out, {input})\n{{\n{prelude}{start}{fill}{sync}    {call}\n{sync}\
              \x20   uint np = min(dm_mem[{}] >> 24, {max_p}u);\n\
              \x20   if ({lid} == 0u) dm_out.set_primitive_count(np);\n\
              \x20   for (uint n = {lid}; n < {max_v}u; n += {thr}u)\n    {{\n        uint b = {v_block};\n        dm_vertex_t v;\n{sets}",

@@ -124,6 +124,7 @@ fn facts() -> HashMap<(&'static str, bool), ProgramFacts> {
                 threads: 32,
                 payload: 0,
                 task: false,
+                grid_2d: false,
             }),
             ..Default::default()
         },

@@ -55,7 +55,7 @@ fn the_jobs_of_a_multi_draw_hold_real_addresses() {
             .map_err(|_| Skip::Buffer)
     };
     let mut jobs = Vec::new();
-    let r = jobs_of(&at, &multi(0x4100, 0x4000, 3), false, &mut jobs);
+    let r = jobs_of(&at, &multi(0x4100, 0x4000, 3), false, false, &mut jobs);
     assert!(matches!(r, Some(Ok(()))));
     assert_eq!(jobs.len(), 3);
     for (i, j) in jobs.iter().enumerate() {
@@ -76,11 +76,11 @@ fn a_record_outside_the_pool_skips_the_draw_and_leaves_no_job() {
     };
     let mut jobs = Vec::new();
     // record 1 starts at 0x4ff8 and ends past the pool
-    let r = jobs_of(&at, &multi(0x4fe8, 0x4000, 3), false, &mut jobs);
+    let r = jobs_of(&at, &multi(0x4fe8, 0x4000, 3), false, false, &mut jobs);
     assert!(matches!(r, Some(Err(Skip::Buffer))));
     assert!(jobs.is_empty());
     // the count word lies in no pool
-    let r = jobs_of(&at, &multi(0x4100, 0x9000, 2), false, &mut jobs);
+    let r = jobs_of(&at, &multi(0x4100, 0x9000, 2), false, false, &mut jobs);
     assert!(matches!(r, Some(Err(Skip::Buffer))));
     assert!(jobs.is_empty());
 }
@@ -96,19 +96,29 @@ fn the_grids_of_an_indirect_mesh_draw_read_the_real_arguments() {
     };
     let mut jobs = Vec::new();
     let args = DrawArgs::MeshTasksIndirect { indirect: 0x4200 };
-    assert!(matches!(jobs_of(&at, &args, true, &mut jobs), Some(Ok(()))));
+    assert!(matches!(
+        jobs_of(&at, &args, true, false, &mut jobs),
+        Some(Ok(()))
+    ));
     assert_eq!(jobs.len(), 1);
     assert_eq!((jobs[0].rec, jobs[0].cnt), (0x4200 + SHIFT, 0x4200 + SHIFT));
     jobs.clear();
     assert!(matches!(
-        jobs_of(&at, &args, false, &mut jobs),
+        jobs_of(&at, &args, false, false, &mut jobs),
         Some(Ok(()))
     ));
     assert_eq!(jobs.len(), INDIRECT_SPLITS as usize);
     assert!(jobs.iter().all(|j| j.rec == 0x4200 + SHIFT));
+    jobs.clear();
+    assert!(matches!(
+        jobs_of(&at, &args, false, true, &mut jobs),
+        Some(Ok(()))
+    ));
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].limit, 0);
     let far = DrawArgs::MeshTasksIndirect { indirect: 0x9000 };
     assert!(matches!(
-        jobs_of(&at, &far, false, &mut jobs),
+        jobs_of(&at, &far, false, false, &mut jobs),
         Some(Err(Skip::Buffer))
     ));
 }
@@ -124,7 +134,7 @@ fn a_draw_with_no_copy_has_no_jobs() {
     };
     let mut jobs = Vec::new();
     let args = DrawArgs::ArraysIndirect { indirect: 0x4000 };
-    assert!(jobs_of(&at, &args, false, &mut jobs).is_none());
+    assert!(jobs_of(&at, &args, false, false, &mut jobs).is_none());
 }
 
 #[test]
@@ -137,7 +147,10 @@ fn indirect_resolver_can_override_guest_pool_address() {
         assert_eq!((addr, bytes), (0x10_0000, 8));
         Ok(0xdead_beef)
     };
-    assert!(matches!(jobs_of(&at, &args, true, &mut jobs), Some(Ok(()))));
+    assert!(matches!(
+        jobs_of(&at, &args, true, false, &mut jobs),
+        Some(Ok(()))
+    ));
     assert_eq!(jobs.len(), 1);
     assert_eq!((jobs[0].rec, jobs[0].cnt), (0xdead_beef, 0xdead_beef));
 }

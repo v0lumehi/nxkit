@@ -17,14 +17,11 @@ pub(super) fn mesh(kind: &str) -> MeshStage {
         verts: 3,
         max_v: 3,
         max_p: 1,
-        vertex: vec![
-            (None, 0),
-            (None, 1),
-            (None, 2),
-            (None, 3),
-            (Some(1), 0),
-            (Some(1), 2),
-        ],
+        vertex: [(0), (1), (2), (3)]
+            .map(|c| (None, c))
+            .into_iter()
+            .chain([(Some(1), 0), (Some(1), 2)])
+            .collect(),
         primitive: vec![(2, 0)],
         refused: None,
     }
@@ -368,11 +365,17 @@ fn a_mesh_shader_without_a_task_reads_the_first_workgroup_from_the_host() {
         msl.contains("constant uint* dm_first [[buffer(29)]]"),
         "{msl}"
     );
-    assert!(msl.contains("dm_mem[0] = dm_first[0] + "), "{msl}");
+    assert!(
+        msl.contains("uint3 dm_tg [[threadgroup_position_in_grid]]"),
+        "{msl}"
+    );
+    assert!(msl.contains("if (dm_gid >= dm_first[1])"), "{msl}");
+    assert!(msl.contains("dm_mem[0] = dm_first[0] + dm_gid;"), "{msl}");
     assert!(!msl.contains("object_data dm_payload_t&"), "{msl}");
     let r = t.libraries[0].reflection.as_ref().expect("reflection");
     let ms = extra(r, "mesh_stage").expect("mesh_stage");
     assert_eq!(ms.get("task"), Some(&Value::Bool(false)));
+    assert_eq!(ms.get("grid_2d"), Some(&Value::Bool(true)));
 }
 
 #[test]
@@ -436,6 +439,9 @@ fn the_wrapper_passes_the_thread_ids_the_body_reads() {
     assert!(!msl.contains("dm_lid"), "{msl}");
     assert!(msl.contains("gl_LocalInvocationID.x == 0u"), "{msl}");
     assert!(msl.contains("dm_first[0] + gl_WorkGroupID.x;"), "{msl}");
+    let r = t.libraries[0].reflection.as_ref().expect("reflection");
+    let ms = extra(r, "mesh_stage").expect("mesh_stage");
+    assert_eq!(ms.get("grid_2d"), None);
     assert!(
         msl.contains("dm_body_main0(gl_LocalInvocationID, gl_WorkGroupID, dm_mem);"),
         "{msl}"

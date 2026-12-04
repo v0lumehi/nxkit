@@ -210,6 +210,7 @@ pub(crate) enum Geom {
         object_threads: u32,
         mesh_threads: u32,
         task: bool,
+        grid_2d: bool,
     },
     /// An indirect task and mesh draw. The pre-pass of the render pass turns `{count, first}` into `splits` grids.
     MeshIndirect {

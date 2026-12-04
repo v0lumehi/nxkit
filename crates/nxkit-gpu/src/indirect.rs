@@ -51,6 +51,15 @@ kernel void nxkit_indirect(device const job *j [[buffer(0)]], uint t [[thread_po
     if (!m.out) return;
     if (m.words == 0) {
         uint c = m.rec[0];
+        if (m.limit == 0u) {
+            uint cap = min(c, 65536u);
+            m.out[0] = min(cap, 1024u);
+            m.out[1] = max((cap + 1023u) >> 10, 1u);
+            m.out[2] = 1u;
+            m.out[4] = m.rec[1];
+            m.out[5] = cap;
+            return;
+        }
         m.out[0] = min(c > m.base ? c - m.base : 0u, m.limit);
         m.out[1] = 1u;
         m.out[2] = 1u;
@@ -107,6 +116,7 @@ fn jobs_of(
     at: &dyn Fn(u64, u64) -> Result<u64, Skip>,
     args: &DrawArgs,
     task: bool,
+    grid_2d: bool,
     out: &mut Vec<Job>,
 ) -> Option<Result<(), Skip>> {
     match *args {
@@ -156,6 +166,8 @@ fn jobs_of(
             };
             let (splits, limit) = if task {
                 (1, u32::MAX)
+            } else if grid_2d {
+                (1, 0)
             } else {
                 (INDIRECT_SPLITS, MAX_GRID)
             };
@@ -215,6 +227,27 @@ pub(crate) fn prepass_ranges(
     let mut cond_draw_ords: Vec<(u32, usize)> = Vec::new();
     let mut cond_mesh_ords: Vec<(u32, usize)> = Vec::new();
     let vis_addr = queries.and_then(|q| q.buffer()).map(|b| b.gpu_address());
+    let mut last_mesh: Option<(usize, bool)> = None;
+    let mut mesh_grid_2d = |d: &crate::detail::DrawDetail| -> bool {
+        if d.program.task.is_some() {
+            return false;
+        }
+        let Some(k) = d.program.mesh.as_ref() else {
+            return false;
+        };
+        let ptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+        if let Some((prev, cached)) = last_mesh
+            && prev == ptr
+        {
+            return cached;
+        }
+        let g = sh
+            .programs
+            .stage(k, false)
+            .is_ok_and(|s| s.mesh.is_some_and(|m| m.grid_2d));
+        last_mesh = Some((ptr, g));
+        g
+    };
     for range in ranges {
         for n in range.clone() {
             let Some(d) = sh.detail.draws.get(n as usize) else {
@@ -304,8 +337,19 @@ pub(crate) fn prepass_ranges(
                     }
                     DrawArgs::MeshTasks { first, count } => {
                         let task = d.program.task.is_some();
-                        let splits = crate::mesh::splits(count, task).max(1);
-                        let limit = if task { u32::MAX } else { MAX_GRID };
+                        let grid_2d = mesh_grid_2d(d);
+                        let splits = if grid_2d {
+                            1
+                        } else {
+                            crate::mesh::splits(count, task).max(1)
+                        };
+                        let limit = if task {
+                            u32::MAX
+                        } else if grid_2d {
+                            0
+                        } else {
+                            MAX_GRID
+                        };
                         let at = cond_jobs.len();
                         for k in 0..splits {
                             cond_jobs.push(CondJob {
@@ -324,8 +368,15 @@ pub(crate) fn prepass_ranges(
                         match sh.indirect_real(indirect, 8) {
                             Ok(src) => {
                                 let task = d.program.task.is_some();
-                                let splits = if task { 1 } else { INDIRECT_SPLITS };
-                                let limit = if task { u32::MAX } else { MAX_GRID };
+                                let grid_2d = mesh_grid_2d(d);
+                                let splits = if task || grid_2d { 1 } else { INDIRECT_SPLITS };
+                                let limit = if task {
+                                    u32::MAX
+                                } else if grid_2d {
+                                    0
+                                } else {
+                                    MAX_GRID
+                                };
                                 let at = cond_jobs.len();
                                 for k in 0..splits {
                                     cond_jobs.push(CondJob {
@@ -354,10 +405,13 @@ pub(crate) fn prepass_ranges(
             }
             if !handled_mesh_indirect {
                 let at = jobs.len();
+                let grid_2d =
+                    matches!(d.args, DrawArgs::MeshTasksIndirect { .. }) && mesh_grid_2d(d);
                 match jobs_of(
                     &|a, b| sh.indirect_real(a, b),
                     &d.args,
                     d.program.task.is_some(),
+                    grid_2d,
                     &mut jobs,
                 ) {
                     Some(Ok(())) => firsts.push((n, at)),

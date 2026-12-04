@@ -44,6 +44,15 @@ kernel void nxkit_cond_draw(device const cond_job *j [[buffer(0)]], uint t [[thr
     if (m.kind == 2u) {
         uint c = live ? (m.src ? m.src[0] : m.w0) : 0u;
         uint first = m.src ? m.src[1] : m.w1;
+        if (m.w3 == 0u) {
+            uint cap = min(c, 65536u);
+            m.out[0] = min(cap, 1024u);
+            m.out[1] = max((cap + 1023u) >> 10, 1u);
+            m.out[2] = 1u;
+            m.out[4] = first;
+            m.out[5] = cap;
+            return;
+        }
         m.out[0] = min(c > m.w2 ? c - m.w2 : 0u, m.w3);
         m.out[1] = 1u;
         m.out[2] = 1u;

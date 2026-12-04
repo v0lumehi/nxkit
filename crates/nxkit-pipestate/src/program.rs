@@ -51,6 +51,8 @@ pub struct MeshFacts {
     pub payload: u32,
     /// For a mesh shader: it reads the payload of a task shader. Without one it reads the first workgroup of the draw.
     pub task: bool,
+    /// Taskless mesh shader supports 2D threadgroup grids (`width <= 1024`) with `{first, count}` in `dm_first`.
+    pub grid_2d: bool,
 }
 
 /// Why a program has no facts.
@@ -120,6 +122,7 @@ fn read_mesh<'a, J: JsonView<'a>>(m: J) -> Result<MeshFacts, FactsError> {
         threads,
         payload: int("payload").unwrap_or(0),
         task: m.get("task").and_then(J::as_bool).unwrap_or(false),
+        grid_2d: m.get("grid_2d").and_then(J::as_bool).unwrap_or(false),
     })
 }
 

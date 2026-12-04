@@ -31,6 +31,12 @@ pub(crate) const MAX_SPLITS: u32 = 64;
 /// many grids and the ones past the count are empty.
 pub(crate) const INDIRECT_SPLITS: u32 = 16;
 
+/// Returns `[x, y]` grid dimensions for a 2D-capable taskless mesh draw capped at `MAX_GRID * MAX_SPLITS`.
+pub(crate) fn grid_2d_dims(count: u32) -> (u32, u32) {
+    let cap = count.min(MAX_GRID * MAX_SPLITS);
+    (cap.min(MAX_GRID), cap.div_ceil(MAX_GRID).max(1))
+}
+
 /// The number of grids of a direct draw of `count` workgroups.
 pub(crate) fn splits(count: u32, task: bool) -> u32 {
     if task {
@@ -101,21 +107,33 @@ pub(crate) fn prepare(
         .mesh(d, ts.as_deref(), &ms, fs.as_deref(), &pc.targets)?;
     let f = fixed(sh, pc, stages, d, cull)?;
     let task = ts.is_some();
+    let grid_2d = !task && mi.grid_2d;
     let (object_threads, mesh_threads) = (ti.map_or(1, |t| t.threads), mi.threads);
     let geom = match d.args {
         DrawArgs::MeshTasks { first, count } => {
             if cond_mesh {
                 Geom::MeshIndirect {
-                    splits: splits(count, task).max(1),
+                    splits: if task || grid_2d {
+                        1
+                    } else {
+                        splits(count, false).max(1)
+                    },
                     object_threads,
                     mesh_threads,
                     task,
                 }
             } else {
-                let n = splits(count, task).max(1);
+                let n = if grid_2d {
+                    1
+                } else {
+                    splits(count, task).max(1)
+                };
                 let first_addr = if n == 1 {
                     let mut words = [0u8; FIRST_STRIDE as usize];
                     words[..4].copy_from_slice(&first.to_le_bytes());
+                    if grid_2d {
+                        words[4..8].copy_from_slice(&count.to_le_bytes());
+                    }
                     sink.put(&words)?
                 } else {
                     let mut words = Vec::with_capacity(n as usize * FIRST_STRIDE as usize);
@@ -131,13 +149,14 @@ pub(crate) fn prepare(
                     object_threads,
                     mesh_threads,
                     task,
+                    grid_2d,
                 }
             }
         }
         DrawArgs::MeshTasksIndirect { indirect } => {
             sh.indirect_real(indirect, 8)?;
             Geom::MeshIndirect {
-                splits: if task { 1 } else { INDIRECT_SPLITS },
+                splits: if task || grid_2d { 1 } else { INDIRECT_SPLITS },
                 object_threads,
                 mesh_threads,
                 task,

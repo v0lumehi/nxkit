@@ -317,7 +317,8 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         r.set_extra("first_store", first_store::value(&f));
     }
     if let Some(m) = &job.mesh_stage {
-        mesh::reflect(m, &mut r);
+        let grid_2d = mesh::uses_grid_2d(m, &params(&res, &plan));
+        mesh::reflect(m, grid_2d, &mut r);
     }
     r.raster = if shader == Shader::Vertex {
         super::facts_vs::raster(&s.info, props, &plan, &res)

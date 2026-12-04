@@ -151,20 +151,35 @@ pub(super) fn emit(
             object_threads,
             mesh_threads,
             task,
+            grid_2d,
         } => {
-            let n = crate::mesh::splits(count, task);
+            let n = if grid_2d {
+                u32::from(count > 0)
+            } else {
+                crate::mesh::splits(count, task)
+            };
+            let cap = if grid_2d {
+                crate::mesh::MAX_GRID * crate::mesh::MAX_SPLITS
+            } else {
+                n * crate::mesh::MAX_GRID
+            };
             if !task {
-                stats.kinds.clamped += count.saturating_sub(n * crate::mesh::MAX_GRID);
+                stats.kinds.clamped += count.saturating_sub(cap);
             }
             for k in 0..n {
                 first(rp, tr, task, at + crate::mesh::FIRST_STRIDE * u64::from(k))?;
-                let groups = if task {
-                    count
+                let (gx, gy) = if grid_2d {
+                    crate::mesh::grid_2d_dims(count)
+                } else if task {
+                    (count, 1)
                 } else {
-                    (count - k * crate::mesh::MAX_GRID).min(crate::mesh::MAX_GRID)
+                    (
+                        (count - k * crate::mesh::MAX_GRID).min(crate::mesh::MAX_GRID),
+                        1,
+                    )
                 };
                 rp.encode(&RenderCommand::DrawMeshThreadgroups {
-                    groups: [groups, 1, 1],
+                    groups: [gx, gy, 1],
                     object_threads,
                     mesh_threads,
                 })?;
@@ -550,51 +565,4 @@ pub(super) fn draw_counted(
         }
         q.mesh_encoded(n);
     }
-}
-
-/// Runs a replayed recording as one ICB. Returns false when the run gets no ICB and the caller encodes it draw by draw.
-pub(super) fn run_icb(
-    sh: &EncodeCtx<'_>,
-    pc: &PassCtx,
-    rp: &mut RenderPass<'_>,
-    tr: &mut Tracker,
-    run: &RecordingRun,
-    stats: &mut EncodeStats,
-) -> bool {
-    let first = run.first_draw as usize;
-    let Some(draws) = sh.detail.draws.get(first..first + run.draws as usize) else {
-        return false;
-    };
-    let built = sh
-        .icbs
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(sh, pc, run, draws);
-    let (Some(d0), Some(b)) = (draws.first(), built) else {
-        return false;
-    };
-    let Some(cull) = translate::cull(d0.raster.cull) else {
-        return false;
-    };
-    let go = tr.dynamic(rp, pc, &d0.dynamic, cull).and_then(|()| {
-        rp.encode(&RenderCommand::ExecuteIcb {
-            icb: b.icb,
-            first: 0,
-            count: b.slots,
-        })
-    });
-    if go.is_err() {
-        stats.skipped[Skip::Encode as usize] += run.draws;
-        return true;
-    }
-    tr.after_icb();
-    stats.icb_executions += 1;
-    stats.icb_draws += b.slots;
-    stats.draws += b.slots;
-    stats.pipeline_switches += 1;
-    stats.icb_builds += u32::from(b.rebuilt);
-    for why in b.skipped {
-        stats.skip(why);
-    }
-    true
 }

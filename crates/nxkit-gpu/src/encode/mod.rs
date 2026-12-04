@@ -37,8 +37,6 @@ impl<'a> std::ops::Deref for EncodeCtx<'a> {
     }
 }
 
-use std::sync::PoisonError;
-
 use nxkit_metal::{
     ArgumentTable, ColorAttachment, CommandBuffer, Context, CullMode, Dependency, DepthAttachment,
     DepthBias, DepthClip, DepthStencilDesc, FillMode, LoadAction as MLoad, MetalError,
@@ -50,7 +48,7 @@ use nxkit_nvn::passes::{LoadAction, Pass, Slot, StoreAction};
 use nxkit_nvn::resource::TexId;
 
 use crate::bindless::{ArgsMemo, ScratchSink};
-use crate::detail::{ClearDetail, DrawArgs, DynamicDetail, RecordingRun};
+use crate::detail::{ClearDetail, DrawArgs, DynamicDetail};
 use crate::drawctx::{Geom, PassCtx, Prep};
 use crate::draws::prepare;
 use crate::indirect::Prepass;
@@ -58,11 +56,11 @@ use crate::pipelines::Targets;
 use crate::skip::Skip;
 use crate::stats::EncodeStats;
 use crate::textures::BlockTarget;
-use crate::translate;
 
 mod blocks;
 mod diag;
 mod emit;
+mod icb;
 mod partial;
 mod preprep;
 mod setup;
@@ -75,6 +73,7 @@ mod tracker;
 use diag::*;
 pub(crate) use emit::ChunkScratch;
 use emit::*;
+use icb::run_icb;
 pub(crate) use preprep::{PreppedPasses, adjust_weights as preprep_weights, prepare_mega_passes};
 use setup::*;
 use tracker::*;

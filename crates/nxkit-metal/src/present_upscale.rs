@@ -196,6 +196,7 @@ impl PresentUpscaler {
             )?;
             let input = Texture::new(ctx, own_texture(key.content, key.format, false))?;
             let output = Texture::new(ctx, own_texture(key.output, key.format, true))?;
+            ctx.commit_residency();
             crate::error::Result::Ok(Scaler {
                 key,
                 fx,

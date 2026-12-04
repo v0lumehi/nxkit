@@ -12,7 +12,19 @@ use crate::hostenv::RunSettings;
 use crate::manifest::Game;
 
 fn usage() -> &'static str {
-    "usage: nxkit-host replay <dump_dir_or_file> --game <run_folder> [--iters N] [--out path.png] [--scale F] [--gob tegra|switch2]"
+    "usage: nxkit-host replay <dump_dir_or_file> --game <run_folder> [--iters N] [--out path.png] [--scale F] [--upscale WxH] [--gob tegra|switch2]"
+}
+
+fn parse_size(s: &str) -> Result<(u32, u32), String> {
+    let (w, h) = s
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("bad --upscale {s}, expected WxH"))?;
+    let w = w.parse::<u32>().map_err(|_| format!("bad --upscale {s}"))?;
+    let h = h.parse::<u32>().map_err(|_| format!("bad --upscale {s}"))?;
+    if w == 0 || h == 0 {
+        return Err(format!("bad --upscale {s}: zero extent"));
+    }
+    Ok((w, h))
 }
 
 /// Runs `nxkit-host replay ...`.
@@ -32,6 +44,7 @@ fn run_inner(args: &[String]) -> Result<(), String> {
     let mut iters: usize = 5;
     let mut out_png: Option<PathBuf> = None;
     let mut scale_override: Option<f32> = None;
+    let mut present_upscale_to: Option<(u32, u32)> = None;
     let mut gob_override: Option<GobOrder> = None;
 
     let mut i = 0usize;
@@ -60,6 +73,11 @@ fn run_inner(args: &[String]) -> Result<(), String> {
                 i += 1;
                 let v = args.get(i).ok_or("--scale requires a float")?;
                 scale_override = Some(v.parse::<f32>().map_err(|_| format!("bad --scale {v}"))?);
+            }
+            "--upscale" => {
+                i += 1;
+                let v = args.get(i).ok_or("--upscale requires WxH")?;
+                present_upscale_to = Some(parse_size(v)?);
             }
             "--gob" => {
                 i += 1;
@@ -128,13 +146,19 @@ fn run_inner(args: &[String]) -> Result<(), String> {
         gob_order,
         iters,
         scale_override,
+        present_upscale_to,
         out_png,
     })?;
     let wall_ms = t_wall.elapsed().as_secs_f64() * 1000.0;
     let chunks_mb = res.chunks_bytes as f64 / (1024.0 * 1024.0);
     let gpu_tex_mb = res.gpu_tex_bytes as f64 / (1024.0 * 1024.0);
+    let upscale_str = if res.upscale_ms_median > 0.0 {
+        format!(" upscale {:.2}ms", res.upscale_ms_median)
+    } else {
+        String::new()
+    };
     println!(
-        "replay {} ({}): passes {} draws {} {}x{} crc32 {:#010x} | load {:.1}ms setup {:.1}ms warmup {:.1}ms encode {:.2}ms gpu {:.2}ms (wall {:.1}ms) | chunks {:.1}MiB gputex {:.1}MiB rt_archives {} pipe_builds {} deswizzled {}",
+        "replay {} ({}): passes {} draws {} {}x{} crc32 {:#010x} | load {:.1}ms setup {:.1}ms warmup {:.1}ms encode {:.2}ms gpu {:.2}ms{upscale_str} (wall {:.1}ms) | chunks {:.1}MiB gputex {:.1}MiB rt_archives {} pipe_builds {} deswizzled {}",
         game.name,
         game.title_id,
         res.passes,

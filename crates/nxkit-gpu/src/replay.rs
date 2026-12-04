@@ -47,6 +47,8 @@ pub struct ReplayConfig {
     pub iters: usize,
     /// Optional render scale override (`None` uses the scale recorded in the dump).
     pub scale_override: Option<f32>,
+    /// Optional target resolution `(width, height)` to upscale the presented picture via [`nxkit_metal::PresentUpscaler`].
+    pub present_upscale_to: Option<(u32, u32)>,
     /// Optional output path for the final presented PNG.
     pub out_png: Option<PathBuf>,
 }
@@ -64,6 +66,8 @@ pub struct ReplayResult {
     pub encode_ms_median: f64,
     /// Median GPU command buffer duration across timed iterations (ms).
     pub gpu_ms_median: f64,
+    /// Median MetalFX spatial present upscale GPU duration across timed iterations (`0.0` when disabled).
+    pub upscale_ms_median: f64,
     /// Per-iteration CPU encode durations (ms).
     pub encode_ms: Vec<f64>,
     /// Per-iteration GPU durations (ms).
@@ -211,6 +215,44 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
     }
     let setup_ms = t_setup.elapsed().as_secs_f64() * 1000.0;
 
+    let Some(pres_id) = presented_tex(&dump) else {
+        return Err("dumped frame has no Present command".to_owned());
+    };
+
+    let mut upscaler_state = if let Some((ow, oh)) = cfg.present_upscale_to {
+        let up = nxkit_metal::PresentUpscaler::new(&ctx, nxkit_metal::PresentUpscale::MetalFx);
+        let ring = nxkit_metal::FrameRing::new(&ctx).map_err(|e| format!("upscaler ring: {e}"))?;
+        Some((up, ring, (ow, oh)))
+    } else {
+        None
+    };
+
+    let upscale_enabled = upscaler_state.is_some();
+    let mut run_upscale =
+        |src: &nxkit_metal::Texture| -> Result<(Option<nxkit_metal::Texture>, f64), String> {
+            let Some((up, ring, target_size)) = upscaler_state.as_mut() else {
+                return Ok((None, 0.0));
+            };
+            let d = src.desc();
+            let mut frame = ring.begin().map_err(|e| format!("upscale begin: {e}"))?;
+            let scaled = up.encode(
+                &ctx,
+                frame.commands(),
+                src,
+                [0, 0, d.width, d.height],
+                *target_size,
+            );
+            let Some(scaled_tex) = scaled else {
+                return Ok((None, 0.0));
+            };
+            frame.commands().retain(scaled_tex.clone());
+            let st = frame
+                .submit()
+                .and_then(|s| s.wait())
+                .map_err(|e| format!("upscale wait: {e}"))?;
+            Ok((Some(scaled_tex), st.gpu_ns as f64 / 1e6))
+        };
+
     let scale = cfg.scale_override.unwrap_or(dump.scale);
     let iters = cfg.iters.max(1);
 
@@ -228,6 +270,9 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         )
         .map_err(|e| format!("warmup encode: {e}"))?;
     let _ = gpu.wait().map_err(|e| format!("warmup wait: {e}"))?;
+    if upscale_enabled && let Some(tex) = gpu.texture(pres_id) {
+        let _ = run_upscale(&tex)?;
+    }
     let dirty_chunks = diff_guest_chunks(&guest, &dump.chunks);
     if crate::diag("hitch") {
         let dirty_bytes: usize = dirty_chunks.iter().map(|&i| dump.chunks[i].1.len()).sum();
@@ -244,6 +289,8 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
     let mut dirty = warm_report.gpu_wrote;
     let mut encode_ms = Vec::with_capacity(iters);
     let mut gpu_ms = Vec::with_capacity(iters);
+    let mut upscale_ms = Vec::with_capacity(iters);
+    let mut last_upscaled: Option<nxkit_metal::Texture> = None;
     let mut last_draws = 0u32;
     let mut last_deswizzled = 0usize;
     let mut last_kinds = crate::stats::KindStats::default();
@@ -264,8 +311,15 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         let enc_elapsed = t0.elapsed().as_secs_f64() * 1000.0;
         let waited = gpu.wait().map_err(|e| format!("gpu wait: {e}"))?;
         let g_ms = waited.map_or(0.0, |w| w.gpu_ns as f64 / 1e6);
+        let (up_tex, up_ms) = if upscale_enabled && let Some(tex) = gpu.texture(pres_id) {
+            run_upscale(&tex)?
+        } else {
+            (None, 0.0)
+        };
+        last_upscaled = up_tex;
         encode_ms.push(enc_elapsed);
         gpu_ms.push(g_ms);
+        upscale_ms.push(up_ms);
         last_draws = report.stats.draws;
         last_deswizzled = report.deswizzled.len();
         last_kinds = report.stats.kinds;
@@ -308,12 +362,12 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         }
     }
 
-    let Some(pres_id) = presented_tex(&dump) else {
-        return Err("dumped frame has no Present command".to_owned());
+    let tex = match last_upscaled {
+        Some(t) => t,
+        None => gpu
+            .texture(pres_id)
+            .ok_or_else(|| format!("presented texture {pres_id:?} was not realized"))?,
     };
-    let tex = gpu
-        .texture(pres_id)
-        .ok_or_else(|| format!("presented texture {pres_id:?} was not realized"))?;
     let td = tex.desc();
     let raw_px = tex
         .debug_read_image(&ctx, 0, 0)
@@ -335,6 +389,7 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         warmup_ms,
         encode_ms_median: median(&encode_ms),
         gpu_ms_median: median(&gpu_ms),
+        upscale_ms_median: median(&upscale_ms),
         encode_ms,
         gpu_ms,
         draws: last_draws,

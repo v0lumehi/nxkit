@@ -57,6 +57,7 @@ use crate::skip::Skip;
 use crate::stats::EncodeStats;
 use crate::textures::BlockTarget;
 
+mod batch;
 mod blocks;
 mod diag;
 mod emit;
@@ -69,6 +70,8 @@ mod tail;
 #[cfg(test)]
 mod tests;
 mod tracker;
+
+pub(crate) use batch::try_batch;
 
 use diag::*;
 pub(crate) use emit::ChunkScratch;
@@ -100,7 +103,7 @@ impl Tables {
     }
 }
 
-pub(super) fn range_draws(
+pub(crate) fn range_draws(
     ordinals: &[crate::ordinal::Ordinal],
     pass: &Pass,
 ) -> std::ops::Range<u32> {
@@ -160,6 +163,22 @@ pub(crate) fn render_pass(
     cs: &mut ChunkScratch,
     index: usize,
     pass: &Pass,
+    stats: &mut EncodeStats,
+) {
+    render_pass_with_pre(sh, cb, tables, scratch, cs, index, pass, None, stats);
+}
+
+/// Encodes one render pass into `cb`, optionally reusing a pre-batched indirect [`Prepass`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_pass_with_pre(
+    sh: &EncodeCtx<'_>,
+    cb: &mut CommandBuffer,
+    tables: &Tables,
+    scratch: &Scratch,
+    cs: &mut ChunkScratch,
+    index: usize,
+    pass: &Pass,
+    pre_override: Option<Prepass>,
     stats: &mut EncodeStats,
 ) {
     if sh.clear_fold.skips(index) {
@@ -231,16 +250,19 @@ pub(crate) fn render_pass(
         }
     }
     let tails = sh.pass_merge.tails(index);
-    let pre = tail::prepass_with_tails(
-        sh,
-        cb,
-        &tables.vertex,
-        scratch,
-        index,
-        range.clone(),
-        tails,
-        stats,
-    );
+    let pre = match pre_override {
+        Some(p) => p,
+        None => tail::prepass_with_tails(
+            sh,
+            cb,
+            &tables.vertex,
+            scratch,
+            index,
+            range.clone(),
+            tails,
+            stats,
+        ),
+    };
     // The draws of a slot of the GPU counters count their samples (`queries`).
     let vis = sh.queries.and_then(|q| Some((q, q.pass(index)?)));
     let visibility = tail::visibility_buffer(sh, index, tails);

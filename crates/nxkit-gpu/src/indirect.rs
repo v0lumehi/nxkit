@@ -77,7 +77,7 @@ use cond::{COND_MSL, encode_cond_jobs};
 use cond::{CondJob, run_cond};
 
 /// One job of the kernel. `rec` and `cnt` are real addresses.
-struct Job {
+pub(crate) struct Job {
     rec: u64,
     cnt: u64,
     i: u32,
@@ -103,7 +103,7 @@ pub(crate) struct Prepass {
     pub(crate) cond_stages: Option<Stages>,
 }
 
-fn add_cond_stage(slot: &mut Option<Stages>, s: Stages) {
+pub(crate) fn add_cond_stage(slot: &mut Option<Stages>, s: Stages) {
     *slot = Some(match *slot {
         Some(cur) => cur | s,
         None => s,
@@ -112,7 +112,7 @@ fn add_cond_stage(slot: &mut Option<Stages>, s: Stages) {
 
 /// The jobs of draw `d`, or why it gets none. `None` for a draw that needs no copy. The jobs hold real addresses: the
 /// kernel loads through them.
-fn jobs_of(
+pub(crate) fn jobs_of(
     at: &dyn Fn(u64, u64) -> Result<u64, Skip>,
     args: &DrawArgs,
     task: bool,
@@ -526,7 +526,7 @@ fn write_le8(dst: &mut [u8], src: &[u64]) {
 
 /// Writes the jobs and their outputs into the scratch buffer and encodes the kernel. Gives the address of the output of
 /// job 0. Job `k` writes at `RECORD * k` from there.
-fn run(
+pub(crate) fn run(
     sh: &Shared<'_>,
     cb: &mut CommandBuffer,
     table: &ArgumentTable,

@@ -300,6 +300,31 @@ pub(super) fn run_chunk_inner(
                         &mut stats,
                     );
                     pos = end;
+                } else if let Some(batch) = crate::encode::try_batch(
+                    sh,
+                    cb,
+                    &tables.vertex,
+                    scratch,
+                    &indices[pos..],
+                    &mut stats,
+                ) {
+                    let count = batch.len();
+                    for (bidx, pre) in batch {
+                        if let Some(bpass) = sh.plan.passes.get(bidx) {
+                            crate::encode::render_pass_with_pre(
+                                sh,
+                                cb,
+                                tables,
+                                scratch,
+                                cs,
+                                bidx,
+                                bpass,
+                                Some(pre),
+                                &mut stats,
+                            );
+                        }
+                    }
+                    pos += count;
                 } else {
                     render_pass(sh, cb, tables, scratch, cs, index, pass, &mut stats);
                     pos += 1;
@@ -311,25 +336,31 @@ pub(super) fn run_chunk_inner(
                     while end < indices.len() {
                         let prev_idx = indices[end - 1];
                         let next_idx = indices[end];
-                        if next_idx != prev_idx + 1 {
-                            break;
-                        }
-                        let Some(prev) = sh.plan.passes.get(prev_idx) else {
-                            break;
-                        };
-                        if crate::passes::has_native_anchor(sh, prev) {
+                        if let Some(prev) = sh.plan.passes.get(prev_idx)
+                            && prev.kind == PassKind::Compute
+                            && crate::passes::has_native_anchor(sh, prev)
+                        {
                             break;
                         }
                         let Some(next) = sh.plan.passes.get(next_idx) else {
                             break;
                         };
-                        if next.kind != PassKind::Compute {
+                        if !matches!(next.kind, PassKind::Compute | PassKind::Sync) {
                             break;
                         }
                         end += 1;
                     }
                 }
-                if end - pos >= 2 {
+                let compute_count = indices[pos..end]
+                    .iter()
+                    .filter(|&&i| {
+                        sh.plan
+                            .passes
+                            .get(i)
+                            .is_some_and(|p| p.kind == PassKind::Compute)
+                    })
+                    .count();
+                if compute_count >= 2 {
                     crate::passes::compute_run(
                         sh,
                         cb,

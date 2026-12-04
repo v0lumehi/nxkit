@@ -263,10 +263,14 @@ pub(crate) fn compute_run<'a>(
     let mut barriers = ComputeBarriers::default();
     let mut last_program: Option<&'a str> = None;
     let mut native_here = None;
+    let run_start_exec = sh.barriers.exec_pos.get(run_start).copied().flatten();
     for &index in indices {
         let Some(pass) = sh.plan.passes.get(index) else {
             continue;
         };
+        if pass.kind == PassKind::Sync {
+            continue;
+        }
         if let Some(dep) = sh.barriers.before.get(index).copied().flatten() {
             let already_device = barriers.waited_device.contains(dep.after);
             let already_order = barriers.waited_order.contains(dep.after);
@@ -282,8 +286,17 @@ pub(crate) fn compute_run<'a>(
                     barriers.note_earlier(dep);
                 }
             }
+            let producer_in_run = match (
+                sh.barriers.nearest_exec.get(index).copied().flatten(),
+                run_start_exec,
+            ) {
+                (Some(np), Some(rs)) => np >= rs,
+                (None, _) => false,
+                _ => true,
+            };
             if index != run_start
                 && dep.after.contains(Stages::DISPATCH)
+                && producer_in_run
                 && barriers.has_dispatched
                 && !barriers.just_within_device
             {

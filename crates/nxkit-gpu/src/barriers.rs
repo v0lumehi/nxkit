@@ -63,6 +63,10 @@ pub(crate) struct BarrierState {
 pub(crate) struct BarrierPlan {
     /// The barrier before pass `i`, or `None`.
     pub(crate) before: Vec<Option<Dependency>>,
+    /// Execution-order position of pass `i` (`None` if skipped/non-GPU).
+    pub(crate) exec_pos: Vec<Option<usize>>,
+    /// Execution-order position of the nearest producer waited on by `before[i]`.
+    pub(crate) nearest_exec: Vec<Option<usize>>,
     /// Barriers emitted.
     pub(crate) emitted: u32,
     /// Boundaries between encoded passes without a barrier.
@@ -143,6 +147,8 @@ impl BarrierState {
     ) -> BarrierPlan {
         let mut out = BarrierPlan {
             before: vec![None; plan.passes.len()],
+            exec_pos: vec![None; plan.passes.len()],
+            nearest_exec: vec![None; plan.passes.len()],
             ..BarrierPlan::default()
         };
         let mut t = std::mem::take(&mut self.scratch);
@@ -418,6 +424,8 @@ impl BarrierState {
                     .record_read(Some(sub), frag_stages, exec_pos);
             }
             out.before[index] = dep;
+            out.exec_pos[index] = Some(exec_pos);
+            out.nearest_exec[index] = nearest;
             exec_pos += 1;
         }
         self.scratch = t;

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use nxkit_metal::{ArchiveConfig, Context, GobOrder, GuestSpace};
+use nxkit_metal::{ArchiveConfig, Context, GobOrder, GuestMemory, GuestSpace};
 use nxkit_nvn::frame::Cmd;
 use nxkit_nvn::resource::TexId;
 
@@ -13,7 +13,7 @@ use crate::gpu::{
     Gpu, GpuConfig,
     seed::{diff_guest_chunks, write_guest_chunks},
 };
-use crate::guestpools::{NoPins, per_pool};
+use crate::guestpools::{NoPins, per_pool, whole};
 use crate::inspect::{convert_image, png};
 
 /// Configuration for running an offline frame replay.
@@ -133,23 +133,36 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
 
     let t_setup = Instant::now();
     let ctx = Context::system_default().map_err(|e| format!("Metal context: {e}"))?;
-    let space =
-        GuestSpace::sparse(dump.guest_len).map_err(|e| format!("sparse guest space: {e}"))?;
-    write_guest_chunks(&space, &dump.chunks)?;
+    let use_whole = !crate::settings::env().gpu_buffer_pools;
+    let (space, pool_set) = if use_whole {
+        let mem = Arc::new(
+            GuestMemory::map_below(&ctx, dump.guest_len, u64::MAX, &[0])
+                .map_err(|e| format!("whole guest memory: {e}"))?,
+        );
+        let space = GuestSpace::over(&mem).map_err(|e| format!("whole guest space: {e}"))?;
+        write_guest_chunks(&space, &dump.chunks)?;
+        let pool_set = whole(&mem);
+        (space, pool_set)
+    } else {
+        let space =
+            GuestSpace::sparse(dump.guest_len).map_err(|e| format!("sparse guest space: {e}"))?;
+        write_guest_chunks(&space, &dump.chunks)?;
 
-    let pool_set = per_pool(&ctx, &space, Arc::new(NoPins));
-    for (i, &(addr, len, flags)) in dump.pools.iter().enumerate() {
-        if len > 0 {
-            let _ = pool_set.register(addr, len, flags);
-            if (i + 1) % 64 == 0 {
-                pool_set.drain_graveyard();
+        let pool_set = per_pool(&ctx, &space, Arc::new(NoPins));
+        for (i, &(addr, len, flags)) in dump.pools.iter().enumerate() {
+            if len > 0 {
+                let _ = pool_set.register(addr, len, flags);
+                if (i + 1) % 64 == 0 {
+                    pool_set.drain_graveyard();
+                }
             }
         }
-    }
-    pool_set.drain_graveyard();
-    while pool_set.compact(0, 1024u64 << 20, 1024u64 << 20) > 0 {
         pool_set.drain_graveyard();
-    }
+        while pool_set.compact(0, 1024u64 << 20, 1024u64 << 20) > 0 {
+            pool_set.drain_graveyard();
+        }
+        (space, pool_set)
+    };
     let pools = pool_set.current();
     ctx.commit_residency();
 

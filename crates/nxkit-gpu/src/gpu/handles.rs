@@ -556,6 +556,7 @@ impl Gpu {
                 texture: tex_id,
                 sampler,
                 scaled: res.scaled,
+                scale_bits: res.scale.to_bits(),
                 kind: tex_view.desc().kind,
                 tex_id: Some(id),
             },

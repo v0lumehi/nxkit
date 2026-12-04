@@ -79,10 +79,24 @@ pub(crate) struct Resolved {
     pub(crate) sampler: u64,
     /// The texture is stored at the render scale, not at the size the game made it.
     pub(crate) scaled: bool,
+    /// Effective render scale bits (`f32::to_bits`), 1.0 when unscaled.
+    pub(crate) scale_bits: u32,
     /// The texture kind of the resolved view, used to skip redundant `fit_handles` checks.
     pub(crate) kind: nxkit_metal::TextureKind,
     /// The underlying NVN texture id that this handle resolved to, if known.
     pub(crate) tex_id: Option<TexId>,
+}
+
+impl Resolved {
+    /// Effective render scale of this texture (`1.0` when unscaled).
+    #[inline]
+    pub(crate) fn scale(self) -> f32 {
+        if self.scaled {
+            f32::from_bits(self.scale_bits)
+        } else {
+            1.0
+        }
+    }
 }
 
 impl Default for Resolved {
@@ -91,6 +105,7 @@ impl Default for Resolved {
             texture: 0,
             sampler: 0,
             scaled: false,
+            scale_bits: 1.0f32.to_bits(),
             kind: nxkit_metal::TextureKind::D2,
             tex_id: None,
         }
@@ -143,15 +158,40 @@ impl Handles {
 
 /// The resource ID of a storage image view, and whether its texture is stored at the render scale. An `id` of 0 means
 /// that the image cannot be bound.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ImageRes {
     /// The resource ID of the view.
     pub(crate) id: u64,
     /// The texture is stored at the render scale.
     pub(crate) scaled: bool,
+    /// Effective render scale bits (`f32::to_bits`), 1.0 when unscaled.
+    pub(crate) scale_bits: u32,
     /// For a texture buffer: the real GPU address of its first texel, where its `img_words` member points (0 for
     /// none).
     pub(crate) words: u64,
+}
+
+impl ImageRes {
+    /// Effective render scale of this image (`1.0` when unscaled).
+    #[inline]
+    pub(crate) fn scale(self) -> f32 {
+        if self.scaled {
+            f32::from_bits(self.scale_bits)
+        } else {
+            1.0
+        }
+    }
+}
+
+impl Default for ImageRes {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            scaled: false,
+            scale_bits: 1.0f32.to_bits(),
+            words: 0,
+        }
+    }
 }
 
 /// The key of an image view: the handle, the texture type the shader declares and `ImgDecl::atomic_code`.

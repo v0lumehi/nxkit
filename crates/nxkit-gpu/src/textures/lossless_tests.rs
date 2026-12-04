@@ -354,3 +354,74 @@ fn same_format_views_and_plain_copies_preserve_lossless_render_targets() {
             .is_ok()
     );
 }
+
+#[test]
+fn smart_4k_cap_clamps_oversized_targets_and_squares_shadows() {
+    let d1536 = d2_desc(0x3f, 1536, 864);
+    assert_eq!(clamp_target_scale(&d1536, Format::Rg11B10Float, 2.5), 2.5);
+    let d2048 = d2_desc(0x3f, 2048, 1152);
+    assert_eq!(clamp_target_scale(&d2048, Format::Rg11B10Float, 2.5), 1.875);
+    let d2560 = d2_desc(0x25, 2560, 1440);
+    assert_eq!(clamp_target_scale(&d2560, Format::Rgba8Unorm, 2.5), 1.5);
+    let dshadow = d2_desc(0x13, 1600, 1600);
+    assert_eq!(
+        clamp_target_scale(&dshadow, Format::Depth16Unorm, 2.5),
+        1.28
+    );
+    // Downscale and 1.0 stay untouched.
+    assert_eq!(clamp_target_scale(&d2560, Format::Rgba8Unorm, 1.0), 1.0);
+    assert_eq!(clamp_target_scale(&d2560, Format::Rgba8Unorm, 0.75), 0.75);
+}
+
+#[test]
+fn shader_img_write_keeps_attachment_unscaled_while_image_write_allows_scaling() {
+    let Ok(ctx) = Context::system_default() else {
+        return;
+    };
+    let mut table = ResourceTable::new();
+    let id_shader = table
+        .create(d2_desc(0x3f, 2048, 1152), GpuAddr::new(0x10_0000).unwrap())
+        .unwrap();
+    let id_copy = table
+        .create(d2_desc(0x3f, 1536, 864), GpuAddr::new(0x800_0000).unwrap())
+        .unwrap();
+    let mut store = TextureStore::new(&ctx);
+    let mut stats = EncodeStats::default();
+
+    let shader_res = store
+        .ensure(
+            table.get(id_shader).unwrap(),
+            2.5,
+            Use {
+                attachment: true,
+                image_write: true,
+                shader_img_write: true,
+                ..Use::default()
+            },
+            &mut stats,
+        )
+        .unwrap();
+    assert!(!shader_res.scaled);
+    assert_eq!(shader_res.scale, 1.0);
+    assert_eq!(
+        (shader_res.desc.width, shader_res.desc.height),
+        (2048, 1152)
+    );
+
+    let copy_res = store
+        .ensure(
+            table.get(id_copy).unwrap(),
+            2.5,
+            Use {
+                attachment: true,
+                image_write: true,
+                shader_img_write: false,
+                ..Use::default()
+            },
+            &mut stats,
+        )
+        .unwrap();
+    assert!(copy_res.scaled);
+    assert_eq!(copy_res.scale, 2.5);
+    assert_eq!((copy_res.desc.width, copy_res.desc.height), (3840, 2160));
+}

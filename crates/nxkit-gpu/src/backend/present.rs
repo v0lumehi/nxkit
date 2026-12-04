@@ -11,7 +11,7 @@ impl GpuBackend {
     ) -> BackendResult<()> {
         // The number goes first, so that a present without a texture still counts as one of the game's presents.
         let number = self.presented.fetch_add(1, Ordering::AcqRel) + 1;
-        let (texture, scaled) = self
+        let (texture, tex_scale) = self
             .lock_gpu()
             .texture_scaled(present.texture)
             .ok_or_else(|| BackendError("the presented texture has no Metal texture".into()))?;
@@ -28,8 +28,8 @@ impl GpuBackend {
         locked(&self.pending).push(Pending {
             number,
             texture,
-            crop: if scaled {
-                scale_crop(present.crop, self.scale)
+            crop: if tex_scale != 1.0 {
+                scale_crop(present.crop, tex_scale)
             } else {
                 present.crop
             },

@@ -225,3 +225,17 @@ fn draw_covers_target_checks_discard_and_cull_all() {
         1.0
     ));
 }
+
+#[test]
+fn target_write_mask_requires_alpha_only_when_format_stores_alpha() {
+    assert_eq!(
+        setup::target_write_mask(nxkit_metal::Format::Rg11B10Float),
+        0x7
+    );
+    assert_eq!(
+        setup::target_write_mask(nxkit_metal::Format::Rgba8Unorm),
+        0xf
+    );
+    assert_eq!(setup::target_write_mask(nxkit_metal::Format::Rg8Unorm), 0x3);
+    assert_eq!(setup::target_write_mask(nxkit_metal::Format::R16Float), 0x1);
+}

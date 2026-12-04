@@ -105,6 +105,9 @@ pub(crate) struct Use {
     pub(crate) atomic: bool,
     /// Written by a storage image, compute dispatch, or scaled/mirrored copy (`shader_write`).
     pub(crate) image_write: bool,
+    /// Written directly by a shader (`Cmd::Dispatch` writes or storage `imageStore`). Stays unscaled so 1:1
+    /// compute/storage stores match guest dimensions and native replacements (e.g. NDSR) stay eligible.
+    pub(crate) shader_img_write: bool,
     /// Any attachment or descriptor requests an explicit pixel-format view (`allow_views`).
     pub(crate) format_view: bool,
 }
@@ -145,6 +148,27 @@ pub(super) const FLAG_ATOMIC: u8 = 1 << 2;
 pub(super) const FLAG_IMG_WRITE: u8 = 1 << 3;
 pub(super) const FLAG_FMT_VIEW: u8 = 1 << 4;
 const FLAG_NATIVE: u8 = 1 << 5;
+pub(super) const FLAG_SHADER_IMG_WRITE: u8 = 1 << 6;
+
+/// Clamps an upscaling factor (`scale > 1.0`) per target so 3D scenes reach native 4K (`3840x2160`) without
+/// overscaling larger targets (`2048x1152`, `2560x1440` swapchain) or blowing up square shadow maps past `2048x2048`.
+pub(crate) fn clamp_target_scale(
+    desc: &nxkit_nvn::layout::TextureDesc,
+    format: Format,
+    scale: f32,
+) -> f32 {
+    if scale <= 1.0 {
+        return scale;
+    }
+    let w = desc.width.max(1) as f32;
+    let h = desc.height.max(1) as f32;
+    let cap = if format.is_depth() && desc.width == desc.height && desc.width >= 1024 {
+        2048.0 / w
+    } else {
+        (3840.0 / w).min(2160.0 / h)
+    };
+    scale.min(cap).max(1.0)
+}
 
 /// The textures by id.
 pub(crate) struct TextureStore {
@@ -304,30 +328,39 @@ impl TextureStore {
         u.attachment |= (flags & FLAG_ATT) != 0;
         u.atomic |= (flags & FLAG_ATOMIC) != 0;
         u.image_write |= (flags & FLAG_IMG_WRITE) != 0;
+        u.shader_img_write |= (flags & FLAG_SHADER_IMG_WRITE) != 0;
         u.format_view |= (flags & FLAG_FMT_VIEW) != 0;
         // A target with a side under `MIN_SCALED_SIDE` holds data, not a picture, and keeps its size.
         let data = rec.desc.width < MIN_SCALED_SIDE || rec.desc.height < MIN_SCALED_SIDE;
+        let mapped_format = texture_format(rec.desc.format).map(|m| m.format());
         // A compressed texture keeps its size: its attachments render blocks, which a scale would not keep.
-        let scaled = scale != 1.0
+        let wants_scale = scale != 1.0
             && !data
             && u.attachment
             && !is_native
+            && !u.shader_img_write
             && (flags & FLAG_PINNED) == 0
-            && !texture_format(rec.desc.format).is_some_and(|m| m.format().is_compressed());
+            && !mapped_format.is_some_and(|f| f.is_compressed());
+        let effective_scale = if wants_scale {
+            mapped_format.map_or(scale, |f| clamp_target_scale(&rec.desc, f, scale))
+        } else {
+            1.0
+        };
+        let scaled = wants_scale && effective_scale != 1.0;
         let scaled_upload = scaled && rec.residency == Residency::GuestNewer;
         let carry = !scaled
             && rec.residency == Residency::GpuNewer
             && self.entries.get(&id).is_some_and(|old| old.scaled);
         u.image_write |= is_native || scaled_upload || carry;
         u.format_view |= is_native || u.cpu_read || scaled_upload;
-        let effective_scale = if scaled { scale } else { 1.0 };
         let sig_flags = u8::from(u.attachment)
             | (u8::from(u.memoryless) << 1)
             | (u8::from(u.atomic) << 2)
             | (u8::from(u.cpu_read) << 3)
             | (u8::from(scaled) << 4)
             | (u8::from(u.image_write) << 5)
-            | (u8::from(u.format_view) << 6);
+            | (u8::from(u.format_view) << 6)
+            | (u8::from(u.shader_img_write) << 7);
         let ensure_sig = (rec.desc, effective_scale.to_bits(), sig_flags);
         let written = rec.residency == Residency::GpuNewer;
         if !rec.layout.linear
@@ -452,7 +485,7 @@ impl TextureStore {
                 widened,
                 guest_address: rec.address.get(),
                 guest_size: rec.layout.size,
-                scale: if scaled { scale } else { 1.0 },
+                scale: effective_scale,
                 in_place,
                 reupload,
                 ensure_sig,

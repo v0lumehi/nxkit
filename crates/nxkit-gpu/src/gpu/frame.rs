@@ -307,7 +307,6 @@ impl Gpu {
             barriers: &empty_barriers,
             transfer: None,
             first_write: &first_write,
-            scale,
             uploaded: &uploaded,
             preloaded: &preloaded,
             indirect_snaps: &indirect_snaps,

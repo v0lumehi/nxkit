@@ -77,8 +77,8 @@ fn the_pass_and_the_scaled_texture_get_their_entries() {
             texture: 1,
             sampler: 1,
             scaled: true,
-            kind: nxkit_metal::TextureKind::D2,
-            tex_id: None,
+            scale_bits: 1.5f32.to_bits(),
+            ..Resolved::default()
         },
     );
     h.insert(
@@ -86,9 +86,7 @@ fn the_pass_and_the_scaled_texture_get_their_entries() {
         Resolved {
             texture: 2,
             sampler: 2,
-            scaled: false,
-            kind: nxkit_metal::TextureKind::D2,
-            tex_id: None,
+            ..Resolved::default()
         },
     );
     let (f, i) = Default::default();
@@ -115,7 +113,7 @@ fn the_pass_and_the_scaled_texture_get_their_entries() {
     assert_eq!(b.len(), SUPPORT_SIZE);
     assert_eq!(
         (entry(&b, 0), entry(&b, 1), entry(&b, 2), entry(&b, 3)),
-        (2.0, 2.0, 1.0, 1.0)
+        (2.0, 1.5, 1.0, 1.0)
     );
     // frag_scale_count stays 0
     assert_eq!(&b[176..180], &[0; 4]);
@@ -142,6 +140,7 @@ fn a_scaled_image_gets_its_entry() {
         ImageRes {
             id: 9,
             scaled: true,
+            scale_bits: 1.75f32.to_bits(),
             words: 0,
         },
     );
@@ -155,7 +154,7 @@ fn a_scaled_image_gets_its_entry() {
         &|_| None,
         &at
     ));
-    assert_eq!(entry(&b, 3), 2.0);
+    assert_eq!(entry(&b, 3), 1.75);
     // an image nothing is bound to keeps scale 1
     assert!(!support_block(
         &mut b,

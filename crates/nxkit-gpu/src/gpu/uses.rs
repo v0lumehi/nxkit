@@ -324,6 +324,7 @@ impl Gpu {
             u.memoryless = false;
             u.atomic |= image_uses.atomic.contains(id);
             u.image_write |= image_uses.written.contains(id);
+            u.shader_img_write |= image_uses.written.contains(id);
             u.format_view |= image_uses.format_view.contains(id);
         }
         super::format_views::mark_format_views(plan, view, detail, &self.store, uses);

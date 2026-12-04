@@ -88,6 +88,8 @@ pub(crate) struct Prepass {
     pub(crate) cond_mesh: FastSet<u32>,
     /// True when a draw of the pass reads arguments or data that earlier GPU work wrote, so the pass waits for it.
     pub(crate) gpu_driven: bool,
+    /// Pre-fragment render stages actually used by `gpu_driven` draws in this pass.
+    pub(crate) gpu_driven_stages: Option<Stages>,
     /// Render stages that read records produced by `nxkit_cond_draw` (without waiting on `FRAGMENT` when not `gpu_driven`).
     pub(crate) cond_stages: Option<Stages>,
 }
@@ -219,7 +221,13 @@ pub(crate) fn prepass_ranges(
                 continue;
             };
             // A task or mesh shader reads what the culling of the frame wrote, through its storage buffers.
-            out.gpu_driven |= d.args.is_indirect() || d.args.is_mesh();
+            if d.args.is_mesh() {
+                out.gpu_driven = true;
+                add_cond_stage(&mut out.gpu_driven_stages, Stages::OBJECT | Stages::MESH);
+            } else if d.args.is_indirect() {
+                out.gpu_driven = true;
+                add_cond_stage(&mut out.gpu_driven_stages, Stages::VERTEX);
+            }
             let cond = vis_addr
                 .zip(queries.and_then(|q| q.gpu_cond(n)))
                 .filter(|_| d.topology != crate::translate::QUADS);

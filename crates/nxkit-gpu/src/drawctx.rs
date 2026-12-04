@@ -48,7 +48,6 @@ pub(crate) struct Shared<'a> {
     pub(crate) transfer: Option<&'a Transfer>,
     /// The index of the first pass of the frame that writes a texture.
     pub(crate) first_write: &'a FastMap<TexId, usize>,
-    pub(crate) scale: f32,
     /// The scratch address of each uniform snapshot that the batch already uploaded, by the address of its bytes.
     pub(crate) uploaded: &'a Mutex<FastMap<usize, u64>>,
     /// The snapshots that were uploaded before the chunks started. A lookup needs no lock.
@@ -458,4 +457,38 @@ pub(crate) fn blend_zero_word(
         fs.colors.as_deref(),
         crate::diag::knob_on(crate::diag::KnobBits::NO_BZ),
     )
+}
+
+/// Returns the channel write-mask bits stored by `format` so `first_draw_covers` treats RGB-only formats (`0x7`)
+/// as full-coverage writes.
+pub(crate) fn target_write_mask(format: nxkit_metal::Format) -> u8 {
+    use nxkit_metal::Format as F;
+    match format {
+        F::R8Unorm
+        | F::R8Snorm
+        | F::R8Uint
+        | F::R8Sint
+        | F::R16Float
+        | F::R16Unorm
+        | F::R16Snorm
+        | F::R16Uint
+        | F::R16Sint
+        | F::R32Float
+        | F::R32Uint
+        | F::R32Sint => 0x1,
+        F::Rg8Unorm
+        | F::Rg8Snorm
+        | F::Rg8Uint
+        | F::Rg8Sint
+        | F::Rg16Float
+        | F::Rg16Unorm
+        | F::Rg16Snorm
+        | F::Rg16Uint
+        | F::Rg16Sint
+        | F::Rg32Float
+        | F::Rg32Uint
+        | F::Rg32Sint => 0x3,
+        F::Rg11B10Float | F::Rgb9E5Float => 0x7,
+        _ => 0xf,
+    }
 }

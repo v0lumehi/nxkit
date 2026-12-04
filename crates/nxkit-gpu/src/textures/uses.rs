@@ -4,7 +4,10 @@ use nxkit_nvn::frame::{Cmd, Frame};
 use nxkit_nvn::passes::PassPlan;
 use nxkit_nvn::resource::TexId;
 
-use super::{FLAG_ATOMIC, FLAG_ATT, FLAG_FMT_VIEW, FLAG_IMG_WRITE, FLAG_PINNED, TextureStore, Use};
+use super::{
+    FLAG_ATOMIC, FLAG_ATT, FLAG_FMT_VIEW, FLAG_IMG_WRITE, FLAG_PINNED, FLAG_SHADER_IMG_WRITE,
+    TextureStore, Use,
+};
 use crate::detail::{CopyDetail, CopyKind};
 use crate::fastmap::FastMap;
 
@@ -48,6 +51,9 @@ impl TextureStore {
         if u.image_write {
             bits |= FLAG_IMG_WRITE;
         }
+        if u.shader_img_write {
+            bits |= FLAG_SHADER_IMG_WRITE;
+        }
         if u.format_view {
             bits |= FLAG_FMT_VIEW;
         }
@@ -83,13 +89,14 @@ pub(crate) fn collect_uses(
         u.memoryless &= a.memoryless;
     }
     let mut seen_other = [u32::MAX; 2048];
-    let mut note_other = |id: TexId, image_write: bool, cpu_read: bool| {
+    let mut note_other = |id: TexId, image_write: bool, shader_img_write: bool, cpu_read: bool| {
         let slot = ((id.0.wrapping_mul(0x9e37_79b9)) >> 21) as usize;
-        if image_write || cpu_read || seen_other[slot] != id.0 {
+        if image_write || shader_img_write || cpu_read || seen_other[slot] != id.0 {
             seen_other[slot] = id.0;
             let u = uses.entry(id).or_default();
             u.memoryless = false;
             u.image_write |= image_write;
+            u.shader_img_write |= shader_img_write;
             if cpu_read {
                 u.cpu_read = true;
                 u.format_view = true;
@@ -104,36 +111,36 @@ pub(crate) fn collect_uses(
                 if Some(reads) != last_reads {
                     last_reads = Some(reads);
                     for &id in frame.list(reads) {
-                        note_other(id, false, false);
+                        note_other(id, false, false, false);
                     }
                 }
             }
             Cmd::Draw { .. } => {}
             Cmd::Dispatch { reads, writes } => {
                 for &id in frame.list(reads) {
-                    note_other(id, false, false);
+                    note_other(id, false, false, false);
                 }
                 for &id in frame.list(writes) {
-                    note_other(id, true, false);
+                    note_other(id, true, true, false);
                 }
             }
             Cmd::Copy { src, dst } => {
                 if let Some(id) = src {
-                    note_other(id, false, false);
+                    note_other(id, false, false, false);
                 }
                 if let Some(id) = dst {
-                    note_other(id, copy_needs_shader_write(copies, copy_idx), false);
+                    note_other(id, copy_needs_shader_write(copies, copy_idx), false, false);
                 }
                 copy_idx += 1;
             }
             Cmd::BufferCopy => copy_idx += 1,
             Cmd::Downsample { src, dst } => {
-                note_other(src, false, false);
-                note_other(dst, copy_needs_shader_write(copies, copy_idx), false);
+                note_other(src, false, false, false);
+                note_other(dst, copy_needs_shader_write(copies, copy_idx), false, false);
                 copy_idx += 1;
             }
-            Cmd::Present(id) => note_other(id, false, false),
-            Cmd::CpuRead(id) => note_other(id, false, true),
+            Cmd::Present(id) => note_other(id, false, false, false),
+            Cmd::CpuRead(id) => note_other(id, false, false, true),
             _ => {}
         }
     }

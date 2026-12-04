@@ -123,18 +123,32 @@ fn support_block(
         match bind.kind {
             BindKind::Support => Some((i, pass_scale)),
             BindKind::Tex => {
-                let scaled = handle_of(bind.reg)
+                let rscale = handle_of(bind.reg)
                     .and_then(|h| env.handles.get(&h))
-                    .is_some_and(|r| r.scaled);
-                Some((i, if scaled { env.scale } else { 1.0 }))
+                    .map_or(1.0, |r| {
+                        if r.scaled {
+                            let s = r.scale();
+                            if s == 1.0 { env.scale } else { s }
+                        } else {
+                            1.0
+                        }
+                    });
+                Some((i, rscale))
             }
             BindKind::Img => {
                 let (h, decl, dim) = (image_of(bind.reg)?, bind.img?, bind.dim?);
-                let scaled = env
+                let rscale = env
                     .images
                     .get(&(h, dim, decl.atomic_code()))
-                    .is_some_and(|r| r.scaled);
-                Some((i, if scaled { env.scale } else { 1.0 }))
+                    .map_or(1.0, |r| {
+                        if r.scaled {
+                            let s = r.scale();
+                            if s == 1.0 { env.scale } else { s }
+                        } else {
+                            1.0
+                        }
+                    });
+                Some((i, rscale))
             }
             _ => None,
         }

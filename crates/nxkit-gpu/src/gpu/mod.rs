@@ -509,8 +509,11 @@ impl Gpu {
     }
 
     /// Like [`Gpu::texture`], and whether its size is the NVN size times the render scale.
-    pub fn texture_scaled(&self, id: TexId) -> Option<(Texture, bool)> {
-        self.store.get(id).map(|r| (r.tex.clone(), r.scaled))
+    /// The Metal texture of the id and its effective render scale (`1.0` when unscaled).
+    pub fn texture_scaled(&self, id: TexId) -> Option<(Texture, f32)> {
+        self.store
+            .get(id)
+            .map(|r| (r.tex.clone(), if r.scaled { r.scale } else { 1.0 }))
     }
 
     /// The newest batch that went to the GPU, to wait for it without this lock.

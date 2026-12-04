@@ -350,7 +350,7 @@ impl Pipelines {
         let key = mesh_key(&MeshKey {
             task: d.program.task.as_deref(),
             mesh: d.program.mesh.as_deref(),
-            fragment: d.program.fragment.as_deref(),
+            fragment: fs.and(d.program.fragment.as_deref()),
             fragment_entry: fragment.map(|(_, e)| e),
             targets,
             colors: &colors,

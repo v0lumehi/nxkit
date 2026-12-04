@@ -69,11 +69,24 @@ pub(super) fn clear_of(sh: &EncodeCtx<'_>, pass: &Pass, slot: Slot) -> ClearDeta
 /// geometry state: a full-screen triangle or quad with no vertex inputs/streams, unmasked/unblended opaque colour
 /// writes, no depth/stencil/alpha-to-coverage tests, fill polygon mode, and neither rasterizer discard nor
 /// front-and-back culling.
+#[cfg(test)]
 pub(super) fn draw_covers_target(
     d: &crate::detail::DrawDetail,
     slot: u8,
     size: [u32; 2],
     scale: f32,
+) -> bool {
+    draw_covers_target_mask(d, slot, size, scale, 0xf)
+}
+
+pub(super) use crate::drawctx::target_write_mask;
+
+fn draw_covers_target_mask(
+    d: &crate::detail::DrawDetail,
+    slot: u8,
+    size: [u32; 2],
+    scale: f32,
+    required_mask: u8,
 ) -> bool {
     let vertices_ok = matches!(
         (d.topology, d.args),
@@ -108,7 +121,7 @@ pub(super) fn draw_covers_target(
         && d.streams.is_empty()
         && holds(d.dynamic.viewport.map(|v| v * scale))
         && scissor_ok
-        && d.write_masks[i] & 0xf == 0xf
+        && d.write_masks[i] & required_mask == required_mask
         && !d.blend[i].enable
         && (!d.depth_stencil.depth_test || d.depth_stencil.depth_func == 7)
         && !d.depth_stencil.stencil_test
@@ -127,6 +140,7 @@ pub(super) fn first_draw_covers(
     slot: u8,
     size: [u32; 2],
     scale: f32,
+    required_mask: u8,
 ) -> bool {
     if !sh.frame.disabled.is_empty()
         && pass
@@ -143,7 +157,7 @@ pub(super) fn first_draw_covers(
     else {
         return false;
     };
-    if !draw_covers_target(d, slot, size, scale) {
+    if !draw_covers_target_mask(d, slot, size, scale, required_mask) {
         return false;
     }
     let Some(fs_key) = d.program.fragment.as_deref() else {
@@ -324,7 +338,7 @@ fn resolve_pass_targets<'a>(
             *s = [s[0].min(d.width), s[1].min(d.height)];
         }
         if res.scaled {
-            scale = sh.scale;
+            scale = res.scale;
         }
         match a.slot {
             Slot::Color(n) => {
@@ -404,7 +418,8 @@ pub(super) fn setup(sh: &EncodeCtx<'_>, index: usize, pass: &Pass) -> Result<Set
                 pass,
                 n,
                 [d.width, d.height],
-                if t.res.scaled { sh.scale } else { 1.0 },
+                if t.res.scaled { t.res.scale } else { 1.0 },
+                target_write_mask(d.format),
             )
         {
             l = MLoad::DontCare;

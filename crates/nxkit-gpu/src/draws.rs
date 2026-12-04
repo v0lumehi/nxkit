@@ -51,7 +51,13 @@ pub(crate) fn prepare(
         Some(k) if !d.raster.discard => Some(stages.stage(sh.programs, k, false)?),
         _ => None,
     };
-    if pc.targets.colors.iter().all(Option::is_none)
+    let all_color_masked = pc
+        .targets
+        .colors
+        .iter()
+        .enumerate()
+        .all(|(i, c)| c.is_none() || (d.write_masks[i] & 0xf == 0));
+    if all_color_masked
         && !d.raster.alpha_to_coverage
         && fs.as_deref().is_some_and(|f| f.depth_only_noop)
     {

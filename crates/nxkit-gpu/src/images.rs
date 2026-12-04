@@ -547,6 +547,7 @@ fn one(
     let r = ImageRes {
         id: tex.gpu_resource_id(),
         scaled: res.scaled,
+        scale_bits: res.scale.to_bits(),
         words,
     };
     handles.keep.push(tex);

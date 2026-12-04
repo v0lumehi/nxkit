@@ -335,7 +335,9 @@ pub(crate) fn render_pass(
         } else {
             Stages::DISPATCH | Stages::BLIT
         };
-        let before = Stages::VERTEX | Stages::OBJECT | Stages::MESH;
+        let before = pre
+            .gpu_driven_stages
+            .unwrap_or(Stages::VERTEX | Stages::OBJECT | Stages::MESH);
         push_dep(Dependency {
             scope: Scope::FromEarlierPasses,
             after,

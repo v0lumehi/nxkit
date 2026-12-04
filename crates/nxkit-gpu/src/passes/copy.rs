@@ -118,7 +118,7 @@ fn clear_texture(
                 d.format
             ))
         })?;
-    let factor = if res.scaled { sh.scale } else { 1.0 };
+    let factor = if res.scaled { res.scale } else { 1.0 };
     let (region, count) = side(&d, c.dst_level, c.dst_layer, c.dst_origin, c.size, factor);
     if !box_fits(&d, &region, count) {
         return Err(copy_skip(format_args!(
@@ -379,7 +379,8 @@ pub(super) fn copy(
             rd.desc.height
         )));
     }
-    let factor = if rs.scaled { sh.scale } else { 1.0 };
+    let src_factor = if rs.scaled { rs.scale } else { 1.0 };
+    let dst_factor = if rd.scaled { rd.scale } else { 1.0 };
     let fits =
         |o: [u32; 3], s: [u32; 3], e: [u32; 3]| (0..3).all(|i| o[i].saturating_add(s[i]) <= e[i]);
     let mut flags = 0;
@@ -391,7 +392,7 @@ pub(super) fn copy(
                 c.src_layer,
                 c.src_origin,
                 c.size,
-                factor,
+                src_factor,
             );
             let (to, dst_count) = side(
                 &rd.desc,
@@ -399,7 +400,7 @@ pub(super) fn copy(
                 c.dst_layer,
                 c.dst_origin,
                 c.dst_size,
-                factor,
+                dst_factor,
             );
             if count != dst_count {
                 return Err(copy_skip(format_args!(

@@ -361,6 +361,7 @@ fragment float4 fs() { return float4(1); }
             vec![]
         },
         pull,
+        gmem_flat_fc: false,
         colors: Some(vec![0]),
         threadgroup: [1; 3],
         c1: vec![],

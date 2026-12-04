@@ -91,6 +91,9 @@ impl Em<'_> {
         if self.hmma_caller {
             out.insert_str(0, &format!("    {}\n", super::hmma::DECL));
         }
+        if let Some(flat) = super::gmem_raw::flat_prefix(self, i) {
+            out.insert_str(0, &flat);
+        }
         Ok(out)
     }
 

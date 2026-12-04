@@ -268,6 +268,7 @@ mod tests {
                 (3, VertexFormat::Float4),
             ],
             pull: false,
+            gmem_flat_fc: false,
             colors: None,
             threadgroup: [1; 3],
             c1: vec![],

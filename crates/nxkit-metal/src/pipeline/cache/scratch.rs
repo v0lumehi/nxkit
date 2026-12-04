@@ -69,11 +69,22 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
     ) -> Result<ComputePipeline> {
+        self.compute_scratch_specialized(key, lib, function, None)
+    }
+
+    /// Like [`PipelineCache::compute_scratch`], setting [`crate::pipeline::GMEM_FLAT_FC`] when `gmem_flat` is `Some`.
+    pub fn compute_scratch_specialized(
+        &self,
+        key: u64,
+        lib: &ShaderLibrary,
+        function: &str,
+        gmem_flat: Option<bool>,
+    ) -> Result<ComputePipeline> {
         if let Some(Entry::Compute(p)) = self.lookup(key)? {
             return Ok(p);
         }
         let d = MTL4ComputePipelineDescriptor::new();
-        let f = lib.function(function)?;
+        let f = lib.function_with(function, gmem_flat)?;
         d.setComputeFunctionDescriptor(Some(&f));
         d.setSupportIndirectCommandBuffers(MTL4IndirectCommandBufferSupportState::Disabled);
         let raw = self

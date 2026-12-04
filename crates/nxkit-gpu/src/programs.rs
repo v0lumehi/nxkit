@@ -164,9 +164,10 @@ pub(crate) struct StageProgram {
     pub(crate) arg_bytes: u32,
     /// The locations of the vertex inputs.
     pub(crate) inputs: Vec<(u32, VertexFormat)>,
-    /// The library is the `_bp` library of a vertex shader: it reads its inputs through the `dm_vlayout` block at
-    /// `crate::pull::SLOT` and its pipelines have no vertex layout.
+    /// The library is the `_bp` library of a vertex shader (no vertex layout).
     pub(crate) pull: bool,
+    /// True when the shader declares `dm_gmem_flat [[function_constant(240)]]`.
+    pub(crate) gmem_flat_fc: bool,
     /// The colour outputs that a fragment shader writes. `None` means that the reflection does not say.
     pub(crate) colors: Option<Vec<u8>>,
     /// The threadgroup size of a compute shader.
@@ -543,21 +544,7 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
             ubo,
         });
     }
-    let mut threadgroup = [1u32; 3];
-    for (i, v) in json
-        .get("threadgroup_size")
-        .map(Json::as_arr)
-        .unwrap_or(&[])
-        .iter()
-        .take(3)
-        .enumerate()
-    {
-        threadgroup[i] = v
-            .as_i64()
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(1)
-            .max(1);
-    }
+    let threadgroup = decl::threadgroup_size(json);
     let c1 = c1::parse_hex(json)?;
     let binds_pool = binds
         .iter()
@@ -579,6 +566,7 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
         arg_bytes,
         inputs: facts.inputs,
         pull: false,
+        gmem_flat_fc: decl::gmem_flat_fc(json),
         colors: facts.colors,
         threadgroup,
         c1,

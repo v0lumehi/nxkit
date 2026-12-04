@@ -250,3 +250,58 @@ fn contiguous_loads_without_intervening_store_vectorize_into_packed_uint4() {
         "expected no scalar 5-arg helper when all 4 loads vectorized\n{m}"
     );
 }
+
+#[test]
+fn gmem_flat_function_constant_and_reflection_are_emitted_only_with_gmem_map() {
+    let job = parse_jobs(
+        r#"[{"key": "r", "stage": "cs", "arch": "sm86", "local": [1, 1, 1], "shared": 4096}]"#,
+    )
+    .expect("job")
+    .remove(0);
+    let mut code = Vec::new();
+    for (lo, hi) in [s2r_tid(9), s2r_tid(5), ldg(0), ldg(4), ldg(8), STORE]
+        .into_iter()
+        .map(waiting)
+        .chain([AEXIT])
+    {
+        code.extend(lo.to_le_bytes());
+        code.extend(hi.to_le_bytes());
+    }
+    let tr = translate(&job, &code, &Context::default()).expect("translate");
+    let lib = &tr.libraries[0];
+    let m = &lib.msl;
+    assert!(
+        m.contains("constant bool dm_gmem_flat [[function_constant(240)]];"),
+        "{m}"
+    );
+    assert!(m.contains("if (dm_gmem_flat)"), "{m}");
+    assert!(m.contains("._m0[8]"), "{m}");
+    assert!(m.contains("._m0[12]"), "{m}");
+    let refl = lib.reflection.as_ref().expect("refl");
+    assert_eq!(
+        refl.extra
+            .iter()
+            .find(|(k, _)| k == "gmem_flat_fc")
+            .map(|(_, v)| v),
+        Some(&nxb_pyjson::Value::Bool(true))
+    );
+
+    // Shader without untraced global memory omits `dm_gmem_flat` and `"gmem_flat_fc"`.
+    let mut clean_code = Vec::new();
+    for (lo, hi) in [s2r_tid(9), STORE].into_iter().map(waiting).chain([AEXIT]) {
+        clean_code.extend(lo.to_le_bytes());
+        clean_code.extend(hi.to_le_bytes());
+    }
+    let clean_tr = translate(&job, &clean_code, &Context::default()).expect("translate clean");
+    let clean_lib = &clean_tr.libraries[0];
+    assert!(!clean_lib.msl.contains("dm_gmem_flat"), "{}", clean_lib.msl);
+    assert!(
+        !clean_lib
+            .reflection
+            .as_ref()
+            .expect("refl")
+            .extra
+            .iter()
+            .any(|(k, _)| k == "gmem_flat_fc")
+    );
+}

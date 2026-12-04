@@ -83,6 +83,7 @@ fn the_render_key_is_pinned() {
         flat: false,
         paint: false,
         paint_dir: false,
+        gmem_flat: false,
     };
     pinned("render", render_key(&key), RENDER);
 }
@@ -103,6 +104,7 @@ fn the_render_key_of_a_pulling_vertex_function_is_pinned() {
         flat: false,
         paint: false,
         paint_dir: false,
+        gmem_flat: false,
     };
     pinned("render, pull", render_key(&key), RENDER_PULL);
 }
@@ -119,6 +121,7 @@ fn the_mesh_key_is_pinned() {
         colors: &c,
         alpha_to_coverage: false,
         keeps_depth: false,
+        gmem_flat: false,
     };
     pinned("mesh", mesh_key(&key), MESH);
     let kept = MeshKey {
@@ -158,11 +161,18 @@ fn the_keys_tell_their_inputs_apart() {
         flat: false,
         paint: false,
         paint_dir: false,
+        gmem_flat: false,
     };
     let key = render_key(&base);
     assert_eq!(key, render_key(&base));
     let other = RenderKey { icb: true, ..base };
     assert_ne!(key, render_key(&other));
+    let flat = RenderKey {
+        gmem_flat: true,
+        ..base
+    };
+    assert_ne!(key, render_key(&flat));
+    assert_ne!(compute_key("a"), compute_key_with("a", true));
     assert_ne!(compute_key("a"), compute_key("b"));
     assert_ne!(compute_key("a"), point_size_key("a", ""));
 }

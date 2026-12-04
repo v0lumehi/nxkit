@@ -299,3 +299,52 @@ fn a_pipeline_made_to_be_kept_compiles_instead_of_specializing() {
     let b = cache.base_stats();
     assert_eq!((b.found, b.compiled, b.specialized), (0, 0, 0));
 }
+
+#[test]
+fn compute_specialized_sets_gmem_flat_function_constant() {
+    let Some(ctx) = ctx() else { return };
+    let msl = r#"
+#include <metal_stdlib>
+using namespace metal;
+constant bool dm_gmem_flat [[function_constant(240)]];
+kernel void k(device uint* out [[buffer(0)]]) {
+    out[0] = dm_gmem_flat ? 42u : 7u;
+}
+"#;
+    let lib = ShaderLibrary::from_source(&ctx, "fc_gmem", msl).unwrap();
+    let cache = PipelineCache::new(&ctx, &ArchiveConfig::default()).unwrap();
+    let p_flat = cache.compute_specialized(1, &lib, "k", Some(true)).unwrap();
+    let p_pool = cache
+        .compute_specialized(2, &lib, "k", Some(false))
+        .unwrap();
+    let run = |pipe| -> u32 {
+        let out = nxkit_metal::DataBuffer::new(&ctx, 4).unwrap();
+        ctx.commit_residency();
+        let table = ArgumentTable::new(&ctx, 1, 0).unwrap();
+        let _ = table.set_buffer(0, out.gpu_address());
+        let mut ring = FrameRing::new(&ctx).unwrap();
+        let mut frame = ring.begin().unwrap();
+        {
+            let mut c = frame.commands().begin_compute_pass(&table).unwrap();
+            c.encode(&nxkit_metal::ComputeCommand::SetPipeline(pipe))
+                .unwrap();
+            c.encode(&nxkit_metal::ComputeCommand::SetBuffer {
+                index: 0,
+                gpu_addr: out.gpu_address(),
+            })
+            .unwrap();
+            c.encode(&nxkit_metal::ComputeCommand::DispatchThreadgroups {
+                groups: [1, 1, 1],
+                threads: [1, 1, 1],
+            })
+            .unwrap();
+            c.end();
+        }
+        frame.submit().unwrap().wait().unwrap();
+        let mut bytes = [0u8; 4];
+        out.read(0, &mut bytes).unwrap();
+        u32::from_le_bytes(bytes)
+    };
+    assert_eq!(run(p_flat), 42);
+    assert_eq!(run(p_pool), 7);
+}

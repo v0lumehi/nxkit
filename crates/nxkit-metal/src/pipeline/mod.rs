@@ -4,13 +4,15 @@
 //! to a binary archive on disk and read that archive back, so a second run skips the compile.
 
 use std::path::Path;
+use std::ptr::NonNull;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSURL;
 use objc2_metal::{
-    MTL4Compiler, MTL4LibraryDescriptor, MTL4LibraryFunctionDescriptor, MTLComputePipelineState,
-    MTLDevice, MTLLibrary, MTLRenderPipelineState,
+    MTL4Compiler, MTL4FunctionDescriptor, MTL4LibraryDescriptor, MTL4LibraryFunctionDescriptor,
+    MTL4SpecializedFunctionDescriptor, MTLComputePipelineState, MTLDataType, MTLDevice,
+    MTLFunctionConstantValues, MTLLibrary, MTLRenderPipelineState,
 };
 
 use crate::device::{Context, ns};
@@ -102,7 +104,35 @@ impl ShaderLibrary {
         f.setLibrary(Some(&self.raw));
         Ok(f)
     }
+
+    fn function_with(
+        &self,
+        name: &str,
+        gmem_flat: Option<bool>,
+    ) -> Result<Retained<MTL4FunctionDescriptor>> {
+        let base = self.function(name)?;
+        let Some(flag) = gmem_flat else {
+            return Ok(Retained::into_super(base));
+        };
+        let cv = MTLFunctionConstantValues::new();
+        let val = u8::from(flag);
+        // SAFETY: `val` is a stack `u8` matching `MTLDataType::Bool` (1 byte) valid for the call duration.
+        unsafe {
+            cv.setConstantValue_type_atIndex(
+                NonNull::from(&val).cast(),
+                MTLDataType::Bool,
+                GMEM_FLAT_FC,
+            );
+        }
+        let spec = MTL4SpecializedFunctionDescriptor::new();
+        spec.setFunctionDescriptor(Some(&base));
+        spec.setConstantValues(Some(&cv));
+        Ok(Retained::into_super(spec))
+    }
 }
+
+/// Function constant index of flat single-delta global memory (`dm_gmem_flat` in `nxb-xlate` `msl/abi.rs`).
+pub const GMEM_FLAT_FC: usize = 240;
 
 /// A compute pipeline state.
 #[derive(Clone)]
@@ -164,6 +194,8 @@ pub struct RenderPipelineDesc<'a> {
     /// an archived base. The serializer of the cache captures a compile and not a specialization, so only a compiled
     /// pipeline reaches the runtime archive that the next run finds it in (`nxkit-gpu` `pipelines/runtime.rs`).
     pub persist: bool,
+    /// Optional value of function constant [`GMEM_FLAT_FC`] per stage (`[vertex, fragment]`).
+    pub gmem_flat: [Option<bool>; 2],
 }
 
 impl<'a> RenderPipelineDesc<'a> {
@@ -187,6 +219,7 @@ impl<'a> RenderPipelineDesc<'a> {
             support_icb: false,
             rasterize: true,
             persist: false,
+            gmem_flat: [None, None],
         }
     }
 }
@@ -213,6 +246,8 @@ pub struct MeshPipelineDesc<'a> {
     pub mesh_threads: u32,
     /// The bytes of the payload that the object stage hands to the mesh stage. Rounded up to 16.
     pub payload_bytes: u32,
+    /// Optional value of function constant [`GMEM_FLAT_FC`] per stage (`[object, mesh, fragment]`).
+    pub gmem_flat: [Option<bool>; 3],
 }
 
 pub use cache::{ArchiveConfig, BaseStats, MissWhy, PipelineCache, Source};

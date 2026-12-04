@@ -299,6 +299,7 @@ pub fn build(
     msl.push_str(&constants(st.calls.len(), outs.len()));
     msl.push_str(&prelude::helpers(&em.helpers, res.border));
     msl.push_str(&res.text);
+    msl.push_str(&crate::msl::gmem_raw::fc_decl(res));
     msl.push_str(&plan.in_struct());
     msl.push_str(&plan.out_struct());
     msl.push_str(&result_struct(&outs));

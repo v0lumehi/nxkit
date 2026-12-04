@@ -39,6 +39,31 @@ fn fragment_with_function_constant_gate_and_contraction() {
 }
 
 #[test]
+fn helper_function_reads_gmem_flat_function_constant() {
+    let ir = emit(
+        "constant bool dm_gmem_flat [[function_constant(240)]];\n\
+         struct B { uint _m0[1]; };\n\
+         struct spvDescriptorSetBuffer0 { device B* m [[id(0)]]; };\n\
+         static int fn1(int a0, int a1, constant spvDescriptorSetBuffer0& spvDescriptorSet0) {\n\
+             if (dm_gmem_flat) {\n\
+                 ulong dm_a = as_type<ulong>(uint2(as_type<uint>(a0), as_type<uint>(a1)));\n\
+                 ulong dm_lo = as_type<ulong>(uint2((*spvDescriptorSet0.m)._m0[8], (*spvDescriptorSet0.m)._m0[9]));\n\
+                 ulong dm_hi = as_type<ulong>(uint2((*spvDescriptorSet0.m)._m0[10], (*spvDescriptorSet0.m)._m0[11]));\n\
+                 if (dm_a < dm_lo || dm_a >= dm_hi) return 0;\n\
+                 ulong dm_d = as_type<ulong>(uint2((*spvDescriptorSet0.m)._m0[12], (*spvDescriptorSet0.m)._m0[13]));\n\
+                 return as_type<int>(*reinterpret_cast<const device uint*>(dm_a + dm_d));\n\
+             }\n\
+             return 0;\n\
+         }\n\
+         kernel void main0(constant spvDescriptorSetBuffer0& s [[buffer(0)]], uint g [[thread_position_in_grid]]) {\n\
+             (*s.m)._m0[16] = as_type<uint>(fn1(int(g), 0, s));\n\
+         }\n",
+    );
+    assert!(ir.contains("MTL_FC_INIT_240_b"), "{ir}");
+    assert!(ir.contains("define void @main0("), "{ir}");
+}
+
+#[test]
 fn device_offsets_use_wrapping_pointer_arithmetic() {
     let ir = emit(
         "kernel void k(device uint* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {

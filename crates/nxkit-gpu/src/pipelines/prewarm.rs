@@ -193,6 +193,7 @@ impl Work {
             object_threads: m.object_threads,
             mesh_threads: m.mesh_threads,
             payload_bytes: m.payload,
+            gmem_flat: [None, None, None],
         };
         Some(
             self.cache

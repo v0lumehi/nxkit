@@ -130,6 +130,7 @@ pub fn vertex_library(
     );
     msl.push_str(&prelude::helpers(&em.helpers, res.border));
     msl.push_str(&res.text);
+    msl.push_str(&super::super::gmem_raw::fc_decl(res));
     if let Some(p) = &pull_info {
         msl.push_str(&p.in_struct);
     }
@@ -306,6 +307,7 @@ pub fn fragment_library(
     );
     msl.push_str(&prelude::helpers(&em.helpers, res.border));
     msl.push_str(&res.text);
+    msl.push_str(&super::super::gmem_raw::fc_decl(res));
     msl.push_str(&strip_struct_attrs(&plan.in_members, "main0_in"));
     msl.push_str(&strip_struct_attrs(&plan.out_members, "main0_out"));
     msl.push_str(&helper_functions(&em, &bodies)?);

@@ -44,7 +44,7 @@ use crate::skip::Skip;
 use crate::translate;
 
 use builds::{Builds, Job, JobKind, MeshJob, RenderJob, async_on};
-use keys::{MeshKey, RenderKey, compute_key, mesh_key, point_size_key, render_key};
+use keys::{MeshKey, RenderKey, compute_key_with, mesh_key, point_size_key, render_key};
 use memo::{LAST_DEPTH, LAST_MESH_PIPELINE, LAST_PIPELINE};
 
 /// Counts a pipeline that Metal did not build for the health report and prints it under the `pipe` category (at most
@@ -94,6 +94,8 @@ pub(crate) struct Pipelines {
     depth_zero_to_one: AtomicBool,
     /// When true (offline replay), always compile missing pipelines synchronously instead of queueing async jobs.
     sync_only: AtomicBool,
+    /// When true (`Whole` buffer without `overlap`), specialize `dm_gmem_flat` functions to `true`.
+    gmem_flat: AtomicBool,
 }
 
 impl Drop for Pipelines {
@@ -198,12 +200,24 @@ impl Pipelines {
             builds: Arc::new(Builds::default()),
             depth_zero_to_one: AtomicBool::new(false),
             sync_only: AtomicBool::new(false),
+            gmem_flat: AtomicBool::new(false),
         })
     }
 
     /// Forces synchronous compilation for missing pipelines when `on` is true (used by offline replay).
     pub(crate) fn set_sync_only(&self, on: bool) {
         self.sync_only.store(on, Ordering::Relaxed);
+    }
+
+    /// Sets `dm_gmem_flat` specialization for shaders with `"gmem_flat_fc": true` (`Whole` buffer without `overlap`).
+    pub(crate) fn set_gmem_flat(&self, on: bool) {
+        self.gmem_flat.store(on, Ordering::Relaxed);
+    }
+
+    /// Specialization value of `dm_gmem_flat` for `p`: `Some(flag)` when `p` declares it, else `None`.
+    pub(super) fn stage_gmem_flat(&self, p: &StageProgram) -> Option<bool> {
+        p.gmem_flat_fc
+            .then(|| self.gmem_flat.load(Ordering::Relaxed))
     }
 
     /// Sets the depth mode of the device (`nvnDeviceSetDepthMode`): `true` for 0 to 1. The draws after it take the
@@ -301,18 +315,21 @@ impl Pipelines {
 
     /// The compute pipeline of a program.
     pub(crate) fn compute(&self, key: &str, p: &StageProgram) -> Result<ComputePipeline, Skip> {
-        let key = compute_key(key);
+        let flat = self.stage_gmem_flat(p);
+        let pipe_key = compute_key_with(key, flat == Some(true));
         if p.swap != 0 {
             // A swapped library: a pipeline of its own, never kept (W37).
-            let key = swapped_key(key, p.swap, 0);
+            let pipe_key = swapped_key(pipe_key, p.swap, 0);
             return self
                 .cache
-                .compute_scratch(key, &p.lib, &p.entry)
+                .compute_scratch_specialized(pipe_key, &p.lib, &p.entry, flat)
                 .map_err(|e| pipe_failed(format_args!("compute {} (swapped): {e}", p.entry)));
         }
-        let made = self.cache.compute(key, &p.lib, &p.entry);
+        let made = self
+            .cache
+            .compute_specialized(pipe_key, &p.lib, &p.entry, flat);
         if made.is_ok() {
-            record::compute(key, &p.lib, &p.entry);
+            record::compute(pipe_key, &p.lib, &p.entry);
         }
         made.map_err(|e| pipe_failed(format_args!("compute {}: {e}", p.entry)))
     }

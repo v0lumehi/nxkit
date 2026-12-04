@@ -190,6 +190,7 @@ impl GpuBackend {
         guest: GuestBuffer,
         settings: &GpuSettings,
     ) -> nxkit_metal::Result<Arc<Self>> {
+        let is_whole = matches!(&guest, GuestBuffer::Whole(_));
         let (space, pools) = match guest {
             GuestBuffer::Whole(guest) => {
                 (GuestSpace::over(&guest)?, crate::guestpools::whole(&guest))
@@ -204,7 +205,11 @@ impl GpuBackend {
             }
         };
         let events = events::EventSignals::new(space.clone());
-        let gpu = Gpu::with_config(ctx, space.clone(), settings.config())?;
+        let mut gpu_cfg = settings.config();
+        if !is_whole {
+            gpu_cfg.gmem_flat = false;
+        }
+        let gpu = Gpu::with_config(ctx, space.clone(), gpu_cfg)?;
         let pool_hint = gpu.pool_hint();
         let rename = gpu.renamer();
         let overlap = crate::settings::env().overlap.unwrap_or(settings.overlap);

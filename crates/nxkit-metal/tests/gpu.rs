@@ -1308,6 +1308,7 @@ fn a_mesh_pipeline_draws_a_grid_and_a_depth_only_one_builds() {
         object_threads: 0,
         mesh_threads: 1,
         payload_bytes: 0,
+        gmem_flat: [None, None, None],
     };
     let pipeline = cache.mesh(31, &desc(Some((&lib, "green")))).unwrap();
     cache.mesh(32, &desc(None)).unwrap();

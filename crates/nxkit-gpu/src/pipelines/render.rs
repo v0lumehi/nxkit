@@ -177,6 +177,11 @@ impl Pipelines {
         desc.sample_count = targets.samples;
         desc.alpha_to_coverage = d.raster.alpha_to_coverage;
         desc.support_icb = icb;
+        let flat_fc = [
+            self.stage_gmem_flat(vs),
+            fs.and_then(|f| self.stage_gmem_flat(f)),
+        ];
+        desc.gmem_flat = flat_fc;
         // The layer entry and the entries that keep the depth are other vertex functions: their pipelines have keys
         // of their own.
         let other_key;
@@ -199,6 +204,7 @@ impl Pipelines {
             flat,
             paint,
             paint_dir,
+            gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
         });
         let vertex = point_size_key(&d.program.vertex, desc.vertex.1);
         if vs.swap != 0 || fs.is_some_and(|f| f.swap != 0) {
@@ -248,6 +254,7 @@ impl Pipelines {
                     sample_count: desc.sample_count,
                     alpha_to_coverage: desc.alpha_to_coverage,
                     rasterize: desc.rasterize,
+                    gmem_flat: desc.gmem_flat,
                 }),
             };
             self.builds.start(
@@ -347,6 +354,11 @@ impl Pipelines {
         let info = |p: &StageProgram| p.mesh.ok_or(Skip::Program);
         let mi = info(ms)?;
         let ti = ts.map(info).transpose()?;
+        let flat_fc = [
+            ts.and_then(|t| self.stage_gmem_flat(t)),
+            self.stage_gmem_flat(ms),
+            fs.and_then(|f| self.stage_gmem_flat(f)),
+        ];
         let key = mesh_key(&MeshKey {
             task: d.program.task.as_deref(),
             mesh: d.program.mesh.as_deref(),
@@ -356,6 +368,7 @@ impl Pipelines {
             colors: &colors,
             alpha_to_coverage: d.raster.alpha_to_coverage,
             keeps_depth: mesh_fn != ms.entry,
+            gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
         });
         if let Some(p) = self.cache.cached_render(key) {
             return Ok((p, key));
@@ -379,6 +392,7 @@ impl Pipelines {
             object_threads: ti.map_or(0, |t| t.threads),
             mesh_threads: mi.threads,
             payload_bytes: ti.map_or(0, |t| t.payload),
+            gmem_flat: flat_fc,
         };
         let what = || {
             format!(

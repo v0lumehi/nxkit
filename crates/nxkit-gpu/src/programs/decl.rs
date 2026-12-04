@@ -14,7 +14,7 @@ pub(crate) const BIT_SBUF: u8 = 1 << 4;
 pub(crate) const BIT_DRVCB: u8 = 1 << 5;
 
 /// Computes which stage binding families `binds` actually declares.
-pub(crate) fn bind_mask(binds: &[Bind]) -> u8 {
+pub(super) fn bind_mask(binds: &[Bind]) -> u8 {
     let mut m = 0u8;
     for b in binds {
         match b.kind {
@@ -233,6 +233,33 @@ pub(crate) struct KpassProgram {
     pub(crate) info: u32,
     /// For VS: true when the kernel reads vertex attributes via `dm_vlayout` at `pull::SLOT`.
     pub(crate) pull: bool,
+}
+
+/// True when `_b.json` marks the shader as specializing `dm_gmem_flat` (`function_constant(240)`).
+pub(super) fn gmem_flat_fc(json: &Json) -> bool {
+    json.get("gmem_flat_fc")
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+}
+
+/// Parses `"threadgroup_size"` from `_b.json`, clamping each axis to at least 1.
+pub(super) fn threadgroup_size(json: &Json) -> [u32; 3] {
+    let mut out = [1u32; 3];
+    for (i, v) in json
+        .get("threadgroup_size")
+        .map(Json::as_arr)
+        .unwrap_or(&[])
+        .iter()
+        .take(3)
+        .enumerate()
+    {
+        out[i] = v
+            .as_i64()
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(1)
+            .max(1);
+    }
+    out
 }
 
 /// Loads `<key>_bk.metallib` when the reflection JSON carries a `"kpass"` object.

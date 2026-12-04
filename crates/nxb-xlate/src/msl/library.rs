@@ -320,6 +320,9 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         let grid_2d = mesh::uses_grid_2d(m, &params(&res, &plan));
         mesh::reflect(m, grid_2d, &mut r);
     }
+    if super::gmem_raw::has_gmem_map(&res) {
+        r.set_extra("gmem_flat_fc", Value::Bool(true));
+    }
     r.raster = if shader == Shader::Vertex {
         super::facts_vs::raster(&s.info, props, &plan, &res)
     } else {
@@ -374,6 +377,7 @@ fn assemble(
     }
     msl.push_str(&prelude::helpers(&em.helpers, res.border));
     msl.push_str(&res.text);
+    msl.push_str(&super::gmem_raw::fc_decl(res));
     msl.push_str(&lib.in_struct);
     msl.push_str(&plan.out_struct());
     if plan.domain {

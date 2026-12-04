@@ -58,6 +58,8 @@ pub(super) struct RenderKey<'a> {
     pub paint: bool,
     /// The debug fragment function `paint_dir` is used.
     pub paint_dir: bool,
+    /// `dm_gmem_flat` is enabled on at least one stage (`"gmem-flat"` mixed into key only when true).
+    pub gmem_flat: bool,
 }
 
 /// The key of a render pipeline.
@@ -74,6 +76,9 @@ pub(super) fn render_key(k: &RenderKey<'_>) -> u64 {
     k.flat.hash(&mut h);
     k.paint.hash(&mut h);
     k.paint_dir.hash(&mut h);
+    if k.gmem_flat {
+        "gmem-flat".hash(&mut h);
+    }
     h.finish()
 }
 
@@ -96,6 +101,8 @@ pub(super) struct MeshKey<'a> {
     /// The mesh function keeps the clip depth (`main0_z`, the depth mode 0 to 1). Hashed only when set, so the keys
     /// of the default mode stay.
     pub keeps_depth: bool,
+    /// `dm_gmem_flat` is enabled on at least one stage.
+    pub gmem_flat: bool,
 }
 
 /// The key of a mesh pipeline.
@@ -115,13 +122,24 @@ pub(super) fn mesh_key(k: &MeshKey<'_>) -> u64 {
     if k.keeps_depth {
         "keeps-depth".hash(&mut h);
     }
+    if k.gmem_flat {
+        "gmem-flat".hash(&mut h);
+    }
     h.finish()
 }
 
 /// The key of the compute pipeline of the program with the shader key `program`.
 pub(super) fn compute_key(program: &str) -> u64 {
+    compute_key_with(program, false)
+}
+
+/// The key of a compute pipeline with optional `dm_gmem_flat` specialization.
+pub(super) fn compute_key_with(program: &str, gmem_flat: bool) -> u64 {
     let mut h = DefaultHasher::new();
     ("compute", program).hash(&mut h);
+    if gmem_flat {
+        "gmem-flat".hash(&mut h);
+    }
     h.finish()
 }
 
@@ -178,6 +196,7 @@ pub(super) fn entry_keys(e: &super::record::Entry) -> Vec<u64> {
                         flat: false,
                         paint: false,
                         paint_dir: false,
+                        gmem_flat: false,
                     })
                 })
                 .collect()
@@ -196,6 +215,7 @@ pub(super) fn entry_keys(e: &super::record::Entry) -> Vec<u64> {
                 colors: &m.colors,
                 alpha_to_coverage: m.a2c,
                 keeps_depth: m.mesh.1 != "main0",
+                gmem_flat: false,
             })]
         }
         Entry::Compute(c) => vec![compute_key(&program_of(&c.function.0))],

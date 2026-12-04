@@ -112,11 +112,15 @@ pub struct GpuConfig {
     pub overlap: bool,
     /// Compile missing render and mesh pipelines synchronously instead of skipping draws as `Skip::Pending`.
     pub sync_pipelines: bool,
+    /// Specialize shaders with `dm_gmem_flat` (`Whole` guest buffer without `overlap`, so entry 1 holds the entire flat range).
+    pub gmem_flat: bool,
 }
 
 impl crate::GpuSettings {
     pub(crate) fn config(&self) -> GpuConfig {
         let defaults = GpuConfig::default();
+        let env = crate::settings::env();
+        let overlap = env.overlap.unwrap_or(self.overlap);
         GpuConfig {
             shader_dir: self.shader_dir.clone(),
             threads: if self.threads > 0 {
@@ -132,7 +136,7 @@ impl crate::GpuSettings {
                 compile_bases: self.compile_bases,
                 exact_only: !self.specialize,
                 runtime: Vec::new(),
-                max_entries: crate::settings::env().pipeline_cache_cap,
+                max_entries: env.pipeline_cache_cap,
             },
             gob_order: self.gob_order,
             runtime_cache: self.runtime_cache.clone(),
@@ -141,8 +145,9 @@ impl crate::GpuSettings {
             prewarm_screen: self.prewarm_screen.clone(),
             temporal_upscale: self.temporal_upscale.clone(),
             shader_hub: self.shader_hub.clone(),
-            overlap: crate::settings::env().overlap.unwrap_or(self.overlap),
+            overlap,
             sync_pipelines: false,
+            gmem_flat: !overlap && !env.gpu_buffer_pools,
             batch_hooks: self.batch_hooks.map(|h| nxkit_metal::BatchHooks {
                 done: h.done,
                 committed: h.committed,
@@ -169,6 +174,7 @@ impl Default for GpuConfig {
             shader_hub: None,
             overlap: false,
             sync_pipelines: false,
+            gmem_flat: false,
         }
     }
 }
@@ -301,6 +307,7 @@ impl Gpu {
         );
         let pipelines = Pipelines::new(ctx, &archive)?;
         pipelines.set_sync_only(config.sync_pipelines);
+        pipelines.set_gmem_flat(config.gmem_flat);
         if let Some(plan) = cache_plan {
             pipelines.runtime_start(plan, &config.shader_dir, &config.prewarm_screen);
         }

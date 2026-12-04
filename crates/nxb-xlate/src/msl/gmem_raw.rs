@@ -4,9 +4,62 @@
 //! 64/96/128-bit `packed_uintN` device load (`airc`-compatible) instead of 2..=4 scalar loads, branches, and 64-bit
 //! additions. Falls back to the shared 2-arg `LoadMultiRaw` helper when `a2 == 0`.
 
+use super::abi::{self, Kind};
+use super::args::{Res, SET_NAME};
 use super::emit::{Em, R};
 use crate::structured::StructInfo;
 use std::fmt::Write;
+
+/// Finds the `Kind::GmemMap` member name in `res.bindings`, if the shader accesses untraced global memory.
+fn gmem_map_member(res: &Res) -> Option<&str> {
+    res.bindings
+        .iter()
+        .find(|b| b.kind == Kind::GmemMap)
+        .map(|b| b.msl_name.as_str())
+}
+
+/// Finds the `Kind::GmemLog` member name in `res.bindings`, if the shader writes untraced global memory.
+fn gmem_log_member(res: &Res) -> Option<&str> {
+    res.bindings
+        .iter()
+        .find(|b| b.kind == Kind::GmemLog)
+        .map(|b| b.msl_name.as_str())
+}
+
+/// True when the shader binds `gmem_map` and can specialize on `dm_gmem_flat`.
+pub(super) fn has_gmem_map(res: &Res) -> bool {
+    gmem_map_member(res).is_some()
+}
+
+/// Function-constant declaration emitted after the descriptor-set struct when `gmem_map` is present.
+pub(super) fn fc_decl(res: &Res) -> String {
+    if has_gmem_map(res) {
+        format!(
+            "constant bool dm_gmem_flat [[function_constant({})]];\n",
+            abi::GMEM_FLAT_FC
+        )
+    } else {
+        String::new()
+    }
+}
+
+fn map_u64_expr(map: &str, lo_word: usize) -> String {
+    let arr = format!("(*{SET_NAME}.{map})._m0");
+    format!(
+        "as_type<ulong>(uint2({arr}[{lo_word}], {arr}[{}]))",
+        lo_word + 1
+    )
+}
+
+fn flat_log_stmt(log: Option<&str>) -> String {
+    let Some(log) = log else {
+        return String::new();
+    };
+    let word0 = format!("(*{SET_NAME}.{log})._m0[0]");
+    format!(
+        "        if (({word0} & 2u) == 0u) atomic_fetch_or_explicit(reinterpret_cast<device atomic_uint*>(&{word0}), 2u, memory_order_relaxed);\n"
+    )
+}
 
 #[derive(Clone, Copy)]
 enum RawKind {
@@ -107,6 +160,29 @@ pub(super) fn slow_fallback_def(em: &Em<'_>, i: usize) -> Option<String> {
         "static uint{len} dm_lraw_slow{i}(ulong dm_a{shared_decls})"
     );
     let _ = writeln!(s, "{{");
+    if let Some(map) = gmem_map_member(em.res) {
+        let (lo, hi, d) = (
+            map_u64_expr(map, 8),
+            map_u64_expr(map, 10),
+            map_u64_expr(map, 12),
+        );
+        let _ = writeln!(s, "    if (dm_gmem_flat)");
+        let _ = writeln!(s, "    {{");
+        let _ = writeln!(s, "        ulong dm_lo = {lo};");
+        let _ = writeln!(s, "        ulong dm_hi = {hi};");
+        let _ = writeln!(s, "        ulong dm_d = {d};");
+        let _ = writeln!(s, "        uint{len} dm_out;");
+        let _ = writeln!(s, "        for (uint dm_i = 0u; dm_i < {len}u; ++dm_i)");
+        let _ = writeln!(s, "        {{");
+        let _ = writeln!(s, "            ulong dm_ai = dm_a + ulong(dm_i * 4u);");
+        let _ = writeln!(
+            s,
+            "            dm_out[dm_i] = (dm_ai >= dm_lo && dm_ai < dm_hi) ? *reinterpret_cast<const device uint*>(dm_ai + dm_d) : 0u;"
+        );
+        let _ = writeln!(s, "        }}");
+        let _ = writeln!(s, "        return dm_out;");
+        let _ = writeln!(s, "    }}");
+    }
     let mut rets = Vec::with_capacity(len);
     for lane in 0..len {
         if lane == 0 {
@@ -131,6 +207,14 @@ pub(super) fn slow_fallback_def(em: &Em<'_>, i: usize) -> Option<String> {
     Some(s)
 }
 
+fn delta_expr(em: &Em<'_>) -> String {
+    let args_delta = "as_type<ulong>(uint2(as_type<uint>(a3), as_type<uint>(a4)))";
+    match gmem_map_member(em.res) {
+        Some(map) => format!("dm_gmem_flat ? {} : {args_delta}", map_u64_expr(map, 12)),
+        None => args_delta.to_string(),
+    }
+}
+
 /// The MSL body of function `i` when it is a `LoadMultiRawVec{2,3,4}` or 5-arg `LoadMultiRaw` helper.
 pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
     let f = &em.info.functions[i];
@@ -140,6 +224,7 @@ pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
     {
         return Err(format!("unported: {} with unexpected parameters", f.name));
     }
+    let d_expr = delta_expr(em);
     match classify(em.info, i) {
         Some(RawKind::Vec(len, _)) => {
             let (_, shared_args) = shared_decls_and_args(em);
@@ -151,10 +236,7 @@ pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
             );
             let _ = writeln!(s, "    if (a2 != 0)");
             let _ = writeln!(s, "    {{");
-            let _ = writeln!(
-                s,
-                "        ulong dm_d = as_type<ulong>(uint2(as_type<uint>(a3), as_type<uint>(a4)));"
-            );
+            let _ = writeln!(s, "        ulong dm_d = {d_expr};");
             let _ = writeln!(
                 s,
                 "        packed_uint{len} dm_v = *reinterpret_cast<const device packed_uint{len}*>(dm_a + dm_d);"
@@ -182,10 +264,7 @@ pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
             );
             let _ = writeln!(s, "    if (a2 != 0)");
             let _ = writeln!(s, "    {{");
-            let _ = writeln!(
-                s,
-                "        ulong dm_d = as_type<ulong>(uint2(as_type<uint>(a3), as_type<uint>(a4)));"
-            );
+            let _ = writeln!(s, "        ulong dm_d = {d_expr};");
             let _ = writeln!(
                 s,
                 "        return as_type<int>(*reinterpret_cast<const device uint*>(dm_a + dm_d));"
@@ -195,5 +274,211 @@ pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
             Ok(Some(s))
         }
         _ => Ok(None),
+    }
+}
+
+/// Optional `if (dm_gmem_flat)` fast-path prefix prepended to raw global memory helpers (`opt/gts_raw.rs`).
+pub(super) fn flat_prefix(em: &Em<'_>, i: usize) -> Option<String> {
+    if i == 0 {
+        return None;
+    }
+    let map = gmem_map_member(em.res)?;
+    let f = em.info.functions.get(i)?;
+    if !f.out_arguments.is_empty() {
+        return None;
+    }
+    let lo = map_u64_expr(map, 8);
+    let hi = map_u64_expr(map, 10);
+    let d = map_u64_expr(map, 12);
+    let log = flat_log_stmt(gmem_log_member(em.res));
+    let mut s = String::new();
+    match (f.name.as_str(), f.in_arguments.len()) {
+        ("LoadMultiRawRange", 4) => {
+            let _ = writeln!(s, "    if (dm_gmem_flat)");
+            let _ = writeln!(s, "    {{");
+            let _ = writeln!(
+                s,
+                "        ulong dm_base = as_type<ulong>(uint2(as_type<uint>(a0), as_type<uint>(a1)));"
+            );
+            let _ = writeln!(
+                s,
+                "        ulong dm_start = dm_base + ulong(as_type<uint>(a2));"
+            );
+            let _ = writeln!(
+                s,
+                "        ulong dm_last = dm_start + ulong(as_type<uint>(a3)) - 1ul;"
+            );
+            let _ = writeln!(s, "        ulong dm_lo = {lo};");
+            let _ = writeln!(s, "        ulong dm_hi = {hi};");
+            let _ = writeln!(
+                s,
+                "        return (dm_start >= dm_lo && dm_start < dm_hi && dm_last < dm_hi) ? 1 : 0;"
+            );
+            let _ = writeln!(s, "    }}");
+            Some(s)
+        }
+        (
+            "LoadMultiRaw" | "LoadS8MultiRaw" | "LoadU8MultiRaw" | "LoadS16MultiRaw"
+            | "LoadU16MultiRaw",
+            2,
+        ) => {
+            let _ = writeln!(s, "    if (dm_gmem_flat)");
+            let _ = writeln!(s, "    {{");
+            let _ = writeln!(
+                s,
+                "        ulong dm_a = as_type<ulong>(uint2(as_type<uint>(a0), as_type<uint>(a1)));"
+            );
+            let _ = writeln!(s, "        ulong dm_lo = {lo};");
+            let _ = writeln!(s, "        ulong dm_hi = {hi};");
+            let _ = writeln!(s, "        if (dm_a < dm_lo || dm_a >= dm_hi) return 0;");
+            let _ = writeln!(s, "        ulong dm_d = {d};");
+            match f.name.as_str() {
+                "LoadMultiRaw" => {
+                    let _ = writeln!(
+                        s,
+                        "        return as_type<int>(*reinterpret_cast<const device uint*>(dm_a + dm_d));"
+                    );
+                }
+                small => {
+                    let _ = writeln!(
+                        s,
+                        "        uint dm_v = *reinterpret_cast<const device uint*>((dm_a & ~3ul) + dm_d);"
+                    );
+                    let _ = writeln!(s, "        uint dm_bo = (uint(dm_a) & 3u) * 8u;");
+                    let ret = match small {
+                        "LoadU8MultiRaw" => "return as_type<int>((dm_v >> dm_bo) & 0xffu);",
+                        "LoadU16MultiRaw" => "return as_type<int>((dm_v >> dm_bo) & 0xffffu);",
+                        "LoadS8MultiRaw" => {
+                            "return extract_bits(as_type<int>(dm_v >> dm_bo), 0u, 8u);"
+                        }
+                        "LoadS16MultiRaw" => {
+                            "return extract_bits(as_type<int>(dm_v >> dm_bo), 0u, 16u);"
+                        }
+                        _ => unreachable!(),
+                    };
+                    let _ = writeln!(s, "        {ret}");
+                }
+            }
+            let _ = writeln!(s, "    }}");
+            Some(s)
+        }
+        (
+            "StoreMultiRaw" | "StoreS8MultiRaw" | "StoreU8MultiRaw" | "StoreS16MultiRaw"
+            | "StoreU16MultiRaw",
+            3,
+        ) => {
+            let _ = writeln!(s, "    if (dm_gmem_flat)");
+            let _ = writeln!(s, "    {{");
+            let _ = writeln!(
+                s,
+                "        ulong dm_a = as_type<ulong>(uint2(as_type<uint>(a0), as_type<uint>(a1)));"
+            );
+            let _ = writeln!(s, "        ulong dm_lo = {lo};");
+            let _ = writeln!(s, "        ulong dm_hi = {hi};");
+            let _ = writeln!(s, "        if (dm_a < dm_lo || dm_a >= dm_hi) return;");
+            s.push_str(&log);
+            let _ = writeln!(s, "        ulong dm_d = {d};");
+            if f.name == "StoreMultiRaw" {
+                let _ = writeln!(
+                    s,
+                    "        (*reinterpret_cast<device uint*>(dm_a + dm_d)) = as_type<uint>(a2);"
+                );
+            } else {
+                let bits = if f.name.contains('8') { 8u32 } else { 16u32 };
+                let _ = writeln!(s, "        uint dm_bo = (uint(dm_a) & 3u) * 8u;");
+                let _ = writeln!(
+                    s,
+                    "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>((dm_a & ~3ul) + dm_d);"
+                );
+                let _ = writeln!(
+                    s,
+                    "        uint dm_old = *reinterpret_cast<const device uint*>((dm_a & ~3ul) + dm_d);"
+                );
+                let _ = writeln!(s, "        for (;;)");
+                let _ = writeln!(s, "        {{");
+                let _ = writeln!(
+                    s,
+                    "            uint dm_new = insert_bits(dm_old, as_type<uint>(a2), dm_bo, {bits}u);"
+                );
+                let _ = writeln!(
+                    s,
+                    "            if (atomic_compare_exchange_weak_explicit(dm_p, &dm_old, dm_new, memory_order_relaxed, memory_order_relaxed)) break;"
+                );
+                let _ = writeln!(s, "        }}");
+            }
+            let _ = writeln!(s, "        return;");
+            let _ = writeln!(s, "    }}");
+            Some(s)
+        }
+        ("AtomicCompareAndSwapMultiRaw", 4) => {
+            let _ = writeln!(s, "    if (dm_gmem_flat)");
+            let _ = writeln!(s, "    {{");
+            let _ = writeln!(
+                s,
+                "        ulong dm_a = as_type<ulong>(uint2(as_type<uint>(a0), as_type<uint>(a1)));"
+            );
+            let _ = writeln!(s, "        ulong dm_lo = {lo};");
+            let _ = writeln!(s, "        ulong dm_hi = {hi};");
+            let _ = writeln!(s, "        if (dm_a < dm_lo || dm_a >= dm_hi) return 0;");
+            s.push_str(&log);
+            let _ = writeln!(s, "        ulong dm_d = {d};");
+            let _ = writeln!(
+                s,
+                "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>(dm_a + dm_d);"
+            );
+            let _ = writeln!(s, "        uint dm_e = as_type<uint>(a2);");
+            let _ = writeln!(s, "        uint dm_c = dm_e;");
+            let _ = writeln!(
+                s,
+                "        while (!atomic_compare_exchange_weak_explicit(dm_p, &dm_e, as_type<uint>(a3), memory_order_relaxed, memory_order_relaxed) && dm_e == dm_c) {{}}"
+            );
+            let _ = writeln!(s, "        return as_type<int>(dm_e);");
+            let _ = writeln!(s, "    }}");
+            Some(s)
+        }
+        (name, 3) => {
+            let (op, signed) = match name {
+                "AtomicAddMultiRaw" => ("atomic_fetch_add_explicit", false),
+                "AtomicAndMultiRaw" => ("atomic_fetch_and_explicit", false),
+                "AtomicOrMultiRaw" => ("atomic_fetch_or_explicit", false),
+                "AtomicXorMultiRaw" => ("atomic_fetch_xor_explicit", false),
+                "AtomicMinU32MultiRaw" => ("atomic_fetch_min_explicit", false),
+                "AtomicMaxU32MultiRaw" => ("atomic_fetch_max_explicit", false),
+                "AtomicMinS32MultiRaw" => ("atomic_fetch_min_explicit", true),
+                "AtomicMaxS32MultiRaw" => ("atomic_fetch_max_explicit", true),
+                "AtomicSwapMultiRaw" => ("atomic_exchange_explicit", false),
+                _ => return None,
+            };
+            let _ = writeln!(s, "    if (dm_gmem_flat)");
+            let _ = writeln!(s, "    {{");
+            let _ = writeln!(
+                s,
+                "        ulong dm_a = as_type<ulong>(uint2(as_type<uint>(a0), as_type<uint>(a1)));"
+            );
+            let _ = writeln!(s, "        ulong dm_lo = {lo};");
+            let _ = writeln!(s, "        ulong dm_hi = {hi};");
+            let _ = writeln!(s, "        if (dm_a < dm_lo || dm_a >= dm_hi) return 0;");
+            s.push_str(&log);
+            let _ = writeln!(s, "        ulong dm_d = {d};");
+            if signed {
+                let _ = writeln!(
+                    s,
+                    "        device atomic_int* dm_p = reinterpret_cast<device atomic_int*>(dm_a + dm_d);"
+                );
+                let _ = writeln!(s, "        return {op}(dm_p, a2, memory_order_relaxed);");
+            } else {
+                let _ = writeln!(
+                    s,
+                    "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>(dm_a + dm_d);"
+                );
+                let _ = writeln!(
+                    s,
+                    "        return as_type<int>({op}(dm_p, as_type<uint>(a2), memory_order_relaxed));"
+                );
+            }
+            let _ = writeln!(s, "    }}");
+            Some(s)
+        }
+        _ => None,
     }
 }

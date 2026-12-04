@@ -287,7 +287,20 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
     ) -> Result<ComputePipeline> {
-        self.compute_with(key, lib, function, false).map(|r| r.0)
+        self.compute_with(key, lib, function, false, None)
+            .map(|r| r.0)
+    }
+
+    /// Like [`PipelineCache::compute`], setting [`super::GMEM_FLAT_FC`] when `gmem_flat` is `Some`.
+    pub fn compute_specialized(
+        &self,
+        key: u64,
+        lib: &ShaderLibrary,
+        function: &str,
+        gmem_flat: Option<bool>,
+    ) -> Result<ComputePipeline> {
+        self.compute_with(key, lib, function, false, gmem_flat)
+            .map(|r| r.0)
     }
 
     /// Like [`PipelineCache::compute`], and tells where the pipeline came from: `Archive` when the archive of the build
@@ -298,7 +311,7 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
     ) -> Result<(ComputePipeline, Source)> {
-        self.compute_with(key, lib, function, false)
+        self.compute_with(key, lib, function, false, None)
     }
 
     /// Like [`PipelineCache::compute`], for a pipeline that a compute indirect command buffer may use.
@@ -308,7 +321,8 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
     ) -> Result<ComputePipeline> {
-        self.compute_with(key, lib, function, true).map(|r| r.0)
+        self.compute_with(key, lib, function, true, None)
+            .map(|r| r.0)
     }
 
     fn compute_with(
@@ -317,13 +331,14 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
         support_icb: bool,
+        gmem_flat: Option<bool>,
     ) -> Result<(ComputePipeline, Source)> {
         if let Some(Entry::Compute(p)) = self.lookup(key)? {
             return Ok((p, Source::Cached));
         }
         let t0 = Instant::now();
         let d = MTL4ComputePipelineDescriptor::new();
-        let f = lib.function(function)?;
+        let f = lib.function_with(function, gmem_flat)?;
         d.setComputeFunctionDescriptor(Some(&f));
         if support_icb {
             d.setSupportIndirectCommandBuffers(MTL4IndirectCommandBufferSupportState::Enabled);
@@ -460,10 +475,13 @@ impl PipelineCache {
         desc: &RenderPipelineDesc<'_>,
     ) -> Result<Retained<MTL4RenderPipelineDescriptor>> {
         let d = MTL4RenderPipelineDescriptor::new();
-        let vf = desc.vertex.0.function(desc.vertex.1)?;
+        let vf = desc
+            .vertex
+            .0
+            .function_with(desc.vertex.1, desc.gmem_flat[0])?;
         d.setVertexFunctionDescriptor(Some(&vf));
         if let Some((lib, name)) = desc.fragment {
-            let ff = lib.function(name)?;
+            let ff = lib.function_with(name, desc.gmem_flat[1])?;
             d.setFragmentFunctionDescriptor(Some(&ff));
         }
         check_sample_count(desc.sample_count)?;

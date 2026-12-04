@@ -200,6 +200,7 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
             shipped_list: None,
             temporal_upscale: cfg.temporal_upscale.clone(),
             sync_pipelines: true,
+            gmem_flat: use_whole,
             ..Default::default()
         },
     )

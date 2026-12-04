@@ -116,8 +116,8 @@ pub use pacing::{
     DisplayLink, DisplayTick, FrameHooks, FrameInterval, LinkRate, Pacer, RateRange, TickSink,
 };
 pub use pipeline::{
-    ArchiveConfig, BaseStats, ComputePipeline, MeshPipelineDesc, MissWhy, PipelineCache,
-    RenderPipeline, RenderPipelineDesc, ShaderLibrary, Source,
+    ArchiveConfig, BaseStats, ComputePipeline, GMEM_FLAT_FC, MeshPipelineDesc, MissWhy,
+    PipelineCache, RenderPipeline, RenderPipelineDesc, ShaderLibrary, Source,
 };
 pub use policy::{FrameSource, GameRate, PolicyInput, PresentPlan, choose_present_plan};
 pub use present::{Drawable, PRESENT_FORMAT, Presenter, TimedPresent, media_time};

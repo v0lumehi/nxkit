@@ -191,6 +191,8 @@ pub const BLENDZ_MEMBER: &str = "dm_bz";
 pub const LOGIC_BUFFER: u32 = 29;
 /// The function constant index of the logic op.
 pub const LOGIC_FC: u32 = 200;
+/// The function constant index of flat single-delta global memory (`dm_gmem_flat`).
+pub const GMEM_FLAT_FC: u32 = 240;
 /// The vertex buffer index of transform feedback buffer 0. Buffers 1 to 3 follow it.
 pub const TF_SLOT: u32 = 8;
 /// The buffer index of the transform feedback capture state (`dm_tf_capture`).

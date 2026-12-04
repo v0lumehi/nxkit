@@ -14,6 +14,7 @@ mod changes;
 /// not in `images`, which uses `bindless`, so the argument fill does not reach back into `images`.
 pub(crate) const SAMPLED_BUFFER: u8 = 0x10;
 pub(crate) mod marks;
+pub(crate) mod owners;
 #[cfg(test)]
 mod pool_tests;
 mod scratch;
@@ -175,8 +176,8 @@ pub(crate) struct Bindless {
     tex_mirror: crate::fastmap::FastMap<u32, u64>,
     /// The master of the sampler table.
     samp_mirror: crate::fastmap::FastMap<u32, u64>,
-    /// The texture and Metal texture (store generation) behind each element of the texture table that is not 0.
-    tex_owner: crate::fastmap::FastMap<u32, (TexId, u64)>,
+    /// The texture and Metal texture (store generation) behind each element of the texture table.
+    tex_owner: owners::Owners,
     /// `n` of the two master tables.
     tex_n: u32,
     samp_n: u32,
@@ -327,10 +328,8 @@ impl Bindless {
         if changed {
             self.tex_mirror.insert(id, resource);
             self.tex_changes.note(id);
-            self.tex_owner.insert(id, owner);
-        } else if self.tex_owner.get(&id) != Some(&owner) {
-            self.tex_owner.insert(id, owner);
         }
+        self.tex_owner.set(id, owner, resource != 0);
         Self::raise(&mut self.tex_n, id);
         changed
     }
@@ -357,7 +356,7 @@ impl Bindless {
 
     /// Sets the element of texture ID `id` to 0 and forgets it. Returns true when it held a resource ID.
     pub(crate) fn clear_texture(&mut self, id: u32) -> bool {
-        self.tex_owner.remove(&id);
+        self.tex_owner.remove(id);
         let Some(held) = self.tex_mirror.remove(&id) else {
             return false;
         };
@@ -386,21 +385,17 @@ impl Bindless {
         );
     }
 
-    /// Barrier IDs of textures currently published in the live pool table.
-    pub(crate) fn published_barrier_ids(
-        &self,
-        textures: &crate::fastmap::FastMap<TexId, crate::textures::Res>,
-    ) -> crate::fastmap::FastSet<TexId> {
-        let mut out = crate::fastmap::FastSet::with_capacity_and_hasher(
-            self.tex_owner.len(),
-            Default::default(),
-        );
-        for (slot, &(tex_id, _)) in &self.tex_owner {
-            if self.tex_mirror.get(slot).copied().unwrap_or(0) != 0 {
-                out.insert(textures.get(&tex_id).map_or(tex_id, |r| r.barrier_id));
-            }
+    /// The barrier IDs that the live pool table publishes, for the textures of a frame: the barrier ID of the owner
+    /// of every element that holds a resource ID.
+    pub(crate) fn published<'a>(
+        &'a self,
+        textures: &'a crate::fastmap::FastMap<TexId, crate::textures::Res>,
+    ) -> owners::PublishedBids<'a, crate::textures::Res> {
+        owners::PublishedBids {
+            owners: &self.tex_owner,
+            textures,
+            bid: |r| r.barrier_id,
         }
-        out
     }
 
     /// Sets to 0 every element of the texture table whose texture `gone` names (by the texture and the generation of
@@ -411,7 +406,7 @@ impl Bindless {
             .tex_owner
             .iter()
             .filter(|(_, (t, g))| gone(*t, *g))
-            .map(|(id, _)| *id)
+            .map(|(id, _)| id)
             .collect();
         let mut n = 0;
         for id in stale {

@@ -286,25 +286,33 @@ impl Snapshot {
                 }
             }
         };
-        let mut prev_ptr = 0usize;
-        for d in &detail.draws {
-            let ptr = std::sync::Arc::as_ptr(d) as usize;
-            if ptr == prev_ptr || d.textures.is_empty() {
-                continue;
+        if let Some((of_draws, of_dispatches)) = detail.tex_handles() {
+            // The walker collected the handles of the draws and of the dispatches in the order of first use. The order
+            // is that of the scan below, so the maps get the same entries in the same order.
+            for &handle in of_draws.iter().chain(of_dispatches) {
+                note_tex_handle(handle);
             }
-            prev_ptr = ptr;
-            let dslot = ((ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54) as usize;
-            if seen_draws[dslot] == (ptr, epoch) {
-                continue;
+        } else {
+            let mut prev_ptr = 0usize;
+            for d in &detail.draws {
+                let ptr = std::sync::Arc::as_ptr(d) as usize;
+                if ptr == prev_ptr || d.textures.is_empty() {
+                    continue;
+                }
+                prev_ptr = ptr;
+                let dslot = ((ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54) as usize;
+                if seen_draws[dslot] == (ptr, epoch) {
+                    continue;
+                }
+                seen_draws[dslot] = (ptr, epoch);
+                for t in &d.textures {
+                    note_tex_handle(t.handle);
+                }
             }
-            seen_draws[dslot] = (ptr, epoch);
-            for t in &d.textures {
-                note_tex_handle(t.handle);
-            }
-        }
-        for d in &detail.dispatches {
-            for t in &d.textures {
-                note_tex_handle(t.handle);
+            for d in &detail.dispatches {
+                for t in &d.textures {
+                    note_tex_handle(t.handle);
+                }
             }
         }
         for d in &detail.dispatches {

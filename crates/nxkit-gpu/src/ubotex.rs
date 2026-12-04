@@ -223,6 +223,7 @@ pub(crate) fn augment_cached(
             continue;
         }
         let f = out.get_or_insert_with(|| detail.clone());
+        f.tex_handles_broken();
         if let Some(dd) = f.draws.get_mut(i) {
             Arc::make_mut(dd).textures.extend_from_slice(extra);
         }
@@ -241,6 +242,7 @@ pub(crate) fn augment_cached(
             continue;
         }
         let f = out.get_or_insert_with(|| detail.clone());
+        f.tex_handles_broken();
         if let Some(dd) = f.dispatches.get_mut(i) {
             dd.textures.extend_from_slice(extra);
         }

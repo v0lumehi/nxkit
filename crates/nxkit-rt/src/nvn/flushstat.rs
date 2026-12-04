@@ -2,8 +2,9 @@
 //!
 //! Per reason (release, present, CPU wait, queue flush) it counts the flushes and, of the flushes whose batch completed, adds
 //! - the time from the start of the flush to the first commit of its batch (for a release flush from the CPU event
-//!   signal that released the submits, so the decode of the released submits is in it), and
-//! - the time from that commit to the start of the batch on the GPU.
+//!   signal that released the submits, so the decode of the released submits is in it),
+//! - the time from that commit to the start of the batch on the GPU, and
+//! - the time from the start of the flush to the last commit of its batch. The GPU has the whole batch only then.
 //!
 //! The first comes from the commit hook of the metal crate, the second from the GPU start time of the done hook. Both use
 //! the clock of `clock_gettime_nsec_np(CLOCK_UPTIME_RAW)`. [`take`] gives the sums since its last call. The `frame`
@@ -67,28 +68,37 @@ pub(crate) struct Sums {
     pub(crate) timed: u64,
     pub(crate) to_commit_ns: u64,
     pub(crate) to_start_ns: u64,
+    /// The time from the start of the flush to the last commit of the batch, in ns.
+    pub(crate) to_last_ns: u64,
 }
 
 impl Sums {
-    /// `flushes N, to first commit X ms, to GPU start Y ms` (the times are means).
+    /// `flushes N, to first commit X ms, to GPU start Y ms, to last commit Z ms` (the times are means).
     pub(crate) fn describe(&self) -> String {
         if self.timed == 0 {
             return format!("{}", self.flushes);
         }
         let mean = |ns: u64| ns as f64 / self.timed as f64 / 1e6;
         format!(
-            "{} (first commit +{:.2} ms, GPU start +{:.2} ms after it)",
+            "{} (first commit +{:.2} ms, GPU start +{:.2} ms after it, last commit +{:.2} ms)",
             self.flushes,
             mean(self.to_commit_ns),
-            mean(self.to_start_ns)
+            mean(self.to_start_ns),
+            mean(self.to_last_ns)
         )
     }
 }
 
 static FLUSHES: [AtomicU64; REASONS] = [const { AtomicU64::new(0) }; REASONS];
 static TIMED: [AtomicU64; REASONS] = [const { AtomicU64::new(0) }; REASONS];
-static TO_COMMIT: [AtomicU64; REASONS] = [const { AtomicU64::new(0) }; REASONS];
-static TO_START: [AtomicU64; REASONS] = [const { AtomicU64::new(0) }; REASONS];
+/// The summed times by reason, in ns: [`TO_COMMIT`], [`TO_START`] and [`TO_LAST`].
+static TIMES: [[AtomicU64; 3]; REASONS] = [const { [const { AtomicU64::new(0) }; 3] }; REASONS];
+/// From the start of the flush to the first commit.
+const TO_COMMIT: usize = 0;
+/// From the first commit to the GPU start.
+const TO_START: usize = 1;
+/// From the start of the flush to the last commit.
+const TO_LAST: usize = 2;
 /// The start of the release that the next release flush belongs to.
 static RELEASE_AT: AtomicU64 = AtomicU64::new(0);
 
@@ -97,8 +107,9 @@ pub(crate) fn take() -> [Sums; REASONS] {
     std::array::from_fn(|i| Sums {
         flushes: FLUSHES[i].swap(0, Ordering::Relaxed),
         timed: TIMED[i].swap(0, Ordering::Relaxed),
-        to_commit_ns: TO_COMMIT[i].swap(0, Ordering::Relaxed),
-        to_start_ns: TO_START[i].swap(0, Ordering::Relaxed),
+        to_commit_ns: TIMES[i][TO_COMMIT].swap(0, Ordering::Relaxed),
+        to_start_ns: TIMES[i][TO_START].swap(0, Ordering::Relaxed),
+        to_last_ns: TIMES[i][TO_LAST].swap(0, Ordering::Relaxed),
     })
 }
 
@@ -132,8 +143,8 @@ pub(crate) fn flush(fence: u64, reason: FlushReason) {
 struct Track {
     /// Flushes whose batch was not kept yet: fence to (reason, begin).
     fences: HashMap<u64, (usize, u64)>,
-    /// First commits whose batch was not kept yet: batch number to time.
-    commits: HashMap<u64, u64>,
+    /// Commits whose batch was not kept yet: batch number to the times of its first and its last commit.
+    commits: HashMap<u64, (u64, u64)>,
     /// Batches kept: batch number to (reason, begin, first commit), until they complete.
     batches: HashMap<u64, (usize, u64, u64)>,
 }
@@ -150,20 +161,26 @@ fn committed(number: u64, ns: u64) {
         if t.commits.len() > 64 {
             t.commits.clear();
         }
-        t.commits.insert(number, ns);
+        note_commit(&mut t.commits, number, ns);
     });
+}
+
+/// A group of batch `number` was committed at `ns`: the first call gives the first commit, each call the last.
+fn note_commit(commits: &mut HashMap<u64, (u64, u64)>, number: u64, ns: u64) {
+    commits.entry(number).or_insert((ns, ns)).1 = ns;
 }
 
 fn kept(fence: u64, number: u64) {
     track(|t| {
-        if let (Some((i, begin)), Some(commit)) =
+        if let (Some((i, begin)), Some((commit, last))) =
             (t.fences.remove(&fence), t.commits.remove(&number))
         {
             if t.batches.len() > 64 {
                 t.batches.clear();
             }
             t.batches.insert(number, (i, begin, commit));
-            TO_COMMIT[i].fetch_add(commit.saturating_sub(begin), Ordering::Relaxed);
+            TIMES[i][TO_COMMIT].fetch_add(commit.saturating_sub(begin), Ordering::Relaxed);
+            TIMES[i][TO_LAST].fetch_add(last.saturating_sub(begin), Ordering::Relaxed);
         }
     });
     super::gateseq::batch_kept(fence, number);
@@ -174,7 +191,7 @@ fn done(number: u64, cbs: usize, start_s: f64, end_s: f64) {
         let start = (start_s * 1e9) as u64;
         let to_start = start.saturating_sub(commit);
         TIMED[i].fetch_add(1, Ordering::Relaxed);
-        TO_START[i].fetch_add(to_start, Ordering::Relaxed);
+        TIMES[i][TO_START].fetch_add(to_start, Ordering::Relaxed);
         format!(
             "{} flush: first commit +{:.2} ms after its start, GPU start +{:.2} ms after the commit",
             NAMES[i],
@@ -196,10 +213,11 @@ mod tests {
             timed: 2,
             to_commit_ns: 4_000_000,
             to_start_ns: 1_000_000,
+            to_last_ns: 6_000_000,
         };
         assert_eq!(
             s.describe(),
-            "3 (first commit +2.00 ms, GPU start +0.50 ms after it)"
+            "3 (first commit +2.00 ms, GPU start +0.50 ms after it, last commit +3.00 ms)"
         );
         assert_eq!(
             Sums {
@@ -209,6 +227,22 @@ mod tests {
             .describe(),
             "1"
         );
+    }
+
+    #[test]
+    fn the_first_commit_of_a_batch_stays_and_the_last_one_follows_each_commit() {
+        let mut commits = HashMap::new();
+        note_commit(&mut commits, 7, 100);
+        assert_eq!(
+            commits[&7],
+            (100, 100),
+            "one group: first and last are equal"
+        );
+        note_commit(&mut commits, 7, 250);
+        note_commit(&mut commits, 7, 400);
+        note_commit(&mut commits, 8, 500);
+        assert_eq!(commits[&7], (100, 400));
+        assert_eq!(commits[&8], (500, 500));
     }
 
     #[test]

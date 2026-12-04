@@ -454,6 +454,7 @@ pub struct BatchHooks {
     /// `(batch number, command buffers, GPU start, GPU end)` with the times in seconds of the host clock
     /// (`CACurrentMediaTime`).
     pub done: fn(u64, usize, f64, f64),
-    /// `(batch number, host clock in ns)`: the first command buffers of a batch were committed (`CLOCK_UPTIME_RAW`).
+    /// `(batch number, host clock in ns)`: a command buffer group of a batch was committed (`CLOCK_UPTIME_RAW`). The first
+    /// call for a batch is its first commit, the last call is its last commit.
     pub committed: fn(u64, u64),
 }

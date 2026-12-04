@@ -80,7 +80,6 @@ impl Gpu {
         };
         let mut stats = EncodeStats::default();
         let builds_before = self.pipelines.counts().0;
-
         // Split disjoint `Gpu` borrows so batch prep, texture uses, and image uses overlap.
         let threads = self.threads;
         let cx = steps::BatchCx {
@@ -92,6 +91,7 @@ impl Gpu {
             rename: &self.rename,
             programs: &self.programs,
             merge_tables: &mut self.merge_tables,
+            preload: &self.preload,
         };
         let (img_decl, img_scratch, programs) =
             (&mut self.img_decl, &mut self.img_scratch, &self.programs);
@@ -358,28 +358,29 @@ impl Gpu {
             );
             (out, crate::encode::PreppedPasses::default())
         } else {
-            std::thread::scope(|s| {
-                let h = s.spawn(|| {
-                    prefix::run_prefix(
-                        prefix_inp,
-                        &mut self.barriers,
-                        &mut self.transfer,
-                        first,
-                        &mut stats,
-                        &self.rename,
+            let (prepped, out) = nxkit_metal::thread::Pool::side().join(
+                || {
+                    crate::encode::prepare_mega_passes(
+                        &prep_sh,
+                        &scratch,
+                        self.threads,
+                        &mut self.preprep_scratches,
                     )
-                });
-                let prepped = crate::encode::prepare_mega_passes(
-                    &prep_sh,
-                    &scratch,
-                    self.threads,
-                    &mut self.preprep_scratches,
-                );
-                let out = h.join().unwrap_or_else(|_| {
-                    std::panic::resume_unwind(Box::new("prefix scope thread panicked"))
-                });
-                (out, prepped)
-            })
+                },
+                || {
+                    nxkit_metal::autorelease_pool(|| {
+                        prefix::run_prefix(
+                            prefix_inp,
+                            &mut self.barriers,
+                            &mut self.transfer,
+                            first,
+                            &mut stats,
+                            &self.rename,
+                        )
+                    })
+                },
+            );
+            (out, prepped)
         };
         let prefix::PrefixOutput {
             deswizzled,

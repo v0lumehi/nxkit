@@ -544,7 +544,7 @@ impl Gpu {
             return crate::clearfold::ClearFold::empty();
         }
         if reads_pool {
-            let published = bindless.published_barrier_ids(textures);
+            let published = bindless.published(textures);
             let mut combo_cache: FastMap<(usize, usize, usize, usize), bool> = Default::default();
             let mut stage_cache: FastMap<(usize, bool), bool> = Default::default();
             crate::clearfold::plan(
@@ -583,5 +583,11 @@ impl Gpu {
                 true,
             )
         }
+    }
+}
+
+impl<R> crate::clearfold::Published for crate::bindless::owners::PublishedBids<'_, R> {
+    fn holds(&self, bid: TexId) -> bool {
+        Self::holds(self, bid)
     }
 }

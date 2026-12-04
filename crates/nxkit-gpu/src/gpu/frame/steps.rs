@@ -55,6 +55,7 @@ pub(super) struct BatchCx<'a> {
     pub(super) rename: &'a crate::rename::Renamer,
     pub(super) programs: &'a crate::programs::Programs,
     pub(super) merge_tables: &'a mut Vec<Option<nxkit_metal::ArgumentTable>>,
+    pub(super) preload: &'a super::preload::PreloadThread,
 }
 
 pub(super) struct BatchPrep {
@@ -69,7 +70,7 @@ pub(super) struct BatchPrep {
     pub(super) gmem_buf: Option<Arc<DataBuffer>>,
     pub(super) gmem_logs: Arc<crate::gmem::GmemLogs>,
     pub(super) scratch: Arc<Scratch>,
-    pub(super) preload: std::io::Result<Option<super::preload::Preload>>,
+    pub(super) preload: Option<super::preload::Preload>,
 }
 
 /// Splits passes into chunks, acquires the next ring batch, drains prior write logs, and refreshes raw gmem state.
@@ -128,7 +129,7 @@ pub(super) fn prepare_batch_with(
         mark(t0, "ring-gmem");
     }
     let scratch = batch.scratch();
-    let preload = super::preload::start(detail, &scratch);
+    let preload = super::preload::start(detail, &scratch, cx.preload);
     Ok(BatchPrep {
         weights,
         ends,

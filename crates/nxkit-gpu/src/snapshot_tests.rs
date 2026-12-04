@@ -219,3 +219,117 @@ fn capture_into_resets_epoch_scratch_between_frames() {
     assert!(snap.resolve(h1).is_ok());
     assert!(snap.record(t2).is_err());
 }
+
+#[test]
+fn the_handle_lists_of_the_walker_give_the_capture_of_the_scan() {
+    use crate::detail::{DispatchDetail, DrawDetail, Stage, TextureBind};
+    use std::sync::Arc;
+    let mut table = ResourceTable::new();
+    let desc = TextureDesc {
+        target: Target::D2,
+        format: 0x25,
+        flags: 0,
+        samples: 0,
+        width: 8,
+        height: 8,
+        depth: 1,
+        levels: 1,
+        stride: 0,
+        packaged_block: None,
+    };
+    let mut descriptors = Descriptors::new();
+    descriptors
+        .add_texture_pool(0, 64, GpuAddr::new(0x9000).unwrap())
+        .unwrap();
+    for id in 1..=6u32 {
+        let t = table
+            .create(desc, GpuAddr::new(0x1000 * u64::from(id)).unwrap())
+            .unwrap();
+        descriptors
+            .register_texture(&table, id, t, Default::default())
+            .unwrap();
+    }
+    let h = |id: u32| Descriptors::handle(id, 0);
+    let binds = |ids: &[u32]| -> Vec<TextureBind> {
+        ids.iter()
+            .map(|id| TextureBind {
+                stage: Stage::Fragment,
+                slot: 0,
+                handle: if *id == 0 { 0 } else { h(*id) },
+            })
+            .collect()
+    };
+    // Handles 40 to 43 name no texture: the capture lists them as not resolved, in the order of first use.
+    let draws: Vec<Arc<DrawDetail>> = [&[1, 41, 0, 2][..], &[2, 1, 40], &[], &[3, 41, 43, 1]]
+        .iter()
+        .map(|ids| {
+            Arc::new(DrawDetail {
+                textures: binds(ids),
+                ..crate::walk::empty_draw()
+            })
+        })
+        .collect();
+    let dispatches: Vec<DispatchDetail> = [&[5, 42, 1][..], &[40, 6, 0]]
+        .iter()
+        .map(|ids| DispatchDetail {
+            program: String::new(),
+            push: None,
+            groups: [1, 1, 1],
+            indirect: None,
+            ubos: Vec::new(),
+            sbufs: Vec::new(),
+            textures: binds(ids),
+            samplers: Vec::new(),
+            images: binds(&[4, 5]),
+        })
+        .collect();
+    let scanned = FrameDetail {
+        draws: draws.clone(),
+        dispatches: dispatches.clone(),
+        ..FrameDetail::default()
+    };
+    assert!(scanned.tex_handles().is_none(), "built from its parts");
+    // The walker adds a dispatch between the draws.
+    let mut listed = FrameDetail::default();
+    listed.push_draw(draws[0].clone());
+    listed.push_dispatch(dispatches[0].clone());
+    for d in &draws[1..] {
+        listed.push_draw(d.clone());
+    }
+    listed.push_dispatch(dispatches[1].clone());
+    assert!(listed.tex_handles().is_some());
+    let capture = |detail: &FrameDetail| {
+        Snapshot::capture(
+            &Frame::new(),
+            &PassPlan::default(),
+            detail,
+            &table,
+            &descriptors,
+            &[],
+            u64::MAX,
+        )
+    };
+    let (a, b) = (capture(&scanned), capture(&listed));
+    let sorted = |s: &Snapshot| {
+        let mut handles: Vec<u64> = s.handles.keys().copied().collect();
+        handles.sort_unstable();
+        let mut records: Vec<u32> = s.records.keys().map(|id| id.0).collect();
+        records.sort_unstable();
+        let mut image_only: Vec<u64> = s.image_only.iter().copied().collect();
+        image_only.sort_unstable();
+        (handles, records, image_only)
+    };
+    assert_eq!(sorted(&a), sorted(&b));
+    assert_eq!(a.unresolved_tex_handles, b.unresolved_tex_handles);
+    assert_eq!(
+        b.unresolved_tex_handles,
+        vec![h(41), h(40), h(43), h(42)],
+        "the draws first, then the dispatches"
+    );
+    assert_eq!(sorted(&b).0, vec![h(1), h(2), h(3), h(4), h(5), h(6)]);
+    assert_eq!(
+        sorted(&b).2,
+        vec![h(4)],
+        "handle 5 is a texture of a dispatch too"
+    );
+}

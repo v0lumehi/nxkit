@@ -26,6 +26,8 @@ impl Walker {
             self.play_in_order(mem, t);
         }
         if moved {
+            // The patch gives draws that are in the detail already other handles.
+            self.out.tex_handles_broken();
             self.patch_textures(t, dep_base, d0, p0);
         }
         if self.track.tracking() {
@@ -99,7 +101,7 @@ impl Walker {
             for dispatch in &mut t.dispatches[p..pe] {
                 let x = self.fresh_dispatch(mem, dispatch);
                 *dispatch = x.clone();
-                self.out.dispatches.push(x);
+                self.out.push_dispatch(x);
             }
             (d, p) = (de, pe);
             if let Some(up) = t.updates.get(u) {

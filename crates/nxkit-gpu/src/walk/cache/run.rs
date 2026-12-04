@@ -115,6 +115,7 @@ impl Walker {
         }
         self.updated = updated;
         *self.snaps.get_mut() = snaps;
+        self.out.tex_handles_broken();
         self.out.draws.truncate(marks.draws);
         self.out.clears.truncate(marks.clears);
         self.out.copies.truncate(marks.copies);
@@ -223,6 +224,7 @@ impl Walker {
         }
         self.updated = updated;
         *self.snaps.get_mut() = snaps;
+        self.out.tex_handles_broken();
         self.out.draws.truncate(marks.draws);
         self.out.clears.truncate(marks.clears);
         self.out.copies.truncate(marks.copies);

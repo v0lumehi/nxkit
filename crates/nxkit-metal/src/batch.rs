@@ -38,7 +38,8 @@ mod submit;
 pub struct BatchHooks {
     /// A batch completed on the GPU: `(batch number, command buffers, GPU start, GPU end)`, the times in seconds.
     pub done: fn(u64, usize, f64, f64),
-    /// The first command buffer group of a batch was committed: `(batch number, host clock in ns)`.
+    /// A command buffer group of a batch was committed: `(batch number, host clock in ns)`. The first call for a batch is
+    /// its first commit, the last call is its last commit.
     pub committed: fn(u64, u64),
 }
 
@@ -378,9 +379,7 @@ impl Split {
         let opts = MTL4CommitOptions::new();
         opts.addFeedbackHandler(&handler);
         self.ctx.commit_residency();
-        if g == 0
-            && let Some(h) = self.hooks
-        {
+        if let Some(h) = self.hooks {
             (h.committed)(number, uptime_ns());
         }
         // SAFETY: `list` holds ended command buffers that `held` keeps alive until the feedback.

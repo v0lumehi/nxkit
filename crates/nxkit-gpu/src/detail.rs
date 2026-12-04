@@ -520,6 +520,8 @@ pub struct FrameDetail {
     pub(crate) has_snapshots: bool,
     /// Bitmask of `DRAW_FLAG_*` summary properties for `draws`.
     pub(crate) draw_flags: u8,
+    /// The texture handles of `draws` and `dispatches` from the walker (`detail/texlist.rs`).
+    pub(crate) tex_handles: texlist::TexHandles,
 }
 
 pub(crate) use flags::{DRAW_FLAG_KNOWN, draw_flags_of};
@@ -529,6 +531,7 @@ impl FrameDetail {
     pub(crate) fn append(&mut self, mut other: Self) {
         let draw_base = self.draws.len() as u32;
         self.has_snapshots |= other.has_snapshots;
+        self.append_tex_handles(&mut other);
         if !other.draws.is_empty() {
             self.draw_flags = if self.draws.is_empty() {
                 other.draw_flags
@@ -584,6 +587,7 @@ impl CounterReport {
 
 mod capture;
 mod flags;
+mod texlist;
 pub(crate) use capture::{CapRange, Capture, Kind};
 
 /// The most draws of one multi-draw that the pre-pass copies. The rest are left out and counted.

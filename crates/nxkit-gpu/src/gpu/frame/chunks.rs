@@ -396,30 +396,24 @@ pub(super) fn run_chunks_with_copyback<'a>(
     };
     let (results, cb_parallel_out) = if let Some((tail, cb_cx)) = tail_cb {
         tail.retain(keep.clone());
-        let (results, cb_res) = std::thread::scope(|s| {
-            let h = s.spawn(|| {
-                nxkit_metal::autorelease_pool(|| {
-                    let t_cb = Instant::now();
-                    let mut cb_stats = EncodeStats::default();
-                    let r = crate::gpu::handles::copyback::copy_back_written_with(
-                        cb_cx,
-                        tail,
-                        scratch,
-                        view,
-                        textures,
-                        dirty,
-                        &[],
-                        (pools.as_ref(), &mut cb_stats),
-                        None,
-                    );
-                    (r, cb_stats, nanos(t_cb, Instant::now()))
-                })
-            });
-            let results = run_items();
-            let cb_res = h.join().unwrap_or_else(|_| {
-                std::panic::resume_unwind(Box::new("copyback scope thread panicked"))
-            });
-            (results, cb_res)
+        // The copy-back runs on a thread of the side pool beside the chunks: no thread is made for a frame.
+        let (results, cb_res) = nxkit_metal::thread::Pool::side().join(run_items, || {
+            nxkit_metal::autorelease_pool(|| {
+                let t_cb = Instant::now();
+                let mut cb_stats = EncodeStats::default();
+                let r = crate::gpu::handles::copyback::copy_back_written_with(
+                    cb_cx,
+                    tail,
+                    scratch,
+                    view,
+                    textures,
+                    dirty,
+                    &[],
+                    (pools.as_ref(), &mut cb_stats),
+                    None,
+                );
+                (r, cb_stats, nanos(t_cb, Instant::now()))
+            })
         });
         (results, Some(cb_res))
     } else {

@@ -265,6 +265,8 @@ pub struct Gpu {
     chunk_scratches: Vec<crate::encode::ChunkScratch>,
     /// Reusable per-slice encode scratch (`ArgsMemo` + `StageCache`) for parallel `prepare_mega_passes`.
     preprep_scratches: Vec<crate::encode::ChunkScratch>,
+    /// The thread that copies the uniform snapshots of a frame into the scratch memory.
+    preload: preload::PreloadThread,
     /// Last `store.removed_epoch()` seen by [`Gpu::pool_release`].
     pool_released_epoch: u64,
     /// Persistent per-handle resolution cache keyed by `(sampler_epoch, scale)`.
@@ -347,6 +349,7 @@ impl Gpu {
             chunk_tables: Vec::new(),
             chunk_scratches: Vec::new(),
             preprep_scratches: Vec::new(),
+            preload: Default::default(),
             pool_released_epoch: 0,
             handle_cache: FastMap::with_capacity_and_hasher(512, Default::default()),
             handle_cache_stamp: (0, 0),

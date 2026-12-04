@@ -560,7 +560,7 @@ impl Walker {
                 let d = self.dispatch(&*mem, st, ([0; 3], None));
                 self.track
                     .patches_of(&d.textures, self.out.dispatches.len(), true);
-                self.out.dispatches.push(d);
+                self.out.push_dispatch(d);
             }
             Record::Ext(x) => self.ext(mem, st, &x),
             _ => {}

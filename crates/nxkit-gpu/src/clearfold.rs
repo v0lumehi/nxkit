@@ -230,6 +230,18 @@ pub(crate) fn clear_covers_full(
     }
 }
 
+/// The barrier IDs that the pool table publishes: a shader can read these textures through the pool.
+pub(crate) trait Published {
+    /// Whether `bid` is published.
+    fn holds(&self, bid: TexId) -> bool;
+}
+
+impl Published for FastSet<TexId> {
+    fn holds(&self, bid: TexId) -> bool {
+        self.contains(&bid)
+    }
+}
+
 /// Plans deferred full-clear folding over `plan`. Callers pass `enabled = true` only when pass merging is on and
 /// `nanscan`/`watch` diagnostics are off. Any intervening pass where `pass_reads_pool(q_idx)` returns true blocks
 /// folding for targets whose barrier ID is published in `published_bids`.
@@ -243,7 +255,7 @@ pub(crate) fn plan(
     view: &dyn EncodeView,
     pass_images: &[PassImages],
     mut pass_reads_pool: impl FnMut(usize) -> bool,
-    published_bids: &FastSet<TexId>,
+    published_bids: &dyn Published,
     enabled: bool,
 ) -> ClearFold {
     if !enabled || plan.passes.is_empty() {
@@ -413,11 +425,13 @@ pub(crate) fn plan(
                 }
             }
             let mut found = None;
+            // The answer is the same for every pass after `p`: ask once, and only when a pass is looked at.
+            let mut target_published = None;
             for q_idx in (p_idx + 1)..n {
                 if skip[q_idx] {
                     continue;
                 }
-                if published_bids.contains(&target_bid) {
+                if *target_published.get_or_insert_with(|| published_bids.holds(target_bid)) {
                     if pool_read_cache.is_empty() {
                         pool_read_cache.resize(n, None);
                     }

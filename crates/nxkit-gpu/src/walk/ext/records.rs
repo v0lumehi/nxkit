@@ -288,7 +288,7 @@ impl Walker {
                 self.prof.lap(&self.prof.detail_ns, t);
                 self.track
                     .patches_of(&d.textures, self.out.dispatches.len(), true);
-                self.out.dispatches.push(d);
+                self.out.push_dispatch(d);
             }
             _ => {}
         }

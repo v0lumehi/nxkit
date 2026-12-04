@@ -84,6 +84,8 @@ struct Shared {
 /// under load: in Breath of the Wild the chunks of a frame ran one after the other on the caller while the new threads
 /// were still starting.
 pub struct Pool {
+    /// The name of its threads, before their number.
+    name: &'static str,
     state: std::sync::Mutex<Shared>,
     work: std::sync::Condvar,
     done: std::sync::Condvar,
@@ -94,11 +96,36 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Takes the job when nobody took it yet. The lock is free again when this returns: a thread that runs the job must not
+/// hold it, or the thread that looks for the next job waits until this job is done.
+fn take_job<F>(job: &std::sync::Mutex<Option<F>>) -> Option<F> {
+    lock(job).take()
+}
+
+/// Runs the job on the calling thread when nobody took it yet. A panic of the job is kept for [`result_of`].
+fn run_untaken<T>(
+    job: &std::sync::Mutex<Option<impl FnOnce() -> T>>,
+) -> Option<std::thread::Result<T>> {
+    let f = take_job(job)?;
+    Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
+}
+
+/// The result of a job: from the caller when it ran the job (a panic goes on), else from the helper that ran it.
+fn result_of<T>(
+    mine: Option<std::thread::Result<T>>,
+    helper: &std::sync::Mutex<Option<T>>,
+) -> Option<T> {
+    match mine {
+        Some(Ok(v)) => Some(v),
+        Some(Err(p)) => std::panic::resume_unwind(p),
+        None => lock(helper).take(),
+    }
+}
+
 impl Pool {
-    /// The pool of the process. Its threads start on first use and run at the user-interactive QoS class.
-    pub fn global() -> &'static Pool {
-        static POOL: std::sync::OnceLock<Pool> = std::sync::OnceLock::new();
-        POOL.get_or_init(|| Pool {
+    fn new(name: &'static str) -> Pool {
+        Pool {
+            name,
             state: std::sync::Mutex::new(Shared {
                 task: None,
                 running: 0,
@@ -107,7 +134,24 @@ impl Pool {
             work: std::sync::Condvar::new(),
             done: std::sync::Condvar::new(),
             started: std::sync::Mutex::new(0),
-        })
+        }
+    }
+
+    /// The pool of the process. Its threads start on first use and run at the user-interactive QoS class.
+    pub fn global() -> &'static Pool {
+        static POOL: std::sync::OnceLock<Pool> = std::sync::OnceLock::new();
+        POOL.get_or_init(|| Pool::new("nxkit-encode"))
+    }
+
+    /// A second pool, for one job that runs beside a call of [`Pool::global`]: a pool runs one call at a time, so a
+    /// job on the same pool would wait for that call. Its threads start on first use, live for the whole process and
+    /// run at the user-interactive QoS class. Use it in place of a thread made for one job: such a thread starts late,
+    /// and its end and its join take time after the work is done.
+    pub fn side() -> &'static Pool {
+        // A static like the pool above (W26): a job borrows from the stack of its caller, and `join` erases that
+        // lifetime only because the pool and its threads outlive every caller.
+        static SIDE: std::sync::OnceLock<Pool> = std::sync::OnceLock::new();
+        SIDE.get_or_init(|| Pool::new("nxkit-side"))
     }
 
     /// Runs `task` on the calling thread and on up to `helpers` pool threads at the same time, and returns when every
@@ -167,7 +211,7 @@ impl Pool {
         let job_b = std::sync::Mutex::new(Some(b));
         let out_b: std::sync::Mutex<Option<B>> = std::sync::Mutex::new(None);
         let helper_task = || {
-            if let Some(f) = lock(&job_b).take() {
+            if let Some(f) = take_job(&job_b) {
                 let res = f();
                 *lock(&out_b) = Some(res);
             }
@@ -192,6 +236,8 @@ impl Pool {
         }
         self.work.notify_one();
         let mine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(a));
+        // The caller is free now. It runs `b` when no helper took it yet, so it never waits for a helper to wake up.
+        let mine_b = run_untaken(&job_b);
         let mut st = lock(&self.state);
         st.task = None;
         while st.running > 0 {
@@ -210,12 +256,9 @@ impl Pool {
         if helper_panicked {
             std::panic::resume_unwind(Box::new("a task of the pool panicked on a helper thread"));
         }
-        let res_b = match lock(&out_b).take() {
+        let res_b = match result_of(mine_b, &out_b) {
             Some(v) => v,
-            None => match lock(&job_b).take() {
-                Some(f) => f(),
-                None => std::panic::resume_unwind(Box::new("join helper did not produce a result")),
-            },
+            None => std::panic::resume_unwind(Box::new("join helper did not produce a result")),
         };
         (res_a, res_b)
     }
@@ -233,12 +276,12 @@ impl Pool {
         let out_b: std::sync::Mutex<Option<B>> = std::sync::Mutex::new(None);
         let out_c: std::sync::Mutex<Option<C>> = std::sync::Mutex::new(None);
         let helper_task = || {
-            if let Some(f) = lock(&job_b).take() {
+            if let Some(f) = take_job(&job_b) {
                 let res = f();
                 *lock(&out_b) = Some(res);
                 return;
             }
-            if let Some(f) = lock(&job_c).take() {
+            if let Some(f) = take_job(&job_c) {
                 let res = f();
                 *lock(&out_c) = Some(res);
             }
@@ -263,6 +306,10 @@ impl Pool {
         }
         self.work.notify_all();
         let mine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(a));
+        // The caller is free now. It runs what no helper took yet, so it never waits for a helper to wake up. A helper
+        // takes `b` first, so the caller looks at `c` first.
+        let mine_c = run_untaken(&job_c);
+        let mine_b = run_untaken(&job_b);
         let mut st = lock(&self.state);
         st.task = None;
         while st.running > 0 {
@@ -281,23 +328,13 @@ impl Pool {
         if helper_panicked {
             std::panic::resume_unwind(Box::new("a task of the pool panicked on a helper thread"));
         }
-        let res_b = match lock(&out_b).take() {
+        let res_b = match result_of(mine_b, &out_b) {
             Some(v) => v,
-            None => match lock(&job_b).take() {
-                Some(f) => f(),
-                None => {
-                    std::panic::resume_unwind(Box::new("join3 helper b did not produce a result"))
-                }
-            },
+            None => std::panic::resume_unwind(Box::new("join3 helper b did not produce a result")),
         };
-        let res_c = match lock(&out_c).take() {
+        let res_c = match result_of(mine_c, &out_c) {
             Some(v) => v,
-            None => match lock(&job_c).take() {
-                Some(f) => f(),
-                None => {
-                    std::panic::resume_unwind(Box::new("join3 helper c did not produce a result"))
-                }
-            },
+            None => std::panic::resume_unwind(Box::new("join3 helper c did not produce a result")),
         };
         (res_a, res_b, res_c)
     }
@@ -305,7 +342,7 @@ impl Pool {
     fn grow(&'static self, n: usize) {
         let mut started = lock(&self.started);
         while *started < n {
-            let name = format!("nxkit-encode-{}", *started + 1);
+            let name = format!("{}-{}", self.name, *started + 1);
             if std::thread::Builder::new()
                 .name(name)
                 .spawn(move || self.helper())
@@ -355,6 +392,94 @@ mod tests {
     use super::Pool;
 
     #[test]
+    fn each_job_of_a_join_runs_once_on_the_caller_or_on_a_helper() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        // The jobs take different times, so some are taken by a helper and some are left for the caller.
+        for round in 0..300u32 {
+            let (a, b, c) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
+            let spin =
+                |n: u32| (0..n * 50).fold(0u32, |x, i| x.wrapping_add(std::hint::black_box(i)));
+            let (ra, rb, rc) = Pool::global().join3(
+                || {
+                    a.fetch_add(1, Ordering::SeqCst);
+                    spin(round % 7)
+                },
+                || {
+                    b.fetch_add(1, Ordering::SeqCst);
+                    spin(round % 5)
+                },
+                || {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    spin(round % 3)
+                },
+            );
+            assert_eq!(
+                (ra, rb, rc),
+                (spin(round % 7), spin(round % 5), spin(round % 3))
+            );
+            let counts = [&a, &b, &c].map(|x| x.load(Ordering::SeqCst));
+            assert_eq!(counts, [1, 1, 1], "round {round}");
+            let (ra, rb) = Pool::global().join(
+                || {
+                    a.fetch_add(1, Ordering::SeqCst);
+                    spin(round % 3)
+                },
+                || {
+                    b.fetch_add(1, Ordering::SeqCst);
+                    spin(round % 7)
+                },
+            );
+            assert_eq!((ra, rb), (spin(round % 3), spin(round % 7)));
+            assert_eq!(a.load(Ordering::SeqCst) + b.load(Ordering::SeqCst), 4);
+        }
+    }
+
+    #[test]
+    fn a_job_that_the_caller_runs_gives_its_result_or_its_panic_to_the_caller() {
+        use super::{result_of, run_untaken};
+        use std::sync::Mutex;
+        let helper: Mutex<Option<u32>> = Mutex::new(None);
+        // Nobody took the job: the caller runs it, and the job is gone.
+        let job = Mutex::new(Some(|| 5u32));
+        let mine = run_untaken(&job);
+        assert!(job.lock().unwrap().is_none());
+        assert_eq!(result_of(mine, &helper), Some(5));
+        // A helper took the job: the caller runs nothing and reads the result of the helper.
+        let job: Mutex<Option<fn() -> u32>> = Mutex::new(None);
+        let mine = run_untaken(&job);
+        assert!(mine.is_none());
+        *helper.lock().unwrap() = Some(9);
+        assert_eq!(result_of(mine, &helper), Some(9));
+        // The job panics on the caller: the panic comes when the result is read, after the helpers are done.
+        let job = Mutex::new(Some(|| -> u32 { panic!("the job") }));
+        let mine = run_untaken(&job);
+        assert!(matches!(mine, Some(Err(_))));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| result_of(mine, &helper)));
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn the_side_pool_runs_a_job_beside_a_call_of_the_global_pool() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        // The job of the side pool and a job of the global pool wait for each other: both pools work at the same time.
+        let started = [const { AtomicBool::new(false) }; 2];
+        let job = |me: usize| {
+            started[me].store(true, Ordering::SeqCst);
+            let t = Instant::now();
+            while !started[1 - me].load(Ordering::SeqCst) {
+                if t.elapsed() > Duration::from_secs(10) {
+                    return false;
+                }
+                std::thread::yield_now();
+            }
+            true
+        };
+        let (inner, side) = Pool::side().join(|| Pool::global().join(|| 7, || job(0)), || job(1));
+        assert_eq!((inner, side), ((7, true), true));
+    }
+
+    #[test]
     fn join_runs_both_closures_with_borrows() {
         for round in 0..100u32 {
             let local_a = round * 3;
@@ -377,5 +502,27 @@ mod tests {
             assert_eq!(b, round * 2 + 1);
             assert_eq!(c, (round + 11) * 2);
         }
+    }
+
+    #[test]
+    fn the_jobs_of_a_join3_run_at_the_same_time() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+        // Each job waits until the other two started. That ends only when three threads run the three jobs at the same
+        // time: a helper that holds a lock of the join while it runs its job would keep the other helper out.
+        let started = [const { AtomicBool::new(false) }; 3];
+        let job = |me: usize| {
+            started[me].store(true, Ordering::SeqCst);
+            let t = Instant::now();
+            while !started.iter().all(|s| s.load(Ordering::SeqCst)) {
+                if t.elapsed() > Duration::from_secs(10) {
+                    return false;
+                }
+                std::thread::yield_now();
+            }
+            true
+        };
+        let together = Pool::global().join3(|| job(0), || job(1), || job(2));
+        assert_eq!(together, (true, true, true));
     }
 }

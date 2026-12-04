@@ -63,6 +63,7 @@ impl FrameDetail {
         if self.draws.is_empty() || self.draw_flags & DRAW_FLAG_KNOWN != 0 {
             self.draw_flags |= f;
         }
+        self.note_draw_textures(&d);
         self.draws.push(d);
     }
 
@@ -70,6 +71,8 @@ impl FrameDetail {
         if self.draws.is_empty() || self.draw_flags & DRAW_FLAG_KNOWN != 0 {
             self.draw_flags |= flags | DRAW_FLAG_KNOWN;
         }
+        // The texture handles of the draws of a template are not in the lists.
+        self.tex_handles_broken();
         self.draws.extend(draws.iter().cloned());
     }
 
@@ -77,6 +80,9 @@ impl FrameDetail {
         if self.draws.is_empty() {
             self.draw_flags |= DRAW_FLAG_KNOWN;
         }
+        // The walker calls this when it gives a detail away: the tests compare the texture handle lists with a scan.
+        #[cfg(test)]
+        self.check_tex_handles();
     }
 }
 

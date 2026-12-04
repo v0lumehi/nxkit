@@ -56,8 +56,8 @@ pub(crate) struct Shared<'a> {
     pub(crate) indirect_snaps: &'a FastMap<(u64, u32), u64>,
     /// True when at least one draw in `detail.draws` has transform-feedback capture.
     pub(crate) has_captures: bool,
-    /// First pass index whose fragment shader may write buffer/image memory (`Some(0)` when `overlap` is on).
-    pub(crate) first_frag_mem_write_pass: Option<usize>,
+    /// Per-pass flags marking whether an earlier pass wrote fragment memory overlapping this pass's accesses.
+    pub(crate) frag_mem_barrier: &'a [bool],
     /// Deferred standalone full-clear passes absorbed into later render passes.
     pub(crate) clear_fold: &'a crate::clearfold::ClearFold,
     /// Shader-accurate render-pass execution order and merged tail passes.
@@ -71,10 +71,12 @@ pub(crate) struct Shared<'a> {
 }
 
 impl Shared<'_> {
-    /// True when an earlier pass of this frame (or prior frame when overlapped) had a fragment memory writer.
+    /// True when an earlier pass of this frame (or prior frame when overlapped) had an overlapping fragment memory write.
     pub(crate) fn fragment_wrote_before(&self, pass_index: usize) -> bool {
-        self.first_frag_mem_write_pass
-            .is_some_and(|first| pass_index > first)
+        self.frag_mem_barrier
+            .get(pass_index)
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Resolves `bytes` of indirect arguments at guest address `addr`: prefers a renamed copy or an indirect snapshot

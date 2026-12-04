@@ -261,45 +261,6 @@ pub(super) fn build_run_at(runs: &[RecordingRun]) -> FastMap<u32, RecordingRun> 
     run_at
 }
 
-/// First render pass index whose draws bind a fragment shader with `writes_memory` (`Some(0)` when `overlap`).
-pub(super) fn first_frag_mem_write_pass(
-    programs: &Programs,
-    plan: &PassPlan,
-    detail: &FrameDetail,
-    ords: &[crate::ordinal::Ordinal],
-    overlap: bool,
-) -> Option<usize> {
-    let mut seen: FastSet<usize> = FastSet::default();
-    let mut last = 0usize;
-    for (pi, p) in plan.passes.iter().enumerate() {
-        if p.kind != PassKind::Render {
-            continue;
-        }
-        let first = ords.get(p.cmds.start as usize).map_or(0, |o| o.draw) as usize;
-        let end = ords
-            .get(p.cmds.end as usize)
-            .map_or(first, |o| o.draw as usize)
-            .max(first);
-        let Some(draws) = detail.draws.get(first..end) else {
-            continue;
-        };
-        for d in draws {
-            let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty()) else {
-                continue;
-            };
-            let ptr = Arc::as_ptr(k).cast::<u8>() as usize;
-            if ptr == last || !seen.insert(ptr) {
-                continue;
-            }
-            last = ptr;
-            if programs.stage(k, false).is_ok_and(|p| p.writes_memory) {
-                return Some(if overlap { 0 } else { pi });
-            }
-        }
-    }
-    None
-}
-
 impl Gpu {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_textures_and_handles(

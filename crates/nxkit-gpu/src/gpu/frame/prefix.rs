@@ -35,7 +35,7 @@ pub(super) struct PrefixOutput {
     pub(super) kpass_plan: crate::kpass::KpassPlan,
     pub(super) pass_merge: crate::passmerge::PassMerge,
     pub(super) barrier_plan: crate::barriers::BarrierPlan,
-    pub(super) first_frag_mem_write_pass: Option<usize>,
+    pub(super) frag_mem_barrier: Vec<bool>,
 }
 
 /// Executes the mutable GPU prefix chain using disjoint fields so `prepare_mega_passes` can run in parallel.
@@ -121,8 +121,15 @@ pub(super) fn run_prefix(
         &pass_merge.tails,
         &kpass_plan.is_kpass,
     );
-    let first_frag_mem_write_pass =
-        first_frag_mem_write_pass(inp.programs, inp.plan, inp.detail, inp.ords, inp.overlap);
+    let frag_mem_barrier = crate::gpu::fragmem::pass_frag_mem_barriers(
+        inp.programs,
+        inp.frame,
+        inp.plan,
+        inp.detail,
+        inp.ords,
+        &pass_merge,
+        inp.overlap,
+    );
     stats.barrier_ns = stats
         .barrier_ns
         .saturating_add(nanos(t_barrier, Instant::now()));
@@ -150,6 +157,6 @@ pub(super) fn run_prefix(
         kpass_plan,
         pass_merge,
         barrier_plan,
-        first_frag_mem_write_pass,
+        frag_mem_barrier,
     }
 }

@@ -45,6 +45,7 @@ use crate::upload::{Dirty, Transfer};
 
 mod diag;
 mod format_views;
+mod fragmem;
 mod frame;
 mod freshzero;
 mod handles;

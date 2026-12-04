@@ -311,7 +311,7 @@ impl Gpu {
             preloaded: &preloaded,
             indirect_snaps: &indirect_snaps,
             has_captures: detail.has_captures(),
-            first_frag_mem_write_pass: None,
+            frag_mem_barrier: &[],
             clear_fold: &clear_fold,
             pass_merge: &empty_merge,
             is_kpass: &[],
@@ -386,7 +386,7 @@ impl Gpu {
             kpass_plan,
             pass_merge,
             barrier_plan,
-            first_frag_mem_write_pass,
+            frag_mem_barrier,
         } = prefix_out;
         let prof = if crate::passprof::on() {
             crate::passprof::begin_frame(&self.ctx, plan, |i| {
@@ -404,7 +404,7 @@ impl Gpu {
         let shared = Shared {
             barriers: &barrier_plan,
             transfer: Some(&self.transfer),
-            first_frag_mem_write_pass,
+            frag_mem_barrier: &frag_mem_barrier,
             pass_merge: &pass_merge,
             is_kpass: &kpass_plan.is_kpass,
             ..prep_sh

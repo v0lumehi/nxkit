@@ -167,15 +167,18 @@ impl Gpu {
                 false
             };
             if header_valid
-                && ensure_tex_gen(
-                    &mut self.store,
-                    view,
-                    c.id,
-                    scale,
-                    textures,
-                    any_upload,
-                    stats,
-                ) == Some(c.generation)
+                && match textures.get(&c.id).map(|r| r.generation) {
+                    Some(g) => Some(g),
+                    None => ensure_tex_gen(
+                        &mut self.store,
+                        view,
+                        c.id,
+                        scale,
+                        textures,
+                        any_upload,
+                        stats,
+                    ),
+                } == Some(c.generation)
             {
                 c.desc_epoch = desc_epoch;
                 if c.resolved.kind != nxkit_metal::TextureKind::D2 {
@@ -398,15 +401,18 @@ impl Gpu {
                     continue;
                 };
                 if header_valid
-                    && ensure_tex_gen(
-                        &mut self.store,
-                        view,
-                        c.id,
-                        scale,
-                        textures,
-                        any_upload,
-                        stats,
-                    ) == Some(c.generation)
+                    && match textures.get(&c.id).map(|r| r.generation) {
+                        Some(g) => Some(g),
+                        None => ensure_tex_gen(
+                            &mut self.store,
+                            view,
+                            c.id,
+                            scale,
+                            textures,
+                            any_upload,
+                            stats,
+                        ),
+                    } == Some(c.generation)
                 {
                     c.desc_epoch = desc_epoch;
                     filled += u64::from(self.bindless.publish_texture(

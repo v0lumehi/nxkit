@@ -10,9 +10,9 @@ use crate::fastmap::FastMap;
 use nxkit_metal::{Storage, Texture, TextureDesc};
 
 /// Maximum number of idle textures retained in the free pool.
-pub(super) const MAX_FREE_TEXTURES: usize = 64;
-/// Maximum total `allocatedSize` retained in the free pool (128 MiB).
-pub(super) const MAX_FREE_BYTES: u64 = 128 << 20;
+pub(super) const MAX_FREE_TEXTURES: usize = 256;
+/// Maximum total `allocatedSize` retained in the free pool (512 MiB).
+pub(super) const MAX_FREE_BYTES: u64 = 512 << 20;
 /// Idle frames before an unused recycled texture is released to reclaim VRAM.
 pub(super) const MAX_IDLE_FRAMES: u64 = 120;
 /// Maximum frames a texture stays in `pending` before giving up and dropping it.
@@ -58,9 +58,7 @@ impl TexturePool {
         let desc = res.desc;
         let poolable = res.in_place.is_none()
             && desc.storage == Storage::Private
-            && res.tex.sample_count() == 1
-            && desc.width >= 32
-            && desc.height >= 32;
+            && res.tex.sample_count() == 1;
         if poolable {
             self.pending.push((frame, res.tex));
             None

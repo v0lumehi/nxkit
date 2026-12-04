@@ -195,11 +195,37 @@ impl TextureStore {
     }
 
     /// True when `upload_textures` has upload or in-place deswizzle work for this texture.
+    pub(crate) fn is_float_color(f: nxkit_metal::Format) -> bool {
+        matches!(
+            f,
+            nxkit_metal::Format::R16Float
+                | nxkit_metal::Format::Rg16Float
+                | nxkit_metal::Format::Rgba16Float
+                | nxkit_metal::Format::R32Float
+                | nxkit_metal::Format::Rg32Float
+                | nxkit_metal::Format::Rgba32Float
+                | nxkit_metal::Format::Rg11B10Float
+        )
+    }
+
+    /// True when `res` is a fresh, un-uploaded floating-point colour render target that must start at zero so
+    /// subsequent `LoadAction::Load` / cubemap mip filtering cannot propagate leftover `NaN` or `+Inf` texels.
+    pub(crate) fn wants_zero(res: &Res, rec: &nxkit_nvn::resource::TextureRecord) -> bool {
+        res.fresh
+            && res.in_place.is_none()
+            && res.desc.render_target
+            && res.desc.storage != nxkit_metal::Storage::Memoryless
+            && Self::is_float_color(res.desc.format)
+            && !Self::needs_upload(res, rec)
+            && !Self::needs_scaled_upload(res, rec)
+    }
+
     pub(crate) fn might_upload(res: &Res, rec: &nxkit_nvn::resource::TextureRecord) -> bool {
         Self::needs_upload(res, rec)
             || Self::needs_scaled_upload(res, rec)
             || (res.in_place.is_some()
                 && rec.residency == nxkit_nvn::resource::Residency::GuestNewer)
+            || Self::wants_zero(res, rec)
     }
 }
 

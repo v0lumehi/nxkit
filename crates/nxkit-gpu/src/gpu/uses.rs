@@ -3,6 +3,7 @@
 use super::*;
 
 /// Ensures `id` is in `textures` and returns its Metal resource generation.
+#[inline]
 pub(super) fn ensure_tex_gen(
     store: &mut TextureStore,
     view: &dyn EncodeView,

@@ -18,10 +18,10 @@ use super::emit::{Driven, emit, set_counting};
 use super::{EncodeCtx, Tracker, disabled_in_pass, range_draws, setup, split};
 
 /// Minimum draw count in a render pass before parallel `draws::prepare` slicing triggers.
-const MIN_PREPREP_DRAWS: usize = 64;
+const MIN_PREPREP_DRAWS: usize = 48;
 
 /// Minimum draws prepared per parallel worker task.
-const MIN_SLICE_DRAWS: u32 = 128;
+const MIN_SLICE_DRAWS: u32 = 64;
 
 /// Pre-prepared draw results stored by slice so chunk emission needs zero reallocation or copying.
 pub(crate) struct PreppedPass {

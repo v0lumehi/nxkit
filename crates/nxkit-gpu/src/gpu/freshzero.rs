@@ -15,19 +15,19 @@ use nxkit_metal::{
     StencilAttachment, Storage, StoreAction, TextureKind, ViewDesc,
 };
 
-/// The textures that the knob cleared and skipped in one frame.
+/// The textures that the zeroer cleared and skipped in one frame.
 pub(super) struct Zeroer {
-    on: bool,
+    all_fresh: bool,
     table: Option<ArgumentTable>,
     cleared: u32,
     skipped: u32,
 }
 
 impl Zeroer {
-    /// A zeroer that does nothing unless `on`.
-    pub(super) fn new(on: bool) -> Self {
+    /// Zeroes fresh float colour targets by default, or all fresh non-compressed targets when `all_fresh` (`freshzero`).
+    pub(super) fn new(all_fresh: bool) -> Self {
         Self {
-            on,
+            all_fresh,
             table: None,
             cleared: 0,
             skipped: 0,
@@ -38,17 +38,22 @@ impl Zeroer {
     /// barrier from the fragment stage.
     pub(super) fn zero(&mut self, ctx: &Context, cb: &mut CommandBuffer, res: &Res) -> bool {
         // A texture over guest memory holds the game's bytes: clearing it would clear guest memory.
-        if !self.on || !res.fresh || res.in_place.is_some() {
+        if !res.fresh || res.in_place.is_some() {
             return false;
         }
         let d = res.desc;
+        if !self.all_fresh && !TextureStore::is_float_color(d.format) {
+            return false;
+        }
         let class = d.format.class();
         if d.storage == Storage::Memoryless
             || !d.render_target
             || d.format.is_compressed()
             || class == FormatClass::Stencil
         {
-            self.skipped += 1;
+            if self.all_fresh {
+                self.skipped += 1;
+            }
             return false;
         }
         if self.table.is_none() {
@@ -60,7 +65,7 @@ impl Zeroer {
             .is_some_and(|t| clear_all(cb, t, res).is_ok());
         if done {
             self.cleared += 1;
-        } else {
+        } else if self.all_fresh {
             self.skipped += 1;
         }
         done
@@ -68,7 +73,10 @@ impl Zeroer {
 
     /// Prints the line of the frame, on a sampled frame under `rendercond` or `life`.
     pub(super) fn report(&self) {
-        if self.on && crate::diag::sampled() && (crate::diag("rendercond") || crate::diag("life")) {
+        if self.all_fresh
+            && crate::diag::sampled()
+            && (crate::diag("rendercond") || crate::diag("life"))
+        {
             eprintln!(
                 "DIAG freshzero cleared {} skipped {}",
                 self.cleared, self.skipped
@@ -138,4 +146,113 @@ fn clear_all(cb: &mut CommandBuffer, table: &ArgumentTable, res: &Res) -> Result
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxkit_metal::{Context, Format, Texture, TextureDesc};
+    use nxkit_nvn::layout::{Target, TextureDesc as NvnDesc};
+    use nxkit_nvn::resource::ResourceTable;
+    use nxkit_nvn::space::GpuAddr;
+
+    fn make_res(format: Format, fresh: bool, storage: Storage, render_target: bool) -> Res {
+        let ctx = Context::system_default().unwrap();
+        let desc = TextureDesc {
+            kind: TextureKind::D2,
+            width: 32,
+            height: 32,
+            depth: 1,
+            mip_levels: 1,
+            array_layers: 1,
+            allow_views: false,
+            format,
+            shader_read: true,
+            shader_write: false,
+            render_target,
+            storage,
+            shader_atomic: false,
+        };
+        let tex = Texture::new(&ctx, desc).unwrap();
+        Res {
+            barrier_id: nxkit_nvn::resource::TexId(1),
+            tex,
+            desc,
+            generation: 1,
+            scaled: false,
+            fresh,
+            widened: false,
+            guest_address: 0x1000,
+            guest_size: 4096,
+            scale: 1.0,
+            in_place: None,
+            reupload: false,
+            ensure_sig: (
+                NvnDesc {
+                    target: Target::D2,
+                    format: 0x25,
+                    flags: 0,
+                    samples: 0,
+                    width: 32,
+                    height: 32,
+                    depth: 1,
+                    levels: 1,
+                    stride: 0,
+                    packaged_block: None,
+                },
+                1.0f32.to_bits(),
+                0,
+            ),
+            last_used: (0, false),
+        }
+    }
+
+    #[test]
+    fn wants_zero_only_for_fresh_un_uploaded_float_color_render_targets() {
+        if Context::system_default().is_err() {
+            return;
+        }
+        let mut table = ResourceTable::new();
+        let nvn_desc = NvnDesc {
+            target: Target::D2,
+            format: 0x25,
+            flags: 0,
+            samples: 0,
+            width: 32,
+            height: 32,
+            depth: 1,
+            levels: 1,
+            stride: 0,
+            packaged_block: None,
+        };
+        let id = table
+            .create(nvn_desc, GpuAddr::new(0x1000).unwrap())
+            .unwrap();
+        table.gpu_wrote(id).unwrap();
+        let rec = table.get(id).unwrap();
+        assert!(TextureStore::wants_zero(
+            &make_res(Format::Rg11B10Float, true, Storage::Private, true),
+            rec
+        ));
+        assert!(TextureStore::wants_zero(
+            &make_res(Format::Rgba16Float, true, Storage::Private, true),
+            rec
+        ));
+        assert!(!TextureStore::wants_zero(
+            &make_res(Format::Rg11B10Float, false, Storage::Private, true),
+            rec
+        ));
+        assert!(!TextureStore::wants_zero(
+            &make_res(Format::Rgba8Unorm, true, Storage::Private, true),
+            rec
+        ));
+        assert!(!TextureStore::wants_zero(
+            &make_res(Format::Depth32Float, true, Storage::Private, true),
+            rec
+        ));
+        assert!(!TextureStore::wants_zero(
+            &make_res(Format::Rg11B10Float, true, Storage::Memoryless, true),
+            rec
+        ));
+    }
 }

@@ -227,16 +227,7 @@ fn handle_cache_reuses_and_invalidates_on_epoch_and_generation_changes() {
     let mut run = |gpu: &mut Gpu, v: &CountingView, sc: f32| {
         let mut texs = FastMap::default();
         let mut any_up = false;
-        gpu.resolve_handles(
-            v,
-            &detail,
-            &[],
-            false,
-            sc,
-            &mut texs,
-            &mut any_up,
-            &mut stats,
-        );
+        gpu.resolve_handles(v, &detail, &[], sc, &mut texs, &mut any_up, &mut stats);
     };
 
     // Frame 1: miss, resolves once.

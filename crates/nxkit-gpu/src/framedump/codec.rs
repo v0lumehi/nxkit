@@ -195,7 +195,8 @@ pub fn decode(data: &[u8]) -> Result<FrameDump, String> {
     let frame = read_frame(&mut r)?;
     let plan = read_plan(&mut r)?;
     let detail = read_detail(&mut r)?;
-    let snapshot = read_snapshot(&mut r)?;
+    let mut snapshot = read_snapshot(&mut r)?;
+    snapshot.index_tex_handles(&detail);
     let pools = r.vec(|r| Ok((r.u64()?, r.u64()?, r.u32()?)))?;
     let chunks = r.vec(|r| Ok((r.u64()?, r.bytes()?)))?;
     let gpu_textures = r.vec(|r| {

@@ -333,3 +333,102 @@ fn the_handle_lists_of_the_walker_give_the_capture_of_the_scan() {
         "handle 5 is a texture of a dispatch too"
     );
 }
+
+#[test]
+fn index_tex_handles_marks_image_only_and_unresolved_with_nonzero_epoch() {
+    use std::sync::Arc;
+    let h_tex = Descriptors::handle(1, 0);
+    let h_img = Descriptors::handle(2, 0);
+    let h_missing = Descriptors::handle(9, 0);
+    let tex_bind = |stage, slot, handle| crate::detail::TextureBind {
+        stage,
+        slot,
+        handle,
+    };
+    let desc = TextureDesc {
+        target: Target::D2,
+        format: 0x25,
+        flags: 0,
+        samples: 0,
+        width: 8,
+        height: 8,
+        depth: 1,
+        levels: 1,
+        stride: 0,
+        packaged_block: None,
+    };
+    let header = nxkit_nvn::tic::Tic::for_texture(
+        &desc,
+        GpuAddr::new(0x1000).unwrap(),
+        nxkit_nvn::tic::TextureView::identity(),
+    )
+    .unwrap();
+    let slot_of = |tex| nxkit_nvn::descriptors::TextureSlot {
+        texture: TexId(tex),
+        header,
+    };
+    let mut handles = crate::fastmap::FastMap::default();
+    handles.insert(h_tex, (slot_of(1), None));
+    handles.insert(h_img, (slot_of(2), None));
+
+    let detail = FrameDetail {
+        draws: vec![Arc::new(crate::detail::DrawDetail {
+            textures: vec![
+                tex_bind(crate::detail::Stage::Fragment, 0, h_tex),
+                tex_bind(crate::detail::Stage::Fragment, 1, h_missing),
+                tex_bind(crate::detail::Stage::Fragment, 2, h_missing),
+            ],
+            ..crate::walk::empty_draw()
+        })],
+        dispatches: vec![crate::detail::DispatchDetail {
+            program: String::new(),
+            push: None,
+            groups: [1, 1, 1],
+            indirect: None,
+            ubos: Vec::new(),
+            sbufs: Vec::new(),
+            textures: Vec::new(),
+            samplers: Vec::new(),
+            images: vec![tex_bind(crate::detail::Stage::Compute, 0, h_img)],
+        }],
+        ..Default::default()
+    };
+
+    let mut handles_b = crate::fastmap::FastMap::default();
+    handles_b.insert(h_tex, (slot_of(3), None));
+
+    let mut snap_a = Snapshot::from_parts(
+        Default::default(),
+        handles,
+        vec![],
+        Default::default(),
+        None,
+        0,
+        vec![],
+    );
+    snap_a.index_tex_handles(&detail);
+    let mut snap_b = Snapshot::from_parts(
+        Default::default(),
+        handles_b,
+        vec![],
+        Default::default(),
+        None,
+        0,
+        vec![],
+    );
+    snap_b.index_tex_handles(&detail);
+
+    assert_ne!(snap_a.desc_epoch(), 0);
+    assert_ne!(snap_a.desc_epoch(), snap_b.desc_epoch());
+
+    let mut visited = Vec::new();
+    let mut missing = Vec::new();
+    assert!(
+        snap_a.for_each_tex_handle(&mut |h, resolved| match resolved {
+            Some((slot, _)) => visited.push((h, slot.texture)),
+            None => missing.push(h),
+        })
+    );
+    assert_eq!(visited, vec![(h_tex, TexId(1))]);
+    assert_eq!(missing, vec![h_missing]);
+}

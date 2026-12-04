@@ -180,8 +180,8 @@ pub(super) struct CachedHandle {
     pub(super) desc_epoch: u64,
     pub(super) header: nxkit_nvn::tic::Tic,
     pub(super) resolved: Resolved,
-    pub(super) tex_view: Texture,
-    pub(super) is_identity: bool,
+    /// Non-identity view retained only when distinct from the base texture (`is_identity == false`).
+    pub(super) tex_view: Option<Texture>,
 }
 
 /// Cached resolved texture-pool slot valid while scale, slot header, and texture generation match.
@@ -191,8 +191,8 @@ pub(super) struct CachedPoolTex {
     pub(super) desc_epoch: u64,
     pub(super) header: nxkit_nvn::tic::Tic,
     pub(super) resource_id: u64,
-    pub(super) tex_view: Texture,
-    pub(super) is_identity: bool,
+    /// Non-identity view retained only when distinct from the base texture (`is_identity == false`).
+    pub(super) tex_view: Option<Texture>,
 }
 
 /// The objects that every command buffer of a frame keeps alive until the GPU is done with it.

@@ -447,6 +447,59 @@ impl Snapshot {
         &self.records
     }
 
+    /// Indexes texture-bind vs image-only handles and assigns a non-zero immutable `desc_epoch` for decoded snapshots.
+    pub(crate) fn index_tex_handles(&mut self, detail: &FrameDetail) {
+        let mut h = ((self.handles.len() as u64) << 32)
+            ^ ((self.records.len() as u64) << 16)
+            ^ ((self.pool_slots.len() as u64) << 8)
+            ^ (detail.draws.len() as u64);
+        for (&handle, (slot, _)) in &self.handles {
+            let x = (handle ^ u64::from(slot.texture.0).rotate_left(17))
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            h ^= x ^ (x >> 30);
+        }
+        self.desc_epoch = h | 1;
+        let mut tex_handles: crate::fastmap::FastSet<u64> = Default::default();
+        let mut img_handles: crate::fastmap::FastSet<u64> = Default::default();
+        for d in &detail.draws {
+            for t in &d.textures {
+                if t.handle != 0 {
+                    tex_handles.insert(t.handle);
+                }
+            }
+            for t in &d.images {
+                if t.handle != 0 {
+                    img_handles.insert(t.handle);
+                }
+            }
+        }
+        for d in &detail.dispatches {
+            for t in &d.textures {
+                if t.handle != 0 {
+                    tex_handles.insert(t.handle);
+                }
+            }
+            for t in &d.images {
+                if t.handle != 0 {
+                    img_handles.insert(t.handle);
+                }
+            }
+        }
+        self.image_only.clear();
+        for &h in self.handles.keys() {
+            if img_handles.contains(&h) && !tex_handles.contains(&h) {
+                self.image_only.insert(h);
+            }
+        }
+        self.unresolved_tex_handles.clear();
+        for &h in &tex_handles {
+            if !self.handles.contains_key(&h) {
+                self.unresolved_tex_handles.push(h);
+            }
+        }
+        self.has_tex_index = true;
+    }
+
     pub(crate) fn handles(&self) -> &crate::fastmap::FastMap<u64, (TextureSlot, Option<Tsc>)> {
         &self.handles
     }

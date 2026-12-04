@@ -127,7 +127,6 @@ impl Gpu {
         let ctx_q = self.ctx.clone();
         let vis_q = Arc::clone(&self.vis_pool);
         let guest_q = self.guest.clone();
-        let has_augmented = augmented.is_some();
         let need_flicker = flicker_slot.is_some();
         let (
             TexPrep {
@@ -147,7 +146,6 @@ impl Gpu {
                     pools,
                     detail,
                     &ords,
-                    has_augmented,
                     scale,
                     t0,
                     &image_uses,

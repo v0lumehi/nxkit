@@ -22,7 +22,6 @@ impl Gpu {
         view: &dyn EncodeView,
         detail: &FrameDetail,
         pool_ids: &[u32],
-        has_augmented: bool,
         scale: f32,
         textures: &mut FastMap<TexId, Res>,
         any_upload: &mut bool,
@@ -55,14 +54,25 @@ impl Gpu {
             fits_bits: [0; 16],
             images: FastMap::default(),
         };
-        let used_fast = !has_augmented
-            && view.for_each_tex_handle(&mut |handle, prefetched| {
-                self.resolve_checked_handle(
-                    view, handle, prefetched, desc_epoch, scale, use_cache, textures, any_upload,
-                    &mut out, stats,
-                );
-            });
-        if !used_fast {
+        let used_fast = view.for_each_tex_handle(&mut |handle, prefetched| {
+            self.resolve_checked_handle(
+                view, handle, prefetched, desc_epoch, scale, use_cache, textures, any_upload,
+                &mut out, stats,
+            );
+        });
+        if used_fast {
+            if !self.ubo_tex_scratch.added_handles().is_empty() {
+                let extra = self.ubo_tex_scratch.added_handles().to_vec();
+                for handle in extra {
+                    if handle != 0 && !out.map.contains_key(&handle) {
+                        self.resolve_checked_handle(
+                            view, handle, None, desc_epoch, scale, use_cache, textures, any_upload,
+                            &mut out, stats,
+                        );
+                    }
+                }
+            }
+        } else {
             // Each handle is resolved once a frame, also when it fails: a handle that does not resolve is bound by many
             // draws, and trying it again for each of them cost a millisecond in heavy frames. A direct-mapped stack filter
             // drops repeated handle lookups in L1 without touching the hash table.
@@ -185,8 +195,8 @@ impl Gpu {
                     out.note_non_d2(handle);
                 }
                 out.map.insert(handle, c.resolved);
-                if !c.is_identity {
-                    out.keep.push(c.tex_view.clone());
+                if let Some(v) = &c.tex_view {
+                    out.keep.push(v.clone());
                 }
                 return;
             }
@@ -198,8 +208,9 @@ impl Gpu {
                     out.note_non_d2(handle);
                 }
                 out.map.insert(handle, h.resolved);
-                if !h.is_identity {
-                    out.keep.push(h.tex_view.clone());
+                let tex_view = (!h.is_identity).then_some(h.tex_view);
+                if let Some(v) = &tex_view {
+                    out.keep.push(v.clone());
                 }
                 if use_cache {
                     self.handle_cache.insert(
@@ -210,8 +221,7 @@ impl Gpu {
                             desc_epoch,
                             header: h.header,
                             resolved: h.resolved,
-                            tex_view: h.tex_view,
-                            is_identity: h.is_identity,
+                            tex_view,
                         },
                     );
                 }
@@ -420,8 +430,8 @@ impl Gpu {
                         c.resource_id,
                         (c.id, c.generation),
                     ));
-                    if !c.is_identity {
-                        out.keep.push(c.tex_view.clone());
+                    if let Some(v) = &c.tex_view {
+                        out.keep.push(v.clone());
                     }
                     continue;
                 }
@@ -430,8 +440,9 @@ impl Gpu {
                 Ok(Some((tex, owner, header, is_identity))) => {
                     let resource_id = tex.gpu_resource_id();
                     filled += u64::from(self.bindless.publish_texture(id, resource_id, owner));
-                    if !is_identity {
-                        out.keep.push(tex.clone());
+                    let tex_view = (!is_identity).then_some(tex);
+                    if let Some(v) = &tex_view {
+                        out.keep.push(v.clone());
                     }
                     if use_cache {
                         self.pool_cache.insert(
@@ -442,8 +453,7 @@ impl Gpu {
                                 desc_epoch,
                                 header,
                                 resource_id,
-                                tex_view: tex,
-                                is_identity,
+                                tex_view,
                             },
                         );
                     }

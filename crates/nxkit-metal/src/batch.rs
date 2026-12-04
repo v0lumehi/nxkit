@@ -223,7 +223,6 @@ impl BatchRing {
             cv: Condvar::new(),
         });
         slot.scratch.reset();
-        self.ctx.commit_residency();
         let mut buffers = Vec::with_capacity(count);
         for allocator in &slot.allocators[..count] {
             allocator.reset();

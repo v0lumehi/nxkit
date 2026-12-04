@@ -103,16 +103,25 @@ pub(crate) type Decls = [crate::fastmap::FastMap<String, Members>; 2];
 /// Reusable per-frame scratch state for [`augment_cached`].
 pub(crate) struct UboTexScratch {
     extra: Vec<TextureBind>,
+    added_handles: Vec<u64>,
     empty_combos: crate::fastmap::FastSet<(usize, usize, usize, usize)>,
     empty_stages: crate::fastmap::FastMap<(usize, bool), bool>,
     seen_empty_draws: Box<[(usize, u32); 1024]>,
     epoch: u32,
 }
 
+impl UboTexScratch {
+    /// Non-zero texture handles added by the most recent [`augment_cached`] call.
+    pub(crate) fn added_handles(&self) -> &[u64] {
+        &self.added_handles
+    }
+}
+
 impl Default for UboTexScratch {
     fn default() -> Self {
         Self {
             extra: Vec::new(),
+            added_handles: Vec::new(),
             empty_combos: Default::default(),
             empty_stages: crate::fastmap::FastMap::with_capacity_and_hasher(
                 128,
@@ -150,6 +159,7 @@ pub(crate) fn augment_cached(
 ) -> Option<FrameDetail> {
     let mut out: Option<FrameDetail> = None;
     scratch.extra.clear();
+    scratch.added_handles.clear();
     scratch.empty_combos.clear();
     scratch.empty_stages.clear();
     scratch.epoch = scratch.epoch.wrapping_add(1);
@@ -224,6 +234,11 @@ pub(crate) fn augment_cached(
         }
         let f = out.get_or_insert_with(|| detail.clone());
         f.tex_handles_broken();
+        for bind in extra.iter() {
+            if bind.handle != 0 {
+                scratch.added_handles.push(bind.handle);
+            }
+        }
         if let Some(dd) = f.draws.get_mut(i) {
             Arc::make_mut(dd).textures.extend_from_slice(extra);
         }
@@ -243,6 +258,11 @@ pub(crate) fn augment_cached(
         }
         let f = out.get_or_insert_with(|| detail.clone());
         f.tex_handles_broken();
+        for bind in extra.iter() {
+            if bind.handle != 0 {
+                scratch.added_handles.push(bind.handle);
+            }
+        }
         if let Some(dd) = f.dispatches.get_mut(i) {
             dd.textures.extend_from_slice(extra);
         }

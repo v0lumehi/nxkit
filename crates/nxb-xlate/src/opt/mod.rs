@@ -11,6 +11,8 @@ pub mod frag_w;
 pub mod gts;
 pub mod gts_fn;
 pub mod gts_raw;
+pub mod phi_elim;
+mod phi_guard;
 pub mod simplify;
 pub mod tex;
 pub mod utils;
@@ -114,7 +116,7 @@ pub fn remove_node_uses(ir: &mut Ir, node: NodeId) {
 }
 
 /// Replace every source equal to `dest` in the nodes that use `dest` by `src` (`PropagateCopy` / `PropagatePhi`).
-fn replace_uses(ir: &mut Ir, dest: Opd, src: Opd) {
+pub(super) fn replace_uses(ir: &mut Ir, dest: Opd, src: Opd) {
     let uses: Vec<NodeId> = ir.data(dest).use_ops.iter().collect();
     for u in uses {
         let n = ir.node_sources(u).len();
@@ -284,7 +286,11 @@ pub fn run_pass(
     for bi in 0..blocks.len() {
         bindless_elim::run_block(ir, blocks, bi, env, false)?;
     }
-    run_optimization_passes(ir, blocks, &*env.rm)
+    run_optimization_passes(ir, blocks, &*env.rm)?;
+    if phi_elim::run_pass(ir, blocks)? {
+        run_optimization_passes(ir, blocks, &*env.rm)?;
+    }
+    Ok(())
 }
 
 /// First half of `Optimizer.RunPass` that needs nothing beyond the block list (Xmad and the optimization loop).

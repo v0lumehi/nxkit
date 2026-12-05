@@ -8,9 +8,11 @@ pub mod branch_elim;
 pub mod double_to_float;
 pub mod fold;
 pub mod frag_w;
+pub mod ftz_elim;
 pub mod gts;
 pub mod gts_fn;
 pub mod gts_raw;
+mod phi_corr;
 pub mod phi_elim;
 mod phi_guard;
 pub mod simplify;
@@ -278,6 +280,7 @@ pub fn run_pass(
         if ctx.fragment {
             let b = blocks[bi].clone();
             frag_w::run_block(ir, &b)?;
+            ftz_elim::run_block(ir, &b)?;
         }
         if !ctx.host_supports_float64 {
             double_to_float::run_block(ir, &mut blocks[bi], hfm)?;

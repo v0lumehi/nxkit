@@ -259,7 +259,7 @@ fn collect_phi_cluster(
 }
 
 /// Finds the `(src_idx, src_opd)` entry in `sources` reaching CFG predecessor `cfg_pred` via `idom`.
-fn resolve_phi_entry(
+pub(super) fn resolve_phi_entry(
     idom: &[Option<usize>],
     sources: &[(u32, Opd)],
     cfg_pred: usize,
@@ -366,19 +366,54 @@ impl EdgeCollector<'_> {
                 continue;
             }
             if let Some(gs) = g_sub {
-                let mut vis = HashSet::new();
-                let (can_pass, can_fail) = phi_guard_outcomes(
+                let all_corr_fail = super::phi_corr::correlated_phi_sources(
                     self.ir,
+                    self.blocks,
+                    self.idom,
+                    self.node_block,
+                    cfg_pred,
+                    phi_blk,
                     gs,
-                    self.cond_opd,
-                    self.g_dest,
-                    self.cond_truth,
-                    &mut vis,
-                );
-                if !can_pass && can_fail {
+                )
+                .is_some_and(|feasible| {
+                    feasible.into_iter().all(|fs| {
+                        if self.ir.ty(fs) == OperandType::Constant {
+                            self.guard_fails(self.ir.value(fs)) == Some(true)
+                        } else if let Some(sub) = self.ir.data(fs).asg_op
+                            && self.ir.is_phi(sub)
+                        {
+                            let mut vis = HashSet::new();
+                            let (can_pass, can_fail) = phi_guard_outcomes(
+                                self.ir,
+                                sub,
+                                self.cond_opd,
+                                self.g_dest,
+                                self.cond_truth,
+                                &mut vis,
+                            );
+                            !can_pass && can_fail
+                        } else {
+                            false
+                        }
+                    })
+                });
+                if all_corr_fail {
                     self.edge_has_dead.insert((p_phi, p_idx, p_src));
                 } else {
-                    self.record_live(p_phi, p_idx, p_src);
+                    let mut vis = HashSet::new();
+                    let (can_pass, can_fail) = phi_guard_outcomes(
+                        self.ir,
+                        gs,
+                        self.cond_opd,
+                        self.g_dest,
+                        self.cond_truth,
+                        &mut vis,
+                    );
+                    if !can_pass && can_fail {
+                        self.edge_has_dead.insert((p_phi, p_idx, p_src));
+                    } else {
+                        self.record_live(p_phi, p_idx, p_src);
+                    }
                 }
             } else {
                 self.record_live(p_phi, p_idx, p_src);

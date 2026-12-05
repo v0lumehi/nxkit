@@ -524,3 +524,73 @@ fn breaks_guarded_phi_with_idom_hoisted_source_block() {
     assert!(run_pass(&mut ir, &mut blocks).expect("run_pass"));
     assert!(!blocks[1].ops.contains(&hdr_phi));
 }
+
+#[test]
+fn breaks_correlated_diamond_guarded_phi() {
+    // if (c) { g = 0; } g_join = Phi(B2: c1, B3: 0);
+    // if (!c) { g = 1; x = 42; } J: j_g = Phi(B4: g_join, B5: 1), j_x = Phi(B4: hdr, B5: 42).
+    let mut ir = Ir::default();
+    let (c0, c1, c42) = (ir.const_(0), ir.const_(1), ir.const_(42));
+    let (ext, c_opd, not_c, hdr, gj, jg, jx, cz) = (
+        ir.local(),
+        ir.local(),
+        ir.local(),
+        ir.local(),
+        ir.local(),
+        ir.local(),
+        ir.local(),
+        ir.local(),
+    );
+    let b = |idx, ops, next, branch| Block {
+        index: idx,
+        ops,
+        next,
+        branch,
+        preds: vec![],
+    };
+    let ld = ir.new_op(Inst::Load, StorageKind::Input, Some(ext), &[c0]);
+    let hdr_phi = ir.new_phi(hdr);
+    ir.phi_add_source(hdr_phi, 0, c0);
+    ir.phi_add_source(hdr_phi, 8, jx);
+    let b1_br = ir.new_op(Inst::BranchIfTrue, StorageKind::None, None, &[c1]);
+    let cmp_c = ir.new_op(
+        Inst::CompareEqual,
+        StorageKind::None,
+        Some(c_opd),
+        &[ext, c0],
+    );
+    let b2_br = ir.new_op(Inst::BranchIfTrue, StorageKind::None, None, &[c_opd]);
+    let gj_phi = ir.new_phi(gj);
+    ir.phi_add_source(gj_phi, 2, c1);
+    ir.phi_add_source(gj_phi, 3, c0);
+    let n_not = ir.new_op(Inst::LogicalNot, StorageKind::None, Some(not_c), &[c_opd]);
+    let b4_br = ir.new_op(Inst::BranchIfTrue, StorageKind::None, None, &[not_c]);
+    let jg_phi = ir.new_phi(jg);
+    ir.phi_add_source(jg_phi, 4, gj);
+    ir.phi_add_source(jg_phi, 5, c1);
+    let jx_phi = ir.new_phi(jx);
+    ir.phi_add_source(jx_phi, 4, hdr);
+    ir.phi_add_source(jx_phi, 5, c42);
+    let cmp_z = ir.new_op(Inst::CompareEqual, StorageKind::None, Some(cz), &[jg, c0]);
+    let b6_br = ir.new_op(Inst::BranchIfTrue, StorageKind::None, None, &[cz]);
+    let st = ir.new_op(Inst::Store, StorageKind::StorageBuffer, None, &[c0, jx]);
+    let b8_br = ir.new_op(Inst::Branch, StorageKind::None, None, &[]);
+    let ret = ir.new_op(Inst::Return, StorageKind::None, None, &[]);
+
+    let mut blocks = vec![
+        b(0, vec![ld], Some(1), None),
+        b(1, vec![hdr_phi, b1_br], Some(2), Some(9)),
+        b(2, vec![cmp_c, b2_br], Some(4), Some(3)),
+        b(3, vec![], Some(4), None),
+        b(4, vec![gj_phi, n_not, b4_br], Some(6), Some(5)),
+        b(5, vec![], Some(6), None),
+        b(6, vec![jg_phi, jx_phi, cmp_z, b6_br], Some(7), Some(8)),
+        b(7, vec![st], Some(8), None),
+        b(8, vec![b8_br], Some(9), Some(1)),
+        b(9, vec![ret], None, None),
+    ];
+    link_preds(&mut blocks);
+    assert!(run_pass(&mut ir, &mut blocks).expect("run_pass"));
+    assert!(!blocks[1].ops.contains(&hdr_phi));
+    assert!(!ir.node_sources(jx_phi).contains(&Some(hdr)));
+}

@@ -161,6 +161,7 @@ fn merge_window_skips_unrelated_and_preserves_chained_hoist() {
         &|_, _| false,
         false,
         &[],
+        &[],
         true,
     );
     assert_eq!((res.hoisted, res.merged), (2, 2));
@@ -330,6 +331,7 @@ fn dag_hoists_four_interleaved_shadows_and_merges_four_projections() {
         &|_, _| false,
         false,
         &[],
+        &[],
         true,
     );
     assert_eq!(res.merged, 3, "P1, P2, P3 must all merge into P0");
@@ -426,6 +428,7 @@ fn dag_separates_producer_consumer_pair_with_independent_pass() {
         &ClearFold::empty(),
         &|_, _| false,
         false,
+        &[],
         &[],
         true,
     );

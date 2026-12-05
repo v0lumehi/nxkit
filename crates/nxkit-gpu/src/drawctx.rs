@@ -64,6 +64,8 @@ pub(crate) struct Shared<'a> {
     pub(crate) pass_merge: &'a crate::passmerge::PassMerge,
     /// Per-pass flags marking render passes executed via `kpass` compute kernels.
     pub(crate) is_kpass: &'a [bool],
+    /// Per-pass flags marking render passes whose `Slot::Depth` attachment is strictly read-only.
+    pub(crate) depth_ro: &'a [bool],
     /// True when any per-draw diagnostic (`draw`, `ubo`, `ubodump`, `tex`, `pixel`, skip/patch draw) is active this frame.
     pub(crate) draw_diag_any: bool,
     /// True when `NXKIT_TRACE_FS` is active this frame.

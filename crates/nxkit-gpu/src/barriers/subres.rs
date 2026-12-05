@@ -192,3 +192,73 @@ impl TexHazard {
         h.last_read = Some(exec_pos);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::BarrierState;
+    use crate::fastmap::{FastMap, FastSet};
+    use nxkit_metal::Stages;
+    use nxkit_nvn::frame::{ClearKeeps, Cmd, Frame, Span, TargetView};
+    use nxkit_nvn::passes::{
+        AttachmentPlan, Boundary, LoadAction, Pass, PassKind, PassPlan, Slot, StoreAction,
+    };
+    use nxkit_nvn::resource::TexId;
+
+    #[test]
+    fn single_subres_write_clears_stale_whole_read_stages() {
+        let att = AttachmentPlan::from_parts(
+            TexId(0),
+            Slot::Color(0),
+            TargetView::from_words([0x0003u32, 0, 0, 0]),
+            0,
+            LoadAction::Load,
+            StoreAction::Store,
+            false,
+            false,
+            ClearKeeps::Nothing,
+            32,
+        );
+        let span0 = Span { start: 0, len: 1 };
+        let frame = Frame {
+            cmds: vec![Cmd::Dispatch {
+                reads: span0,
+                writes: Span::default(),
+            }],
+            lists: vec![TexId(0)],
+            ..Frame::default()
+        };
+        let plan = PassPlan::from_parts(
+            vec![
+                Pass::from_parts(PassKind::Compute, Boundary::Foreign, 0..1, 0..0, 0..1, 0..0),
+                Pass::from_parts(PassKind::Render, Boundary::Targets, 0..0, 0..1, 0..0, 0..0),
+                Pass::from_parts(PassKind::Render, Boundary::Targets, 0..0, 1..2, 0..0, 0..0),
+            ],
+            vec![att, att],
+            vec![TexId(0)],
+            Vec::new(),
+            Default::default(),
+        );
+        let single: FastSet<TexId> = [TexId(0)].into_iter().collect();
+        let mut state = BarrierState::default();
+        let barriers = state.plan_ordered(
+            &frame,
+            &plan,
+            &FastMap::default(),
+            None,
+            &[],
+            &FastSet::default(),
+            &crate::clearfold::ClearFold::empty(),
+            &[0, 1, 2],
+            &FastMap::default(),
+            &[false; 3],
+            &[false; 3],
+            &single,
+        );
+        assert_eq!(barriers.before[1].unwrap().after, Stages::DISPATCH);
+        assert_eq!(
+            barriers.before[2].unwrap().after,
+            Stages::FRAGMENT,
+            "second writer of single-subres RT must not re-wait on cleared DISPATCH read"
+        );
+    }
+}

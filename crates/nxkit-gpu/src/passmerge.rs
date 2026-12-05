@@ -239,6 +239,7 @@ pub(crate) fn plan(
     has_query: &dyn Fn(usize, std::ops::Range<u32>) -> bool,
     has_tupscale: bool,
     is_kpass: &[bool],
+    depth_ro: &[bool],
     enabled: bool,
 ) -> PassMerge {
     let n = plan.passes.len();
@@ -257,6 +258,7 @@ pub(crate) fn plan(
         clear_fold,
         has_query,
         is_kpass,
+        depth_ro,
     );
     let mut order: Vec<usize> = Vec::with_capacity(n);
     let mut tails: FastMap<usize, Vec<usize>> = FastMap::default();

@@ -106,6 +106,7 @@ pub(super) fn collect_facts(
     clear_fold: &ClearFold,
     has_query: &dyn Fn(usize, std::ops::Range<u32>) -> bool,
     is_kpass: &[bool],
+    depth_ro: &[bool],
 ) -> Vec<PassFacts> {
     let mut out = Vec::with_capacity(plan.passes.len());
     let mut writes_cache: FastMap<(usize, bool), bool> =
@@ -226,8 +227,12 @@ pub(super) fn collect_facts(
         for a in atts.iter().filter(|a| !a.is_untouched()) {
             let b = bid_of(textures, a.tex);
             let sub = (a.view.level() as u16, a.view.layer() as u16);
-            push_unique(&mut f.att_writes, (b, sub));
-            push_unique(&mut f.all_writes, b);
+            let ro_depth = a.slot == nxkit_nvn::passes::Slot::Depth
+                && depth_ro.get(idx).copied().unwrap_or(false);
+            if !ro_depth {
+                push_unique(&mut f.att_writes, (b, sub));
+                push_unique(&mut f.all_writes, b);
+            }
             if a.loads_old() && clear_fold.folded_clear(idx, a.slot).is_none() {
                 push_unique(&mut f.att_loads, (b, sub));
                 push_unique(&mut f.all_reads, b);

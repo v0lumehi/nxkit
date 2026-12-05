@@ -409,6 +409,8 @@ fn consecutive_kpass_passes_sharing_target_produce_dispatch_device_alias_barrier
         &[0, 1],
         &FastMap::default(),
         &[true, true],
+        &[],
+        &FastSet::default(),
     );
     let dep = barriers.before[1].expect("second kpass must depend on first");
     assert!(dep.after.contains(Stages::DISPATCH));
@@ -475,6 +477,8 @@ fn disjoint_attachment_subresources_avoid_waw_while_whole_read_waits_for_all() {
         &[0, 1, 2, 3],
         &FastMap::default(),
         &[false; 4],
+        &[],
+        &FastSet::default(),
     );
     assert!(barriers.before[0].is_none());
     assert!(

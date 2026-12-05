@@ -106,6 +106,7 @@ pub(super) fn touch_into_seen(
     pass_idx: usize,
     pass_reads: Option<&reads::ReadsScratch>,
     images: &[crate::images::PassImages],
+    depth_ro: &[bool],
 ) {
     out.pre_reads.clear();
     out.mesh_reads.clear();
@@ -185,7 +186,11 @@ pub(super) fn touch_into_seen(
             continue;
         }
         let sub = (a.view.level() as u16, a.view.layer() as u16);
-        out.writes.push((a.tex, Some(sub)));
+        let ro_depth = a.slot == nxkit_nvn::passes::Slot::Depth
+            && depth_ro.get(pass_idx).copied().unwrap_or(false);
+        if !ro_depth {
+            out.writes.push((a.tex, Some(sub)));
+        }
         if a.loads_old() && clear_fold.folded_clear(pass_idx, a.slot).is_none() {
             out.att_loads.push((a.tex, sub));
         }
@@ -227,6 +232,7 @@ pub(crate) fn touch(frame: &Frame, plan: &PassPlan, p: &Pass) -> Touch {
         &empty,
         0,
         None,
+        &[],
         &[],
     );
     t

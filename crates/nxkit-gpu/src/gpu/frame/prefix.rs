@@ -36,6 +36,7 @@ pub(super) struct PrefixOutput {
     pub(super) pass_merge: crate::passmerge::PassMerge,
     pub(super) barrier_plan: crate::barriers::BarrierPlan,
     pub(super) frag_mem_barrier: Vec<bool>,
+    pub(super) depth_ro: Vec<bool>,
 }
 
 /// Executes the mutable GPU prefix chain using disjoint fields so `prepare_mega_passes` can run in parallel.
@@ -87,6 +88,25 @@ pub(super) fn run_prefix(
         &has_query,
         inp.has_tupscale,
     );
+    let depth_ro = crate::barriers::depth::readonly_depth_passes(
+        inp.frame,
+        inp.plan,
+        inp.detail,
+        inp.ords,
+        inp.textures,
+        inp.clear_fold,
+    );
+    let mut multi_subres: FastSet<TexId> = FastSet::default();
+    let mut single_subres: FastSet<TexId> = FastSet::default();
+    for res in inp.textures.values() {
+        let single = res.desc.mip_levels <= 1 && res.desc.array_layers <= 1 && res.desc.depth <= 1;
+        if single && !multi_subres.contains(&res.barrier_id) {
+            single_subres.insert(res.barrier_id);
+        } else {
+            multi_subres.insert(res.barrier_id);
+            single_subres.remove(&res.barrier_id);
+        }
+    }
     let pass_merge = crate::passmerge::plan(
         inp.frame,
         inp.plan,
@@ -100,6 +120,7 @@ pub(super) fn run_prefix(
         &has_query,
         inp.has_tupscale,
         &kpass_plan.is_kpass,
+        &depth_ro,
         nxkit_nvn::passes::merge_on() && !crate::nanscan::active() && !crate::diag("watch"),
     );
     let t_barrier = Instant::now();
@@ -120,6 +141,8 @@ pub(super) fn run_prefix(
         &pass_merge.order,
         &pass_merge.tails,
         &kpass_plan.is_kpass,
+        &depth_ro,
+        &single_subres,
     );
     let frag_mem_barrier = crate::gpu::fragmem::pass_frag_mem_barriers(
         inp.programs,
@@ -158,5 +181,6 @@ pub(super) fn run_prefix(
         pass_merge,
         barrier_plan,
         frag_mem_barrier,
+        depth_ro,
     }
 }

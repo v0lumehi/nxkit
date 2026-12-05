@@ -17,6 +17,7 @@
 
 use crate::fastmap::{FastMap, FastSet};
 
+pub(crate) mod depth;
 pub(crate) mod reads;
 mod subres;
 mod touch;
@@ -24,7 +25,7 @@ mod trace;
 
 use nxkit_metal::{Dependency, Scope, Stages, Visibility};
 use nxkit_nvn::frame::{Cmd, Frame};
-use nxkit_nvn::passes::{PassKind, PassPlan};
+use nxkit_nvn::passes::{PassKind, PassPlan, Slot};
 use nxkit_nvn::resource::TexId;
 #[cfg(test)]
 use subres::Hazard;
@@ -129,6 +130,8 @@ impl BarrierState {
             &order,
             &FastMap::default(),
             &[],
+            &[],
+            &FastSet::default(),
         )
     }
 
@@ -146,6 +149,8 @@ impl BarrierState {
         order: &[usize],
         merged_tails: &FastMap<usize, Vec<usize>>,
         is_kpass: &[bool],
+        depth_ro: &[bool],
+        single_subres: &FastSet<TexId>,
     ) -> BarrierPlan {
         let mut out = BarrierPlan {
             before_pre: vec![None; plan.passes.len()],
@@ -181,6 +186,7 @@ impl BarrierState {
                 index,
                 pass_reads,
                 images,
+                depth_ro,
             );
             // Images that fragment shaders of the pass's draws bind are not in its commands' lists.
             if let Some(x) = images.get(index) {
@@ -189,6 +195,20 @@ impl BarrierState {
                 extend_unique(Some(&mut self.seen_reads), &mut t.reads, &x.writes);
             }
             if let Some(tails) = merged_tails.get(&index) {
+                if depth_ro.get(index).copied().unwrap_or(false)
+                    && tails
+                        .iter()
+                        .any(|&ti| !depth_ro.get(ti).copied().unwrap_or(false))
+                    && let Some(da) = plan
+                        .attachments_of(p)
+                        .iter()
+                        .find(|a| !a.is_untouched() && a.slot == Slot::Depth)
+                {
+                    t.writes.push((
+                        da.tex,
+                        Some((da.view.level() as u16, da.view.layer() as u16)),
+                    ));
+                }
                 for &ti in tails {
                     if let Some(pr) = pass_reads
                         && let Some(meta) = pr.pass(ti)
@@ -306,9 +326,10 @@ impl BarrierState {
             }
             for &(id, sub) in &t.att_loads {
                 let id = aliases.get(&id).unwrap_or(&id);
+                let sub = (!single_subres.contains(id)).then_some(sub);
                 if let Some(th) = self.pending.get(id)
                     && th.wait_read(
-                        Some(sub),
+                        sub,
                         &mut after,
                         &mut writes_involved,
                         &mut alias_involved,
@@ -321,6 +342,7 @@ impl BarrierState {
             }
             for &(id, sub) in &t.writes {
                 let id = aliases.get(&id).unwrap_or(&id);
+                let sub = sub.filter(|_| !single_subres.contains(id));
                 if let Some(th) = self.pending.get(id) {
                     th.wait_write(
                         sub,
@@ -428,6 +450,7 @@ impl BarrierState {
             }
             for &(id, sub) in &t.writes {
                 let id = aliases.get(&id).unwrap_or(&id);
+                let sub = sub.filter(|_| !single_subres.contains(id));
                 let th = self.pending.entry(*id).or_default();
                 // A render pass writes a compressed attachment through a block shadow and a blit after the pass.
                 let stages = if is_render {
@@ -471,10 +494,11 @@ impl BarrierState {
             }
             for &(id, sub) in &t.att_loads {
                 let id = aliases.get(&id).unwrap_or(&id);
+                let sub = (!single_subres.contains(id)).then_some(sub);
                 self.pending
                     .entry(*id)
                     .or_default()
-                    .record_read(Some(sub), frag_stages, exec_pos);
+                    .record_read(sub, frag_stages, exec_pos);
             }
             out.before_pre[index] = pre_dep;
             out.before[index] = dep;

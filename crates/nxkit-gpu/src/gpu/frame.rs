@@ -313,6 +313,7 @@ impl Gpu {
             clear_fold: &clear_fold,
             pass_merge: &empty_merge,
             is_kpass: &[],
+            depth_ro: &[],
             draw_diag_any,
             has_trace_fs: crate::settings::live().trace_fs.is_some(),
         };
@@ -379,13 +380,6 @@ impl Gpu {
             );
             (out, prepped)
         };
-        let prefix::PrefixOutput {
-            deswizzled,
-            kpass_plan,
-            pass_merge,
-            barrier_plan,
-            frag_mem_barrier,
-        } = prefix_out;
         let prof = if crate::passprof::on() {
             crate::passprof::begin_frame(&self.ctx, plan, |i| {
                 describe_pass(frame, plan, detail, &ords, &textures, i)
@@ -400,11 +394,12 @@ impl Gpu {
             &mut self.chunk_scratches,
         )?;
         let shared = Shared {
-            barriers: &barrier_plan,
+            barriers: &prefix_out.barrier_plan,
             transfer: Some(&self.transfer),
-            frag_mem_barrier: &frag_mem_barrier,
-            pass_merge: &pass_merge,
-            is_kpass: &kpass_plan.is_kpass,
+            frag_mem_barrier: &prefix_out.frag_mem_barrier,
+            pass_merge: &prefix_out.pass_merge,
+            is_kpass: &prefix_out.kpass_plan.is_kpass,
+            depth_ro: &prefix_out.depth_ro,
             ..prep_sh
         };
         let tupscale = self.tupscale.as_ref().and_then(|t| t.prepare(&shared));
@@ -424,8 +419,8 @@ impl Gpu {
         let adj_weights = crate::encode::preprep_weights(&weights, &prepped);
         let (chunk_weights, chunk_ends) = chunks::rechunk(
             plan,
-            &pass_merge,
-            &kpass_plan.is_kpass,
+            &prefix_out.pass_merge,
+            &prefix_out.kpass_plan.is_kpass,
             adj_weights.as_deref().unwrap_or(&weights),
             &ends,
             ahead.is_some(),
@@ -445,7 +440,7 @@ impl Gpu {
             .enumerate()
             .map(|(i, (((cb, r), tables), cs))| {
                 let w: u64 = chunk_weights[r.clone()].iter().map(|w| u64::from(*w)).sum();
-                (w, (i + 1, cb, &pass_merge.order[r], tables, cs))
+                (w, (i + 1, cb, &prefix_out.pass_merge.order[r], tables, cs))
             })
             .collect();
         mark(t0, "pre-chunks");
@@ -546,8 +541,8 @@ impl Gpu {
         if let Some(p) = prof {
             crate::passprof::end_frame(p);
         }
-        stats.barriers_emitted = barrier_plan.emitted;
-        stats.barriers_avoided = barrier_plan.avoided;
+        stats.barriers_emitted = prefix_out.barrier_plan.emitted;
+        stats.barriers_avoided = prefix_out.barrier_plan.avoided;
         stats.command_buffers = num_cbs;
         stats.pipeline_builds = self.pipelines.counts().0.saturating_sub(builds_before) as u32;
         mark(t0, "chunk-end");
@@ -586,7 +581,7 @@ impl Gpu {
         );
         Ok(EncodeReport {
             batch: number,
-            deswizzled,
+            deswizzled: prefix_out.deswizzled,
             gpu_wrote,
             copied_back,
             mirrored,

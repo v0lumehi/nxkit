@@ -424,7 +424,18 @@ pub(super) fn setup(sh: &EncodeCtx<'_>, index: usize, pass: &Pass) -> Result<Set
         {
             l = MLoad::DontCare;
         }
-        let s = store(tail::merged_store(sh, index, a.slot, a.store), t.mem);
+        let depth_ro = a.slot == Slot::Depth
+            && sh.depth_ro.get(index).copied().unwrap_or(false)
+            && sh
+                .pass_merge
+                .tails(index)
+                .iter()
+                .all(|&ti| sh.depth_ro.get(ti).copied().unwrap_or(false));
+        let s = if depth_ro {
+            MStore::DontCare
+        } else {
+            store(tail::merged_store(sh, index, a.slot, a.store), t.mem)
+        };
         if l == MLoad::Clear && matches!(a.slot, Slot::Color(_)) && crate::diag("clear") {
             static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             if nxkit_nvn::diag::first(&SHOWN, 60) {

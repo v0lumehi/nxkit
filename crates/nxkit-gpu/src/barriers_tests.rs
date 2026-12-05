@@ -238,7 +238,7 @@ fn a_render_pass_holds_its_vertex_stage_only_when_a_vertex_shader_samples() {
     );
     assert_eq!(barriers.before[render].unwrap().before, Stages::FRAGMENT);
 
-    // Case 2: VS samples GPU-written TexId(0) -> VERTEX | FRAGMENT stalls.
+    // Case 2: VS samples GPU-written TexId(0) while FS samples only static TexId(1) -> VERTEX stalls only.
     let mut state = BarrierState::default();
     state.seed(TexId(0), Stages::FRAGMENT);
     let barriers = state.plan(
@@ -250,10 +250,28 @@ fn a_render_pass_holds_its_vertex_stage_only_when_a_vertex_shader_samples() {
         &FastSet::default(),
         &crate::clearfold::ClearFold::empty(),
     );
-    assert_eq!(
-        barriers.before[render].unwrap().before,
-        Stages::VERTEX | Stages::FRAGMENT
+    assert_eq!(barriers.before[render].unwrap().before, Stages::VERTEX);
+    assert!(barriers.before_pre[render].is_none());
+
+    // Case 2b: VS samples BLIT-written TexId(0) and FS samples FRAGMENT-written TexId(1) -> split barriers.
+    let mut state = BarrierState::default();
+    state.seed(TexId(0), Stages::BLIT);
+    state.seed(TexId(1), Stages::FRAGMENT);
+    let barriers = state.plan(
+        &frame,
+        &plan,
+        &FastMap::default(),
+        Some(&scratch),
+        &[],
+        &FastSet::default(),
+        &crate::clearfold::ClearFold::empty(),
     );
+    let pre = barriers.before_pre[render].expect("pre-fragment barrier expected");
+    let frag = barriers.before[render].expect("fragment barrier expected");
+    assert_eq!(pre.after, Stages::BLIT);
+    assert_eq!(pre.before, Stages::VERTEX);
+    assert_eq!(frag.after, Stages::FRAGMENT);
+    assert_eq!(frag.before, Stages::FRAGMENT);
 
     // Case 3: FS binds tex_pool (use_plan_fallback = true, pre_frag_fallback = false) -> plan.reads_of stalls FRAGMENT only.
     let mut state = BarrierState::default();
@@ -544,7 +562,7 @@ fn mesh_reads_do_not_stall_on_vertex_pool_fallback() {
         &crate::clearfold::ClearFold::empty(),
     );
     let before = barriers.before[render].unwrap().before;
-    assert!(before.contains(Stages::VERTEX | Stages::FRAGMENT));
+    assert!(before.contains(Stages::VERTEX));
     assert!(
         !before.contains(Stages::OBJECT) && !before.contains(Stages::MESH),
         "vertex pool fallback must not stall OBJECT|MESH when mesh only samples static TexId(1)"

@@ -124,7 +124,7 @@ pub(super) fn vis_covers(a: Visibility, b: Visibility) -> bool {
 
 /// Inserts a `FromEarlierPasses` barrier into `list`, coalescing exact subsumptions or equal-endpoint stage unions.
 pub(super) fn push_render_barrier(
-    list: &mut [Option<Dependency>; 5],
+    list: &mut [Option<Dependency>],
     len: &mut usize,
     dep: Dependency,
 ) {

@@ -61,7 +61,9 @@ pub(crate) struct BarrierState {
 /// The barrier before each pass and the counts.
 #[derive(Debug, Default)]
 pub(crate) struct BarrierPlan {
-    /// The barrier before pass `i`, or `None`.
+    /// Optional pre-fragment stage barrier (`VERTEX` / `OBJECT` / `MESH`) before render pass `i` when split from `before[i]`.
+    pub(crate) before_pre: Vec<Option<Dependency>>,
+    /// The primary barrier before pass `i`, or `None`.
     pub(crate) before: Vec<Option<Dependency>>,
     /// Execution-order position of pass `i` (`None` if skipped/non-GPU).
     pub(crate) exec_pos: Vec<Option<usize>>,
@@ -146,6 +148,7 @@ impl BarrierState {
         is_kpass: &[bool],
     ) -> BarrierPlan {
         let mut out = BarrierPlan {
+            before_pre: vec![None; plan.passes.len()],
             before: vec![None; plan.passes.len()],
             exec_pos: vec![None; plan.passes.len()],
             nearest_exec: vec![None; plan.passes.len()],
@@ -220,6 +223,10 @@ impl BarrierState {
             } else {
                 pass_stages(p.kind)
             };
+            let mut pre_after: Option<Stages> = None;
+            let mut pre_before: Option<Stages> = None;
+            let mut pre_writes = false;
+            let mut pre_alias = false;
             let mut after: Option<Stages> = None;
             let mut before = if is_render { Stages::FRAGMENT } else { mine };
             let mut writes_involved = false;
@@ -229,34 +236,57 @@ impl BarrierState {
             for &id in &t.pre_reads {
                 let id = aliases.get(&id).unwrap_or(&id);
                 if let Some(th) = self.pending.get(id)
-                    && th.wait_read(
-                        None,
-                        &mut after,
-                        &mut writes_involved,
-                        &mut alias_involved,
-                        &mut nearest,
-                    )
+                    && if is_render {
+                        th.wait_read(
+                            None,
+                            &mut pre_after,
+                            &mut pre_writes,
+                            &mut pre_alias,
+                            &mut nearest,
+                        )
+                    } else {
+                        th.wait_read(
+                            None,
+                            &mut after,
+                            &mut writes_involved,
+                            &mut alias_involved,
+                            &mut nearest,
+                        )
+                    }
                 {
-                    before = before | if is_render { Stages::VERTEX } else { mine };
+                    if is_render {
+                        pre_before = join(pre_before, Stages::VERTEX);
+                    } else {
+                        before = before | mine;
+                    }
                 }
             }
             for &id in &t.mesh_reads {
                 let id = aliases.get(&id).unwrap_or(&id);
                 if let Some(th) = self.pending.get(id)
-                    && th.wait_read(
-                        None,
-                        &mut after,
-                        &mut writes_involved,
-                        &mut alias_involved,
-                        &mut nearest,
-                    )
+                    && if is_render {
+                        th.wait_read(
+                            None,
+                            &mut pre_after,
+                            &mut pre_writes,
+                            &mut pre_alias,
+                            &mut nearest,
+                        )
+                    } else {
+                        th.wait_read(
+                            None,
+                            &mut after,
+                            &mut writes_involved,
+                            &mut alias_involved,
+                            &mut nearest,
+                        )
+                    }
                 {
-                    before = before
-                        | if is_render {
-                            Stages::OBJECT | Stages::MESH
-                        } else {
-                            mine
-                        };
+                    if is_render {
+                        pre_before = join(pre_before, Stages::OBJECT | Stages::MESH);
+                    } else {
+                        before = before | mine;
+                    }
                 }
             }
             for &id in &t.reads {
@@ -303,45 +333,68 @@ impl BarrierState {
             }
             // A buffer copy or fill of an earlier pass: this pass waits in every stage it can read a buffer in.
             if let Some(w) = self.buffer_write {
-                after = join(after, w);
-                writes_involved = true;
-                before = before
-                    | if is_render {
-                        Stages::VERTEX | Stages::FRAGMENT | Stages::OBJECT | Stages::MESH
-                    } else {
-                        Stages::DISPATCH | Stages::BLIT
-                    };
+                if is_render {
+                    pre_after = join(pre_after, w);
+                    pre_writes = true;
+                    pre_before = join(pre_before, Stages::VERTEX | Stages::OBJECT | Stages::MESH);
+                    after = join(after, w);
+                    writes_involved = true;
+                } else {
+                    after = join(after, w);
+                    writes_involved = true;
+                    before = before | Stages::DISPATCH | Stages::BLIT;
+                }
             }
-            let dep = after.map(|after| Dependency {
-                scope: Scope::FromEarlierPasses,
-                after,
-                before,
-                visibility: if writes_involved {
-                    if alias_involved || kp {
+            let make_vis = |w: bool, al: bool| {
+                if w {
+                    if al || kp {
                         Visibility::DeviceAlias
                     } else {
                         Visibility::Device
                     }
                 } else {
                     Visibility::None
-                },
+                }
+            };
+            let pre_dep = pre_after.zip(pre_before).map(|(pa, pb)| Dependency {
+                scope: Scope::FromEarlierPasses,
+                after: pa,
+                before: pb,
+                visibility: make_vis(pre_writes, pre_alias),
             });
+            let main_dep = after.map(|after| Dependency {
+                scope: Scope::FromEarlierPasses,
+                after,
+                before,
+                visibility: make_vis(writes_involved, alias_involved),
+            });
+            let (mut pre_dep, mut dep) = match (pre_dep, main_dep) {
+                (Some(p), Some(m)) if p.after == m.after && p.visibility == m.visibility => (
+                    None,
+                    Some(Dependency {
+                        before: p.before | m.before,
+                        ..m
+                    }),
+                ),
+                (Some(p), None) => (None, Some(p)),
+                pair => pair,
+            };
             // The `allbar` knob and the `nobar` file give the pass a full barrier: it waits for every stage of the
             // earlier work. The stages before the barrier must be ones that this kind of pass runs, Metal refuses
             // the others.
             let k = crate::diag::knob_bits();
-            let dep = if k & crate::diag::KnobBits::ALL_BAR != 0 || crate::nobar(index) {
-                Some(Dependency {
+            if k & crate::diag::KnobBits::ALL_BAR != 0 || crate::nobar(index) {
+                pre_dep = None;
+                dep = Some(Dependency {
                     scope: Scope::FromEarlierPasses,
                     after: Stages::ALL,
                     before: mine,
                     visibility: Visibility::Device,
-                })
+                });
             } else if k & crate::diag::KnobBits::NO_BARRIER != 0 {
-                None
-            } else {
-                dep
-            };
+                pre_dep = None;
+                dep = None;
+            }
             if Self::traced(index) {
                 self.trace_pass(frame, plan, aliases, images, index, p, &t, dep.as_ref());
             }
@@ -423,6 +476,7 @@ impl BarrierState {
                     .or_default()
                     .record_read(Some(sub), frag_stages, exec_pos);
             }
+            out.before_pre[index] = pre_dep;
             out.before[index] = dep;
             out.exec_pos[index] = Some(exec_pos);
             out.nearest_exec[index] = nearest;

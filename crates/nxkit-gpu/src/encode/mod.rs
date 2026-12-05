@@ -327,9 +327,12 @@ pub(crate) fn render_pass_with_pre(
         ));
     }
     // Coalesce texture, patch, upscale, block-load, and GPU-driven indirect barriers before encoding draws.
-    let mut entry = [None; 5];
+    let mut entry = [None; 6];
     let mut entry_len = 0usize;
     let mut push_dep = |d| push_render_barrier(&mut entry, &mut entry_len, d);
+    if let Some(dep) = sh.barriers.before_pre.get(index).copied().flatten() {
+        push_dep(dep);
+    }
     if let Some(dep) = sh.barriers.before.get(index).copied().flatten() {
         push_dep(dep);
     }

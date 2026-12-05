@@ -128,3 +128,22 @@ fn wave_hazards_skip_disjoint_slices_and_catch_raw_war_waw_and_conservative() {
     wave.record(&cons);
     assert!(wave.needs_barrier(&face0));
 }
+
+#[test]
+fn scaled_target_area_check_rejects_upscaled_targets_above_max_area() {
+    let td = nxkit_nvn::layout::TextureDesc {
+        target: nxkit_nvn::layout::Target::D2,
+        format: 0x25,
+        flags: 0,
+        samples: 0,
+        width: 240,
+        height: 135,
+        depth: 1,
+        levels: 1,
+        stride: 0,
+        packaged_block: None,
+    };
+    let fmt = Some(Format::Rgba8Unorm);
+    assert!(scaled_target_fits_kpass(&td, 0, fmt, None, 1.0));
+    assert!(!scaled_target_fits_kpass(&td, 0, fmt, None, 2.5));
+}

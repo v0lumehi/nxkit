@@ -292,7 +292,7 @@ impl Gpu {
         // A render target that is copied back stays at the native size: the copy-back needs the guest layout. The
         // other attachments of its passes stay at the native size too, since a pass renders at one scale.
         self.pin_copyback_targets(plan, view, uses);
-        self.mark_kpass_targets(frame, plan, detail, ords, view, uses);
+        self.mark_kpass_targets(frame, plan, detail, ords, view, scale, uses);
         for (id, u) in uses.iter() {
             self.store.note(*id, *u);
         }

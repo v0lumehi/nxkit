@@ -34,7 +34,7 @@ use nxkit_metal::{
 pub(crate) use self::blocks::BlockTarget;
 use self::describe::{AliasKey, alias_key, alias_reusable, diag_contain, diag_split, kind_of};
 pub(crate) use self::describe::{
-    attachment_needs_format_view, describe, image_tic_needs_format_view, row_pitch,
+    attachment_needs_format_view, describe, image_tic_needs_format_view, row_pitch, scaled_size,
     tic_needs_format_view,
 };
 pub(crate) use self::uses::collect_uses;
@@ -126,7 +126,7 @@ struct Heat {
 /// A render target with a side shorter than this keeps its size at a render scale. Such targets hold data that shaders
 /// read texel by texel: Pokopia renders its exposure into 2x1 targets and its fog colour curves into 256x3 ones, and at
 /// scale 2 the title screen came out overexposed.
-const MIN_SCALED_SIDE: u32 = 32;
+pub(crate) const MIN_SCALED_SIDE: u32 = 32;
 
 /// The CPU writes a texture in at least this many frames before it can stay native.
 const HEAT_MIN_WRITES: u32 = 8;

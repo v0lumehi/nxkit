@@ -243,8 +243,46 @@ fn filter_candidates<K: Copy + Eq + std::hash::Hash>(
     }
 }
 
+/// True when a color attachment's effective scaled size at `lvl` fits `MAX_AREA` for `kpass`.
+pub(super) fn scaled_target_fits_kpass(
+    desc: &nxkit_nvn::layout::TextureDesc,
+    lvl: u32,
+    base_fmt: Option<Format>,
+    u: Option<&Use>,
+    scale: f32,
+) -> bool {
+    if desc.target == nxkit_nvn::layout::Target::D3 {
+        return false;
+    }
+    let scaled = scale != 1.0
+        && desc.width >= crate::textures::MIN_SCALED_SIDE
+        && desc.height >= crate::textures::MIN_SCALED_SIDE
+        && !u.is_some_and(|x| x.shader_img_write || x.cpu_read || x.pin_native)
+        && !base_fmt.is_some_and(|f| f.is_compressed());
+    let eff = if scaled {
+        base_fmt.map_or(scale, |f| {
+            crate::textures::clamp_target_scale(desc, f, scale)
+        })
+    } else {
+        1.0
+    };
+    let bw = if scaled {
+        crate::textures::scaled_size(desc.width, eff)
+    } else {
+        desc.width
+    };
+    let bh = if scaled {
+        crate::textures::scaled_size(desc.height, eff)
+    } else {
+        desc.height
+    };
+    let w = (bw >> lvl).max(1);
+    let h = (bh >> lvl).max(1);
+    u64::from(w) * u64::from(h) <= MAX_AREA
+}
+
 /// Marks colour targets of eligible `kpass` passes with `u.image_write = true` before `TextureStore::ensure` so
-/// ONLY actual `<= 128x128` `kpass` targets receive `MTLTextureUsageShaderWrite`, and never when mixed with
+/// ONLY actual `<= 256x256` (scaled) `kpass` targets receive `MTLTextureUsageShaderWrite`, and never when mixed with
 /// non-`kpass` render-pass writes in the same frame.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mark_target_uses(
@@ -255,6 +293,7 @@ pub(crate) fn mark_target_uses(
     programs: &Programs,
     store: &crate::textures::TextureStore,
     view: &dyn EncodeView,
+    scale: f32,
     uses: &mut FastMap<TexId, Use>,
 ) {
     if !enabled() {
@@ -305,15 +344,12 @@ pub(crate) fn mark_target_uses(
                         break;
                     };
                     let lvl = a.view.level();
-                    let w = (rec.desc.width >> lvl).max(1);
-                    let h = (rec.desc.height >> lvl).max(1);
-                    if u64::from(w) * u64::from(h) > MAX_AREA
-                        || rec.desc.target == nxkit_nvn::layout::Target::D3
+                    let base_fmt = texture_format(rec.desc.format).map(|m| m.format());
+                    if !scaled_target_fits_kpass(&rec.desc, lvl, base_fmt, uses.get(&a.tex), scale)
                     {
                         ok = false;
                         break;
                     }
-                    let base_fmt = texture_format(rec.desc.format).map(|m| m.format());
                     let view_fmt = a
                         .view
                         .format()

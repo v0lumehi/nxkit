@@ -55,7 +55,7 @@ pub(crate) fn row_pitch(rec: &TextureRecord) -> u32 {
     buffer_rows(rec.desc.width).map_or(0, |(w, _)| w * bpb)
 }
 
-fn scaled_size(v: u32, scale: f32) -> u32 {
+pub(crate) fn scaled_size(v: u32, scale: f32) -> u32 {
     ((v as f32 * scale).round() as u32).max(1)
 }
 

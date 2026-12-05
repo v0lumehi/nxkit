@@ -101,6 +101,7 @@ impl Gpu {
         plan: &PassPlan,
         snapshot: &Snapshot,
         detail: &FrameDetail,
+        scale: f32,
     ) -> FastMap<TexId, crate::textures::Use> {
         let mut uses = collect_uses(frame, plan, &detail.copies);
         let image_uses = crate::images::uses(
@@ -129,6 +130,7 @@ impl Gpu {
             &self.programs,
             &self.store,
             snapshot,
+            scale,
             &mut uses,
         );
         for (id, u) in &uses {
@@ -223,8 +225,14 @@ impl Gpu {
             Some(&rescaled_ids),
         )?;
         if !rescaled_ids.is_empty() {
-            let uses =
-                self.replay_uses(pools, &dump.frame, &dump.plan, &dump.snapshot, &dump.detail);
+            let uses = self.replay_uses(
+                pools,
+                &dump.frame,
+                &dump.plan,
+                &dump.snapshot,
+                &dump.detail,
+                scale,
+            );
             let mut to_clear = Vec::new();
             for gt in &dump.gpu_textures {
                 if !rescaled_ids.contains(&gt.id) {
@@ -420,7 +428,7 @@ impl Gpu {
             self.store.set_pools(pools);
             return;
         }
-        let uses = self.replay_uses(pools, frame, plan, snapshot, detail);
+        let uses = self.replay_uses(pools, frame, plan, snapshot, detail, scale);
 
         let mut stats = EncodeStats::default();
         let mut ensured: Vec<(TexId, Texture, usize)> = Vec::with_capacity(gpu_textures.len());
@@ -455,6 +463,7 @@ impl Gpu {
     }
 
     /// Marks eligible `kpass` targets with `u.image_write = true` before texture creation.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::gpu) fn mark_kpass_targets(
         &self,
         frame: &Frame,
@@ -462,6 +471,7 @@ impl Gpu {
         detail: &FrameDetail,
         ords: &[crate::ordinal::Ordinal],
         view: &dyn crate::snapshot::EncodeView,
+        scale: f32,
         uses: &mut crate::fastmap::FastMap<TexId, crate::textures::Use>,
     ) {
         crate::kpass::mark_target_uses(
@@ -472,6 +482,7 @@ impl Gpu {
             &self.programs,
             &self.store,
             view,
+            scale,
             uses,
         );
     }

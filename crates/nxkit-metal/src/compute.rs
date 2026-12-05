@@ -16,6 +16,7 @@ use crate::compute_icb::{ComputeIndirectCommandBuffer, check_range_buffer};
 use crate::databuf::DataBuffer;
 use crate::encode::CommandBuffer;
 use crate::error::{MetalError, Result, create};
+use crate::fence::Fence;
 use crate::guest::GuestMemory;
 use crate::pipeline::ComputePipeline;
 use crate::sampler::Sampler;
@@ -116,6 +117,20 @@ pub enum ComputeCommand {
     },
     /// A barrier with explicit stages. The stages must be `DISPATCH` or `BLIT` on the side of this pass.
     Depend(Dependency),
+    /// Waits on `fence` before `before` stages of this pass begin (`DISPATCH` or `BLIT`).
+    WaitFence {
+        /// The fence to wait on.
+        fence: Fence,
+        /// Consumer stages blocked until `fence` signals.
+        before: Stages,
+    },
+    /// Signals `fence` after `after` stages of this pass finish (`DISPATCH` or `BLIT`).
+    UpdateFence {
+        /// The fence to signal.
+        fence: Fence,
+        /// Producer stages that must finish before `fence` updates.
+        after: Stages,
+    },
     /// Copies a box between compatible textures of the same sample count. Compressed and uncompressed textures
     /// require an intermediate buffer, rather than a direct texture copy.
     CopyTexture {
@@ -338,6 +353,14 @@ impl ComputePass<'_> {
                     MTL4VisibilityOptions::Device,
                 ),
             ComputeCommand::Depend(d) => d.encode(&*self.enc, Stages::DISPATCH | Stages::BLIT)?,
+            ComputeCommand::WaitFence { fence, before } => {
+                fence.wait(&*self.enc, *before, Stages::DISPATCH | Stages::BLIT)?;
+                self.cb.retain_keep(fence.clone());
+            }
+            ComputeCommand::UpdateFence { fence, after } => {
+                fence.update(&*self.enc, *after, Stages::DISPATCH | Stages::BLIT)?;
+                self.cb.retain_keep(fence.clone());
+            }
             ComputeCommand::Timestamp { heap, index } => {
                 if *index as usize >= heap.len() {
                     return Err(MetalError::Invalid("the timestamp index is out of range"));

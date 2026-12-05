@@ -14,6 +14,7 @@ use crate::address::{GUEST_VA_BASE, GUEST_VA_MAX, is_guest_va};
 use crate::databuf::DataBuffer;
 use crate::device::Context;
 use crate::error::{MetalError, Result, create};
+use crate::fence::Fence;
 use crate::guest::GuestMemory;
 use crate::pipeline::{ComputePipeline, RenderPipeline};
 use crate::residency::ResidentGuard;
@@ -67,6 +68,7 @@ pub(crate) enum Keep {
     Icb(Box<IcbKeep>),
     TimestampHeap(Box<TimestampHeap>),
     Scratch(Arc<Scratch>),
+    Fence(Fence),
     Any(Arc<dyn Any>),
 }
 
@@ -99,6 +101,7 @@ impl_keep_from!(
     ArcDataBuffer(Arc<DataBuffer>),
     GuestMemory(Arc<GuestMemory>),
     Scratch(Arc<Scratch>),
+    Fence(Fence),
 );
 
 impl From<ArgumentTable> for Keep {

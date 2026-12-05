@@ -347,6 +347,15 @@ impl RenderPass<'_> {
                 &*self.enc,
                 Stages::VERTEX | Stages::FRAGMENT | Stages::OBJECT | Stages::MESH,
             )?,
+            RenderCommand::WaitFence { fence, before: s }
+            | RenderCommand::UpdateFence { fence, after: s } => {
+                fence.apply_render(
+                    &*self.enc,
+                    *s,
+                    matches!(cmd, RenderCommand::WaitFence { .. }),
+                )?;
+                self.cb.retain_keep(fence.clone());
+            }
             RenderCommand::SetVisibility { counting, offset } => {
                 let mode = if *counting {
                     if !offset.is_multiple_of(8)

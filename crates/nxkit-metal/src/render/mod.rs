@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use crate::barrier::Dependency;
+use crate::barrier::{Dependency, Stages};
 use crate::databuf::DataBuffer;
 use crate::error::{MetalError, Result};
+use crate::fence::Fence;
 use crate::format::{IndexType, LoadAction, Primitive, StoreAction};
 use crate::icb::IndirectCommandBuffer;
 use crate::pipeline::RenderPipeline;
@@ -242,6 +243,20 @@ pub enum RenderCommand {
     WaitForEarlierPasses,
     /// A barrier with explicit stages. The stages must be `VERTEX` or `FRAGMENT` on the side of this pass.
     Depend(Dependency),
+    /// Waits on `fence` before `before` stages of this pass begin (`VERTEX`, `FRAGMENT`, `OBJECT`, or `MESH`).
+    WaitFence {
+        /// The fence to wait on.
+        fence: Fence,
+        /// Consumer stages blocked until `fence` signals.
+        before: Stages,
+    },
+    /// Signals `fence` after `after` stages of this pass finish (`VERTEX`, `FRAGMENT`, `OBJECT`, or `MESH`).
+    UpdateFence {
+        /// The fence to signal.
+        fence: Fence,
+        /// Producer stages that must finish before `fence` updates.
+        after: Stages,
+    },
     /// Runs `count` commands of an ICB from `first`. The ICB, its pipelines and buffers stay alive until the GPU is done.
     ExecuteIcb {
         /// The ICB.

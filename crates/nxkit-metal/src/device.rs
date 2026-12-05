@@ -13,6 +13,7 @@ use objc2_metal::{
 };
 
 use crate::error::{MetalError, Result, create};
+use crate::fence::Fence;
 
 pub(crate) type RawDevice = Retained<ProtocolObject<dyn MTLDevice>>;
 pub(crate) type RawQueue = Retained<ProtocolObject<dyn MTL4CommandQueue>>;
@@ -138,6 +139,15 @@ impl Context {
     /// Adds the residency set of a `CAMetalLayer` to the queue.
     pub(crate) fn add_layer_residency(&self, set: &ProtocolObject<dyn MTLResidencySet>) {
         self.inner.queue.addResidencySet(set);
+    }
+
+    /// Creates a new GPU fence for pass-exact cross-encoder synchronization.
+    pub fn new_fence(&self) -> Result<Fence> {
+        self.inner
+            .device
+            .newFence()
+            .map(Fence::new)
+            .ok_or(MetalError::NoDevice("MTLDevice::newFence returned nil"))
     }
 }
 

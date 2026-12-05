@@ -49,6 +49,7 @@ pub mod display;
 mod drawable;
 mod encode;
 mod error;
+mod fence;
 mod format;
 mod frame;
 mod gputrace;
@@ -102,6 +103,7 @@ pub use deswizzle::{DESWIZZLE_MSL, DeswizzleParams, Deswizzler, Swizzler};
 pub use device::{Context, autorelease_pool};
 pub use encode::CommandBuffer;
 pub use error::{MetalError, Result};
+pub use fence::Fence;
 pub use format::{
     BcKind, Format, FormatClass, IndexType, LoadAction, Primitive, SampleType, StoreAction,
 };

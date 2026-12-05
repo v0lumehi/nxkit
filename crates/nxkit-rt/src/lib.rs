@@ -280,6 +280,31 @@ pub unsafe extern "C" fn nxkit_hle_find_big(name: *const c_char) -> *const c_voi
     }
 }
 
+/// Best-effort append of a fatal line to `~/Library/Logs/nxkit/last-error.log`.
+pub(crate) fn log_last_error(line: &str) {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    log_last_error_in_home(std::path::Path::new(&home), line);
+}
+
+fn log_last_error_in_home(home: &std::path::Path, line: &str) {
+    use std::io::Write;
+
+    let dir = home.join("Library/Logs/nxkit");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("last-error.log"))
+    else {
+        return;
+    };
+    let _ = writeln!(file, "{line}");
+}
+
 /// The names of the exported C symbols. The header has one declaration for each.
 pub const EXPORTS: [&str; 14] = [
     "nxkit_init",
@@ -404,5 +429,23 @@ mod tests {
     fn a_null_name_gives_null() {
         // SAFETY: a NULL name is allowed.
         assert!(unsafe { nxkit_hle_find(std::ptr::null()) }.is_null());
+    }
+
+    #[test]
+    fn logs_fatal_lines_to_last_error_log_without_panicking() {
+        let temp = std::env::temp_dir().join(format!("nxkit-rt-log-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        log_last_error_in_home(&temp, "nxkit-rt: warning: NVN test: reason");
+        let log_path = temp.join("Library/Logs/nxkit/last-error.log");
+        assert_eq!(
+            std::fs::read_to_string(&log_path).ok().as_deref(),
+            Some("nxkit-rt: warning: NVN test: reason\n")
+        );
+        let _ = std::fs::remove_dir_all(&temp);
+
+        let bad = std::env::temp_dir().join(format!("nxkit-rt-log-err-{}", std::process::id()));
+        assert!(std::fs::write(&bad, "not a directory").is_ok());
+        log_last_error_in_home(&bad, "ignored");
+        let _ = std::fs::remove_file(&bad);
     }
 }

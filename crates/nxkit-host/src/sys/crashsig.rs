@@ -1,7 +1,8 @@
 //! The report of a fatal signal: `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGFPE`, `SIGTRAP` and `SIGABRT`.
 //!
 //! Without it a fault ends the host with status 139 and no word: the crash reporter of macOS writes no report for
-//! most of them (the guest code is mapped by hand, outside dyld). The handler writes one block to stderr: the signal,
+//! most of them (the guest code is mapped by hand, outside dyld). The handler writes one block to stderr and to
+//! `~/Library/Logs/nxkit/last-error.log`: the signal,
 //! the address, the thread, the registers (in guest code they are the guest's own), and the frames of the frame
 //! pointer chain, each as `module+offset` (a guest module, see `docs/diagnostics.md` and `sym.py`) or as the host image
 //! and symbol that `dladdr` names. Then it puts back the handler it found (the stack overflow check of Rust's
@@ -16,7 +17,7 @@
 //! `mach_vm_read_overwrite`, which fails instead of faulting on an unreadable address. `dladdr` takes the lock of
 //! dyld. A fault inside dyld could hang there, which is the price of the names.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt::Write;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +39,9 @@ const SIGBUS: c_int = 10;
 const SIGSEGV: c_int = 11;
 const SA_ONSTACK: c_int = 0x1;
 const SA_SIGINFO: c_int = 0x40;
+const O_WRONLY: c_int = 0x0001;
+const O_APPEND: c_int = 0x0008;
+const O_CREAT: c_int = 0x0200;
 /// The size of the alternate signal stack of a thread.
 const ALT_STACK: usize = 64 << 10;
 /// The most frames of the frame pointer chain.
@@ -110,6 +114,8 @@ struct DlInfo {
 unsafe extern "C" {
     fn sigaction(sig: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
     fn sigaltstack(ss: *const StackT, old: *mut StackT) -> c_int;
+    fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
+    fn close(fd: c_int) -> c_int;
     fn write(fd: c_int, buf: *const c_void, n: usize) -> isize;
     fn pthread_self() -> usize;
     fn pthread_getname_np(thread: usize, name: *mut c_char, len: usize) -> c_int;
@@ -119,12 +125,43 @@ unsafe extern "C" {
     fn mach_vm_read_overwrite(task: u32, addr: u64, size: u64, data: u64, out: *mut u64) -> c_int;
 }
 
-/// The handlers that were there before, by the index in [`SIGNALS`].
-static OLD: OnceLock<[SigAction; SIGNALS.len()]> = OnceLock::new();
+struct State {
+    olds: [SigAction; SIGNALS.len()],
+    log_path: Option<CString>,
+}
+
+/// The handlers that were there before, by the index in [`SIGNALS`], and the crash log path.
+static STATE: OnceLock<State> = OnceLock::new();
 /// The guest modules: name, start, end.
 static MODULES: OnceLock<Vec<(String, u64, u64)>> = OnceLock::new();
 /// Set by the first report: a second fault (in the handler, or on another thread) only puts the old handler back.
 static REPORTED: AtomicBool = AtomicBool::new(false);
+
+fn build_log_path() -> Option<CString> {
+    let home = std::env::var_os("HOME")?;
+    let dir = std::path::Path::new(&home).join("Library/Logs/nxkit");
+    let _ = std::fs::create_dir_all(&dir);
+    CString::new(dir.join("last-error.log").as_os_str().as_encoded_bytes()).ok()
+}
+
+fn open_log_fd(path: Option<&CStr>) -> c_int {
+    let Some(path) = path else {
+        return -1;
+    };
+    // SAFETY: `path` is a valid NUL-terminated string. `open` is async-signal-safe on macOS.
+    unsafe { open(path.as_ptr(), O_WRONLY | O_CREAT | O_APPEND, 0o644 as c_int) }
+}
+
+struct LogFd(c_int);
+
+impl Drop for LogFd {
+    fn drop(&mut self) {
+        if self.0 >= 0 {
+            // SAFETY: `self.0` is an open descriptor owned by this guard.
+            unsafe { close(self.0) };
+        }
+    }
+}
 
 /// Installs the handler for the process and an alternate signal stack for this thread, once. Nothing with
 /// `NXKIT_CRASH_REPORT=0`.
@@ -141,7 +178,8 @@ pub fn install(env: &crate::hostenv::HostEnv) {
         // SAFETY: a null action only reads the current one into `olds[i]`, which is a valid `struct sigaction`.
         unsafe { sigaction(*sig, std::ptr::null(), &mut olds[i]) };
     }
-    if OLD.set(olds).is_err() {
+    let log_path = build_log_path();
+    if STATE.set(State { olds, log_path }).is_err() {
         return;
     }
     thread_stack();
@@ -161,7 +199,7 @@ pub fn install(env: &crate::hostenv::HostEnv) {
 
 /// Gives this thread an alternate signal stack when it has none, so a fault on an overflowed stack is still reported.
 pub fn thread_stack() {
-    if OLD.get().is_none() {
+    if STATE.get().is_none() {
         return;
     }
     let mut cur = StackT {
@@ -202,6 +240,7 @@ pub fn set_modules(modules: Vec<(String, u64, u64)>) {
 struct Buf {
     b: [u8; 8192],
     n: usize,
+    log_fd: c_int,
 }
 
 impl Write for Buf {
@@ -215,8 +254,15 @@ impl Write for Buf {
 
 impl Buf {
     fn flush(&mut self) {
+        if self.n == 0 {
+            return;
+        }
         // SAFETY: `b[..n]` is initialised. The descriptor is stderr, or the file behind the log pipe.
         unsafe { write(super::logpipe::direct_fd(), self.b.as_ptr().cast(), self.n) };
+        if self.log_fd >= 0 {
+            // SAFETY: `log_fd` is an open descriptor and `b[..n]` is initialised.
+            unsafe { write(self.log_fd, self.b.as_ptr().cast(), self.n) };
+        }
         self.n = 0;
     }
 }
@@ -282,16 +328,21 @@ extern "C" fn on_signal(sig: c_int, info: *mut SigInfo, uctx: *mut c_void) {
         report(sig, idx, info, uctx);
     }
     // Put back what was there and return: the fault happens again and that handler (or the default) ends it.
-    if let (Some(i), Some(olds)) = (idx, OLD.get()) {
-        // SAFETY: `olds[i]` is the action `sigaction` gave for this signal.
-        unsafe { sigaction(sig, &olds[i], std::ptr::null_mut()) };
+    if let (Some(i), Some(st)) = (idx, STATE.get()) {
+        // SAFETY: `st.olds[i]` is the action `sigaction` gave for this signal.
+        unsafe { sigaction(sig, &st.olds[i], std::ptr::null_mut()) };
     }
 }
 
 fn report(sig: c_int, idx: Option<usize>, info: *mut SigInfo, uctx: *mut c_void) {
     // The lines logged before the crash first: the writer of the log pipe still runs on its own thread.
     super::logpipe::settle(1500);
-    let mut w = Buf { b: [0; 8192], n: 0 };
+    let log_fd = LogFd(open_log_fd(STATE.get().and_then(|s| s.log_path.as_deref())));
+    let mut w = Buf {
+        b: [0; 8192],
+        n: 0,
+        log_fd: log_fd.0,
+    };
     let name = idx.map_or("signal", |i| SIGNALS[i].1);
     // SAFETY: the kernel passes a valid `siginfo_t` to an SA_SIGINFO handler.
     let (code, addr) = unsafe { info.as_ref() }.map_or((0, 0), |i| (i.code, i.addr));
@@ -376,10 +427,36 @@ mod tests {
 
     #[test]
     fn buffer_cuts_what_does_not_fit() {
-        let mut w = Buf { b: [0; 8192], n: 0 };
+        let mut w = Buf {
+            b: [0; 8192],
+            n: 0,
+            log_fd: -1,
+        };
         let long = "x".repeat(9000);
         let _ = w.write_str(&long);
         assert_eq!(w.n, 8192);
+    }
+
+    #[test]
+    fn buffer_flush_appends_to_log_fd() {
+        let path = std::env::temp_dir().join(format!("nxkit-crashsig-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let cpath = CString::new(path.as_os_str().as_encoded_bytes()).ok();
+        let fd = LogFd(open_log_fd(cpath.as_deref()));
+        assert!(fd.0 >= 0);
+        let mut w = Buf {
+            b: [0; 8192],
+            n: 0,
+            log_fd: fd.0,
+        };
+        let _ = writeln!(w, "fatal SIGSEGV");
+        w.flush();
+        drop(fd);
+        assert_eq!(
+            std::fs::read_to_string(&path).ok().as_deref(),
+            Some("fatal SIGSEGV\n")
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

@@ -22,7 +22,9 @@ pub(crate) const M: GuestMemory = GuestMemory;
 
 /// Ends the game and says which Vulkan function did it. The process aborts, as an NVN failure does (R15).
 pub(crate) fn fatal(name: &str, why: impl fmt::Display) -> ! {
-    eprintln!("nxkit-rt: warning: Vulkan {name}: {why}");
+    let msg = format!("nxkit-rt: warning: Vulkan {name}: {why}");
+    crate::log_last_error(&msg);
+    eprintln!("{msg}");
     std::process::abort()
 }
 

@@ -127,7 +127,13 @@ fn discover_outputs(
             if let Some(ref r) = result
                 && r.defer
             {
-                return Err(format!("{}: missing Unity shader type trees", file.rel));
+                return match &r.defer_reason {
+                    Some(why) => Err(format!(
+                        "{}: missing Unity shader type trees ({why})",
+                        file.rel
+                    )),
+                    None => Err(format!("{}: missing Unity shader type trees", file.rel)),
+                };
             }
             Ok((i, result, file_notes))
         })?;

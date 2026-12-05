@@ -18,6 +18,8 @@ pub struct FileResult {
     pub trees: crate::unity::ser::Trees,
     /// A Unity file without type trees: scanned again once every bundle's trees are known.
     pub defer: bool,
+    /// The reason a Unity file was deferred (for example, missing type tree details).
+    pub defer_reason: Option<String>,
 }
 
 /// `uniq_keys` (files: the first occurrence of a key wins) or the dict comprehension used for `main` (`last`: the

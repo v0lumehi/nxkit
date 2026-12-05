@@ -4,6 +4,14 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+## 0.17.1 - 2026-12-05
+
+### Fixed
+
+- `nxb-split`: decompress LZO1X and LZ4 blocks in Unreal Engine 3 packages (`.xxx`) alongside Zlib and Oodle (#129).
+- `nxkit-rt`, `nxkit-host`: write runtime NVN, Vulkan and graphics fatal lines and fatal signal crash reports (`SIGSEGV`, `SIGABRT` and other signals) to `~/Library/Logs/nxkit/last-error.log`, so launches from Finder keep the reason and the guest module frames (#126, #137, #139, #95).
+- `nxb-split`, `nxb-build`: include the Unity version, class ID and type hash in the error when a Unity file has no shader type tree (#102).
+
 ## 0.17.0 - 2026-12-03
 
 ### Added

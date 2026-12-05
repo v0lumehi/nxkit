@@ -181,7 +181,12 @@ impl Pipelines {
             self.stage_gmem_flat(vs),
             fs.and_then(|f| self.stage_gmem_flat(f)),
         ];
+        let nomark_fc = [
+            self.stage_pool_nomark(vs),
+            fs.and_then(|f| self.stage_pool_nomark(f)),
+        ];
         desc.gmem_flat = flat_fc;
+        desc.pool_nomark = nomark_fc;
         // The layer entry and the entries that keep the depth are other vertex functions: their pipelines have keys
         // of their own.
         let other_key;
@@ -205,6 +210,7 @@ impl Pipelines {
             paint,
             paint_dir,
             gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
+            pool_nomark: nomark_fc.into_iter().flatten().any(|v| v),
         });
         let vertex = point_size_key(&d.program.vertex, desc.vertex.1);
         if vs.swap != 0 || fs.is_some_and(|f| f.swap != 0) {
@@ -255,6 +261,7 @@ impl Pipelines {
                     alpha_to_coverage: desc.alpha_to_coverage,
                     rasterize: desc.rasterize,
                     gmem_flat: desc.gmem_flat,
+                    pool_nomark: desc.pool_nomark,
                 }),
             };
             self.builds.start(
@@ -359,6 +366,11 @@ impl Pipelines {
             self.stage_gmem_flat(ms),
             fs.and_then(|f| self.stage_gmem_flat(f)),
         ];
+        let nomark_fc = [
+            ts.and_then(|t| self.stage_pool_nomark(t)),
+            self.stage_pool_nomark(ms),
+            fs.and_then(|f| self.stage_pool_nomark(f)),
+        ];
         let key = mesh_key(&MeshKey {
             task: d.program.task.as_deref(),
             mesh: d.program.mesh.as_deref(),
@@ -369,6 +381,7 @@ impl Pipelines {
             alpha_to_coverage: d.raster.alpha_to_coverage,
             keeps_depth: mesh_fn != ms.entry,
             gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
+            pool_nomark: nomark_fc.into_iter().flatten().any(|v| v),
         });
         if let Some(p) = self.cache.cached_render(key) {
             return Ok((p, key));
@@ -393,6 +406,7 @@ impl Pipelines {
             mesh_threads: mi.threads,
             payload_bytes: ti.map_or(0, |t| t.payload),
             gmem_flat: flat_fc,
+            pool_nomark: nomark_fc,
         };
         let what = || {
             format!(

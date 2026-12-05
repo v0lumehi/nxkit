@@ -461,14 +461,25 @@ impl Bindless {
         self.tex_owner.len()
     }
 
+    /// True when the mark window is approaching a sweep and shaders should re-enable `dm_pool_mark`.
+    pub(crate) fn approaching_sweep(&self) -> bool {
+        self.marks.approaching_sweep()
+    }
+
     /// Reads the bitmap of the texture IDs up to `limit`, sweeps it when it is time and returns the wanted IDs in
     /// ascending order ([`marks::Marks`]).
     pub(crate) fn wanted(&mut self, limit: u32) -> Vec<u32> {
+        self.wanted_with_sweep(limit, true)
+    }
+
+    /// Like [`Bindless::wanted`], but preserves cached IDs without sweeping when `allow_sweep` is false.
+    pub(crate) fn wanted_with_sweep(&mut self, limit: u32, allow_sweep: bool) -> Vec<u32> {
         let words = ((limit >> 5) as usize + 1).min(self.tex_seen.len() as usize / 4);
         let bits = self.tex_seen.clone();
         // A word that cannot be read counts as 0.
-        self.marks.step_bulk(
+        self.marks.step_bulk_with_sweep(
             words,
+            allow_sweep,
             |dst| {
                 if bits.load_u32_slice(0, dst).is_err() {
                     dst.fill(0);

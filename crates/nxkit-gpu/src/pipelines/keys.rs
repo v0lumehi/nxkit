@@ -60,6 +60,8 @@ pub(super) struct RenderKey<'a> {
     pub paint_dir: bool,
     /// `dm_gmem_flat` is enabled on at least one stage (`"gmem-flat"` mixed into key only when true).
     pub gmem_flat: bool,
+    /// `dm_pool_nomark` is enabled on at least one stage (`"pool-nomark"` mixed into key only when true).
+    pub pool_nomark: bool,
 }
 
 /// The key of a render pipeline.
@@ -78,6 +80,9 @@ pub(super) fn render_key(k: &RenderKey<'_>) -> u64 {
     k.paint_dir.hash(&mut h);
     if k.gmem_flat {
         "gmem-flat".hash(&mut h);
+    }
+    if k.pool_nomark {
+        "pool-nomark".hash(&mut h);
     }
     h.finish()
 }
@@ -103,6 +108,8 @@ pub(super) struct MeshKey<'a> {
     pub keeps_depth: bool,
     /// `dm_gmem_flat` is enabled on at least one stage.
     pub gmem_flat: bool,
+    /// `dm_pool_nomark` is enabled on at least one stage.
+    pub pool_nomark: bool,
 }
 
 /// The key of a mesh pipeline.
@@ -125,20 +132,26 @@ pub(super) fn mesh_key(k: &MeshKey<'_>) -> u64 {
     if k.gmem_flat {
         "gmem-flat".hash(&mut h);
     }
+    if k.pool_nomark {
+        "pool-nomark".hash(&mut h);
+    }
     h.finish()
 }
 
 /// The key of the compute pipeline of the program with the shader key `program`.
 pub(super) fn compute_key(program: &str) -> u64 {
-    compute_key_with(program, false)
+    compute_key_with(program, false, false)
 }
 
-/// The key of a compute pipeline with optional `dm_gmem_flat` specialization.
-pub(super) fn compute_key_with(program: &str, gmem_flat: bool) -> u64 {
+/// The key of a compute pipeline with optional `dm_gmem_flat` and `dm_pool_nomark` specializations.
+pub(super) fn compute_key_with(program: &str, gmem_flat: bool, pool_nomark: bool) -> u64 {
     let mut h = DefaultHasher::new();
     ("compute", program).hash(&mut h);
     if gmem_flat {
         "gmem-flat".hash(&mut h);
+    }
+    if pool_nomark {
+        "pool-nomark".hash(&mut h);
     }
     h.finish()
 }
@@ -197,6 +210,7 @@ pub(super) fn entry_keys(e: &super::record::Entry) -> Vec<u64> {
                         paint: false,
                         paint_dir: false,
                         gmem_flat: false,
+                        pool_nomark: false,
                     })
                 })
                 .collect()
@@ -216,6 +230,7 @@ pub(super) fn entry_keys(e: &super::record::Entry) -> Vec<u64> {
                 alpha_to_coverage: m.a2c,
                 keeps_depth: m.mesh.1 != "main0",
                 gmem_flat: false,
+                pool_nomark: false,
             })]
         }
         Entry::Compute(c) => vec![compute_key(&program_of(&c.function.0))],

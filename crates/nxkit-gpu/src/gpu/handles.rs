@@ -242,6 +242,8 @@ impl Gpu {
         self.fill_samplers(view, stats);
         let reads_pool = self.frame_reads_pool(detail);
         if !reads_pool && !self.ever_read_pool {
+            self.pool_mark_frames = 4;
+            self.pipelines.set_pool_nomark(false);
             return (Vec::new(), false);
         }
         if reads_pool {
@@ -251,14 +253,20 @@ impl Gpu {
         if let Some(limit) = limit {
             self.bindless.raise_texture_limit(limit);
         }
-        let scanned = limit.map_or_else(Vec::new, |l| self.bindless.wanted(l));
-        self.pool_hint.set_ids(&scanned);
+        let ids = if let Some(pids) = view.pool_ids() {
+            self.pipelines.set_pool_nomark(true);
+            pids.to_vec()
+        } else {
+            let nomark = self.next_pool_nomark(reads_pool, view.desc_epoch());
+            self.pipelines.set_pool_nomark(nomark);
+            limit.map_or_else(Vec::new, |l| self.bindless.wanted_with_sweep(l, !nomark))
+        };
+        self.pool_hint.set_ids(&ids);
         // A texture of an element may be gone since the last frame (`nvnTextureFinalize`, eviction).
         self.pool_release();
-        if !reads_pool || (scanned.is_empty() && view.pool_ids().is_none_or(<[u32]>::is_empty)) {
+        if !reads_pool || ids.is_empty() {
             return (Vec::new(), reads_pool);
         }
-        let ids = view.pool_ids().map_or(scanned, <[u32]>::to_vec);
         nxkit_nvn::diag::note_n(nxkit_nvn::diag::Reason::PoolWanted, ids.len() as u64);
         (ids, reads_pool)
     }

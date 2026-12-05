@@ -174,6 +174,19 @@ fn the_bitmap_gives_the_marked_ids_and_a_sweep_clears_it() {
     );
 }
 
+#[test]
+fn non_sweeping_scan_keeps_marked_ids_without_clearing() {
+    let Some(ctx) = context() else { return };
+    let mut b = Bindless::new(&ctx).unwrap();
+    let seen = b.pool_buffers(0).remove(2);
+    seen.write(0, &(1u32 << 5).to_le_bytes()).unwrap();
+    assert_eq!(b.wanted_with_sweep(100, true), vec![5]);
+    for _ in 1..marks::SWEEP_EVERY {
+        assert_eq!(b.wanted_with_sweep(100, false), vec![5]);
+    }
+    assert_eq!(word(&seen, 0), 1 << 5, "non-sweeping scan must not clear");
+}
+
 /// The shape of the generated code (`strukt`, `element` with the mark, and `MARK` in `msl/pool.rs`), written by hand.
 const SHADER: &str = r#"
 #include <metal_stdlib>

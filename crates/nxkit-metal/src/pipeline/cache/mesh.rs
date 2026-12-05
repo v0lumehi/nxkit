@@ -37,7 +37,7 @@ impl PipelineCache {
         }
         let d = MTL4MeshRenderPipelineDescriptor::new();
         if let Some((lib, name)) = desc.object {
-            let of = lib.function_with(name, desc.gmem_flat[0])?;
+            let of = lib.function_with(name, desc.gmem_flat[0], desc.pool_nomark[0])?;
             d.setObjectFunctionDescriptor(Some(&of));
             d.setPayloadMemoryLength(desc.payload_bytes.max(16).next_multiple_of(16) as usize);
             if desc.object_threads != 0 {
@@ -47,7 +47,10 @@ impl PipelineCache {
                 }
             }
         }
-        let mf = desc.mesh.0.function_with(desc.mesh.1, desc.gmem_flat[1])?;
+        let mf = desc
+            .mesh
+            .0
+            .function_with(desc.mesh.1, desc.gmem_flat[1], desc.pool_nomark[1])?;
         d.setMeshFunctionDescriptor(Some(&mf));
         if desc.mesh_threads != 0 {
             d.setMaxTotalThreadsPerMeshThreadgroup(desc.mesh_threads as usize);
@@ -56,14 +59,14 @@ impl PipelineCache {
             }
         }
         let nop;
-        let (flib, fname, flat) = match desc.fragment {
-            Some(f) => (f.0, f.1, desc.gmem_flat[2]),
+        let (flib, fname, flat, nomark) = match desc.fragment {
+            Some(f) => (f.0, f.1, desc.gmem_flat[2], desc.pool_nomark[2]),
             None => {
                 nop = self.nop_fragment()?;
-                (&nop, NOP_FRAGMENT_NAME, None)
+                (&nop, NOP_FRAGMENT_NAME, None, None)
             }
         };
-        let ff = flib.function_with(fname, flat)?;
+        let ff = flib.function_with(fname, flat, nomark)?;
         d.setFragmentFunctionDescriptor(Some(&ff));
         check_sample_count(desc.sample_count)?;
         // SAFETY: the count was checked above and is a supported value.

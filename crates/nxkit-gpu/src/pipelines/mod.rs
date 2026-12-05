@@ -96,6 +96,8 @@ pub(crate) struct Pipelines {
     sync_only: AtomicBool,
     /// When true (`Whole` buffer without `overlap`), specialize `dm_gmem_flat` functions to `true`.
     gmem_flat: AtomicBool,
+    /// When true (replay or steady-state frame), specialize `dm_pool_nomark` functions to `true`.
+    pool_nomark: AtomicBool,
 }
 
 impl Drop for Pipelines {
@@ -201,6 +203,7 @@ impl Pipelines {
             depth_zero_to_one: AtomicBool::new(false),
             sync_only: AtomicBool::new(false),
             gmem_flat: AtomicBool::new(false),
+            pool_nomark: AtomicBool::new(false),
         })
     }
 
@@ -214,10 +217,21 @@ impl Pipelines {
         self.gmem_flat.store(on, Ordering::Relaxed);
     }
 
+    /// Sets `dm_pool_nomark` specialization for shaders with `"pool_nomark_fc": true`.
+    pub(crate) fn set_pool_nomark(&self, on: bool) {
+        self.pool_nomark.store(on, Ordering::Relaxed);
+    }
+
     /// Specialization value of `dm_gmem_flat` for `p`: `Some(flag)` when `p` declares it, else `None`.
     pub(super) fn stage_gmem_flat(&self, p: &StageProgram) -> Option<bool> {
         p.gmem_flat_fc
             .then(|| self.gmem_flat.load(Ordering::Relaxed))
+    }
+
+    /// Specialization value of `dm_pool_nomark` for `p`: `Some(flag)` when `p` declares it, else `None`.
+    pub(super) fn stage_pool_nomark(&self, p: &StageProgram) -> Option<bool> {
+        p.pool_nomark_fc
+            .then(|| self.pool_nomark.load(Ordering::Relaxed))
     }
 
     /// Sets the depth mode of the device (`nvnDeviceSetDepthMode`): `true` for 0 to 1. The draws after it take the
@@ -316,18 +330,19 @@ impl Pipelines {
     /// The compute pipeline of a program.
     pub(crate) fn compute(&self, key: &str, p: &StageProgram) -> Result<ComputePipeline, Skip> {
         let flat = self.stage_gmem_flat(p);
-        let pipe_key = compute_key_with(key, flat == Some(true));
+        let nomark = self.stage_pool_nomark(p);
+        let pipe_key = compute_key_with(key, flat == Some(true), nomark == Some(true));
         if p.swap != 0 {
             // A swapped library: a pipeline of its own, never kept (W37).
             let pipe_key = swapped_key(pipe_key, p.swap, 0);
             return self
                 .cache
-                .compute_scratch_specialized(pipe_key, &p.lib, &p.entry, flat)
+                .compute_scratch_specialized(pipe_key, &p.lib, &p.entry, flat, nomark)
                 .map_err(|e| pipe_failed(format_args!("compute {} (swapped): {e}", p.entry)));
         }
         let made = self
             .cache
-            .compute_specialized(pipe_key, &p.lib, &p.entry, flat);
+            .compute_specialized(pipe_key, &p.lib, &p.entry, flat, nomark);
         if made.is_ok() {
             record::compute(pipe_key, &p.lib, &p.entry);
         }

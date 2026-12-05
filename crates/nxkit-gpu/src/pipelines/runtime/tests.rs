@@ -193,6 +193,7 @@ fn the_shipped_list_gets_the_keys_the_encoder_computes() {
         paint: false,
         paint_dir: false,
         gmem_flat: false,
+        pool_nomark: false,
     });
     assert_eq!(r.key, Some(want));
     assert_eq!(

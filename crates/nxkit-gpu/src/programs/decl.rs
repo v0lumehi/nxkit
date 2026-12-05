@@ -242,6 +242,13 @@ pub(super) fn gmem_flat_fc(json: &Json) -> bool {
         .unwrap_or(false)
 }
 
+/// True when `_b.json` marks the shader as specializing `dm_pool_nomark` (`function_constant(241)`).
+pub(super) fn pool_nomark_fc(json: &Json) -> bool {
+    json.get("pool_nomark_fc")
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+}
+
 /// Parses `"threadgroup_size"` from `_b.json`, clamping each axis to at least 1.
 pub(super) fn threadgroup_size(json: &Json) -> [u32; 3] {
     let mut out = [1u32; 3];

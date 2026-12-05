@@ -330,6 +330,9 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
     if super::gmem_raw::has_gmem_map(&res) {
         r.set_extra("gmem_flat_fc", Value::Bool(true));
     }
+    if res.text.contains("dm_pool_mark(") {
+        r.set_extra("pool_nomark_fc", Value::Bool(true));
+    }
     r.raster = if shader == Shader::Vertex {
         super::facts_vs::raster(&s.info, props, &plan, &res)
     } else {

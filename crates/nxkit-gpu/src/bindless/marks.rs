@@ -47,26 +47,50 @@ impl Marks {
         )
     }
 
-    /// Bulk variant of [`Marks::step`] filling `self.current[..words]` in one slice call.
+    /// True when the next couple of frames will hit [`SWEEP_EVERY`], so live shaders should re-mark `seen`.
+    pub(crate) fn approaching_sweep(&self) -> bool {
+        (self.frames + 2).is_multiple_of(SWEEP_EVERY)
+    }
+
+    /// Bulk variant of [`Marks::step`] filling `self.current[..words]` in one slice call when `allow_sweep` holds,
+    /// or advancing the frame counter while preserving the existing `current`/`previous` sets when `dm_pool_nomark`
+    /// skipped marking on this frame.
+    #[cfg(test)]
     pub(crate) fn step_bulk(
         &mut self,
         words: usize,
         fill: impl FnOnce(&mut [u32]),
+        clear: impl FnMut(usize, u32),
+    ) -> Vec<u32> {
+        self.step_bulk_with_sweep(words, true, fill, clear)
+    }
+
+    /// Reads the bitmap when `allow_sweep` is true, or preserves the cached IDs when marking is skipped.
+    pub(crate) fn step_bulk_with_sweep(
+        &mut self,
+        words: usize,
+        allow_sweep: bool,
+        fill: impl FnOnce(&mut [u32]),
         mut clear: impl FnMut(usize, u32),
     ) -> Vec<u32> {
-        self.current.clear();
-        self.current.resize(words, 0);
-        fill(&mut self.current);
-        self.previous.resize(words, 0);
         self.frames += 1;
-        if self.frames.is_multiple_of(SWEEP_EVERY) {
-            self.previous.copy_from_slice(&self.current);
-            for (w, bits) in self.previous.iter().enumerate() {
-                if *bits != 0 {
-                    clear(w, *bits);
+        if allow_sweep {
+            self.current.clear();
+            self.current.resize(words, 0);
+            fill(&mut self.current);
+            self.previous.resize(words, 0);
+            if self.frames.is_multiple_of(SWEEP_EVERY) {
+                self.previous.copy_from_slice(&self.current);
+                for (w, bits) in self.previous.iter().enumerate() {
+                    if *bits != 0 {
+                        clear(w, *bits);
+                    }
                 }
+                self.current.fill(0);
             }
-            self.current.fill(0);
+        } else {
+            self.current.resize(words.max(self.current.len()), 0);
+            self.previous.resize(self.current.len(), 0);
         }
         let mut out = Vec::new();
         for (w, (c, p)) in self.current.iter().zip(&self.previous).enumerate() {

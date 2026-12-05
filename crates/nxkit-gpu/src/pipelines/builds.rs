@@ -37,6 +37,7 @@ pub(super) struct RenderJob {
     pub(super) alpha_to_coverage: bool,
     pub(super) rasterize: bool,
     pub(super) gmem_flat: [Option<bool>; 2],
+    pub(super) pool_nomark: [Option<bool>; 2],
 }
 
 /// A mesh pipeline: object, mesh and fragment stages.
@@ -51,6 +52,7 @@ pub(super) struct MeshJob {
     pub(super) mesh_threads: u32,
     pub(super) payload_bytes: u32,
     pub(super) gmem_flat: [Option<bool>; 3],
+    pub(super) pool_nomark: [Option<bool>; 3],
 }
 
 impl MeshJob {
@@ -69,6 +71,7 @@ impl MeshJob {
             mesh_threads: self.mesh_threads,
             payload_bytes: self.payload_bytes,
             gmem_flat: self.gmem_flat,
+            pool_nomark: self.pool_nomark,
         }
     }
 }
@@ -288,6 +291,7 @@ impl Builds {
                 desc.alpha_to_coverage = r.alpha_to_coverage;
                 desc.rasterize = r.rasterize;
                 desc.gmem_flat = r.gmem_flat;
+                desc.pool_nomark = r.pool_nomark;
                 build_render(
                     cache,
                     has_fallbacks,

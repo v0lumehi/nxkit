@@ -117,7 +117,7 @@ pub use pacing::{
 };
 pub use pipeline::{
     ArchiveConfig, BaseStats, ComputePipeline, GMEM_FLAT_FC, MeshPipelineDesc, MissWhy,
-    PipelineCache, RenderPipeline, RenderPipelineDesc, ShaderLibrary, Source,
+    POOL_NOMARK_FC, PipelineCache, RenderPipeline, RenderPipelineDesc, ShaderLibrary, Source,
 };
 pub use policy::{FrameSource, GameRate, PolicyInput, PresentPlan, choose_present_plan};
 pub use present::{Drawable, PRESENT_FORMAT, Presenter, TimedPresent, media_time};

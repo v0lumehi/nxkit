@@ -109,20 +109,24 @@ impl ShaderLibrary {
         &self,
         name: &str,
         gmem_flat: Option<bool>,
+        pool_nomark: Option<bool>,
     ) -> Result<Retained<MTL4FunctionDescriptor>> {
         let base = self.function(name)?;
-        let Some(flag) = gmem_flat else {
+        if gmem_flat.is_none() && pool_nomark.is_none() {
             return Ok(Retained::into_super(base));
-        };
+        }
         let cv = MTLFunctionConstantValues::new();
-        let val = u8::from(flag);
-        // SAFETY: `val` is a stack `u8` matching `MTLDataType::Bool` (1 byte) valid for the call duration.
-        unsafe {
-            cv.setConstantValue_type_atIndex(
-                NonNull::from(&val).cast(),
-                MTLDataType::Bool,
-                GMEM_FLAT_FC,
-            );
+        for (idx, flag) in [(GMEM_FLAT_FC, gmem_flat), (POOL_NOMARK_FC, pool_nomark)] {
+            let Some(flag) = flag else { continue };
+            let val = u8::from(flag);
+            // SAFETY: `val` is a stack `u8` matching `MTLDataType::Bool` (1 byte) valid for the call duration.
+            unsafe {
+                cv.setConstantValue_type_atIndex(
+                    NonNull::from(&val).cast(),
+                    MTLDataType::Bool,
+                    idx,
+                );
+            }
         }
         let spec = MTL4SpecializedFunctionDescriptor::new();
         spec.setFunctionDescriptor(Some(&base));
@@ -133,6 +137,8 @@ impl ShaderLibrary {
 
 /// Function constant index of flat single-delta global memory (`dm_gmem_flat` in `nxb-xlate` `msl/abi.rs`).
 pub const GMEM_FLAT_FC: usize = 240;
+/// Function constant index that bypasses `dm_pool_mark` atomic tracking (`dm_pool_nomark` in `nxb-xlate` `msl/pool.rs`).
+pub const POOL_NOMARK_FC: usize = 241;
 
 /// A compute pipeline state.
 #[derive(Clone)]
@@ -196,6 +202,8 @@ pub struct RenderPipelineDesc<'a> {
     pub persist: bool,
     /// Optional value of function constant [`GMEM_FLAT_FC`] per stage (`[vertex, fragment]`).
     pub gmem_flat: [Option<bool>; 2],
+    /// Optional value of function constant [`POOL_NOMARK_FC`] per stage (`[vertex, fragment]`).
+    pub pool_nomark: [Option<bool>; 2],
 }
 
 impl<'a> RenderPipelineDesc<'a> {
@@ -220,6 +228,7 @@ impl<'a> RenderPipelineDesc<'a> {
             rasterize: true,
             persist: false,
             gmem_flat: [None, None],
+            pool_nomark: [None, None],
         }
     }
 }
@@ -248,6 +257,8 @@ pub struct MeshPipelineDesc<'a> {
     pub payload_bytes: u32,
     /// Optional value of function constant [`GMEM_FLAT_FC`] per stage (`[object, mesh, fragment]`).
     pub gmem_flat: [Option<bool>; 3],
+    /// Optional value of function constant [`POOL_NOMARK_FC`] per stage (`[object, mesh, fragment]`).
+    pub pool_nomark: [Option<bool>; 3],
 }
 
 pub use cache::{ArchiveConfig, BaseStats, MissWhy, PipelineCache, Source};

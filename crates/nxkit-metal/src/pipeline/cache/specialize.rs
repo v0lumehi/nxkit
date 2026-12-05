@@ -90,6 +90,7 @@ pub(super) fn archivable(desc: &RenderPipelineDesc<'_>) -> bool {
         && !desc.support_icb
         && desc.rasterize
         && desc.gmem_flat == [None, None]
+        && desc.pool_nomark == [None, None]
 }
 
 /// The hash of the state of `desc` besides its colour attachments: 0 when it is the archived state, so all such
@@ -114,6 +115,9 @@ fn rest_of_state(desc: &RenderPipelineDesc<'_>) -> u64 {
     }
     if desc.gmem_flat != [None, None] {
         desc.gmem_flat.hash(&mut h);
+    }
+    if desc.pool_nomark != [None, None] {
+        desc.pool_nomark.hash(&mut h);
     }
     h.finish() | 1
 }

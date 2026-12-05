@@ -17,11 +17,16 @@ use crate::driver::TexInfo;
 pub const POOL_MIN: i32 = 33;
 
 /// The helper that sets the bit of a texture ID. A bit is set once, so most reads cost a load and no atomic.
-pub const MARK: &str = "template<typename P> static inline __attribute__((always_inline)) uint dm_pool_mark(constant P* p, uint i)
+/// Function constant `241` (`dm_pool_nomark`) lets steady-state frames skip the atomic read/write.
+pub const MARK: &str = "constant bool dm_pool_nomark [[function_constant(241)]];
+template<typename P> static inline __attribute__((always_inline)) uint dm_pool_mark(constant P* p, uint i)
 {
-    device atomic_uint* w = reinterpret_cast<device atomic_uint*>(p->seen) + (i >> 5);
-    uint b = 1u << (i & 31u);
-    if (!(atomic_load_explicit(w, memory_order_relaxed) & b)) atomic_fetch_or_explicit(w, b, memory_order_relaxed);
+    if (!dm_pool_nomark)
+    {
+        device atomic_uint* w = reinterpret_cast<device atomic_uint*>(p->seen) + (i >> 5);
+        uint b = 1u << (i & 31u);
+        if (!(atomic_load_explicit(w, memory_order_relaxed) & b)) atomic_fetch_or_explicit(w, b, memory_order_relaxed);
+    }
     return i;
 }
 
@@ -171,5 +176,7 @@ mod tests {
             element("t", "v1", true),
             "(&spvDescriptorSet0.t->e[0])[dm_pool_mark(spvDescriptorSet0.t, min(uint(v1), spvDescriptorSet0.t->n))]"
         );
+        assert!(MARK.contains("constant bool dm_pool_nomark [[function_constant(241)]];"));
+        assert!(MARK.contains("if (!dm_pool_nomark)"));
     }
 }

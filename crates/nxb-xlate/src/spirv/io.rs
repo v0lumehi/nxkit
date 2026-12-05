@@ -203,6 +203,66 @@ fn declare_indexed_io(
     Ok(())
 }
 
+fn input_builtin_spec(stage: Stage, v: IoVariable) -> Option<(u32, AggType, Option<u32>)> {
+    let f4 = AggType::VECTOR4 | AggType::FP32;
+    let u3 = AggType::VECTOR3 | AggType::U32;
+    let u4 = AggType::VECTOR4 | AggType::U32;
+    match (stage, v) {
+        (Stage::Vertex, IoVariable::VertexIndex) => Some((BI_VERTEX_INDEX, AggType::U32, None)),
+        (Stage::Vertex, IoVariable::InstanceIndex) => Some((BI_INSTANCE_INDEX, AggType::U32, None)),
+        (Stage::Vertex, IoVariable::BaseVertex) => {
+            Some((BI_BASE_VERTEX, AggType::U32, Some(CAP_DRAW_PARAMETERS)))
+        }
+        (Stage::Vertex, IoVariable::BaseInstance) => {
+            Some((BI_BASE_INSTANCE, AggType::U32, Some(CAP_DRAW_PARAMETERS)))
+        }
+        (Stage::Vertex, IoVariable::DrawIndex) => {
+            Some((BI_DRAW_INDEX, AggType::U32, Some(CAP_DRAW_PARAMETERS)))
+        }
+        (Stage::Fragment, IoVariable::FragmentCoord) => Some((BI_FRAG_COORD, f4, None)),
+        (Stage::Fragment, IoVariable::FrontFacing) => Some((BI_FRONT_FACING, AggType::BOOL, None)),
+        (Stage::Fragment, IoVariable::PointCoord) => {
+            Some((BI_POINT_COORD, AggType::VECTOR2 | AggType::FP32, None))
+        }
+        (Stage::Fragment, IoVariable::SampleId) => {
+            Some((BI_SAMPLE_ID, AggType::U32, Some(CAP_SAMPLE_RATE_SHADING)))
+        }
+        (Stage::Fragment, IoVariable::PrimitiveId) => {
+            Some((BI_PRIMITIVE_ID, AggType::U32, Some(CAP_GEOMETRY)))
+        }
+        (Stage::Fragment, IoVariable::Layer) => {
+            Some((BI_LAYER, AggType::U32, Some(CAP_SHADER_LAYER)))
+        }
+        (Stage::Fragment, IoVariable::ViewportIndex) => {
+            Some((BI_VIEWPORT_INDEX, AggType::U32, Some(CAP_MULTI_VIEWPORT)))
+        }
+        (Stage::Compute, IoVariable::ThreadId) => Some((BI_LOCAL_INVOCATION_ID, u3, None)),
+        (Stage::Compute, IoVariable::CtaId) => Some((BI_WORKGROUP_ID, u3, None)),
+        (Stage::Compute, IoVariable::GlobalId) => Some((BI_GLOBAL_INVOCATION_ID, u3, None)),
+        (Stage::Fragment | Stage::Compute, IoVariable::SubgroupLaneId) => Some((
+            BI_SUBGROUP_LOCAL_INVOCATION_ID,
+            AggType::U32,
+            Some(CAP_GROUP_NON_UNIFORM),
+        )),
+        (Stage::Fragment | Stage::Compute, IoVariable::SubgroupEqMask) => {
+            Some((BI_SUBGROUP_EQ_MASK, u4, Some(CAP_GROUP_NON_UNIFORM_BALLOT)))
+        }
+        (Stage::Fragment | Stage::Compute, IoVariable::SubgroupGeMask) => {
+            Some((BI_SUBGROUP_GE_MASK, u4, Some(CAP_GROUP_NON_UNIFORM_BALLOT)))
+        }
+        (Stage::Fragment | Stage::Compute, IoVariable::SubgroupGtMask) => {
+            Some((BI_SUBGROUP_GT_MASK, u4, Some(CAP_GROUP_NON_UNIFORM_BALLOT)))
+        }
+        (Stage::Fragment | Stage::Compute, IoVariable::SubgroupLeMask) => {
+            Some((BI_SUBGROUP_LE_MASK, u4, Some(CAP_GROUP_NON_UNIFORM_BALLOT)))
+        }
+        (Stage::Fragment | Stage::Compute, IoVariable::SubgroupLtMask) => {
+            Some((BI_SUBGROUP_LT_MASK, u4, Some(CAP_GROUP_NON_UNIFORM_BALLOT)))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn build_io(
     mb: &mut ModuleBuilder,
     info: &StructInfo,
@@ -213,8 +273,6 @@ pub(super) fn build_io(
     let mut plan = IoPlan::default();
     let d = &props.definitions;
     let f4 = AggType::VECTOR4 | AggType::FP32;
-    let u3 = AggType::VECTOR3 | AggType::U32;
-    let u4 = AggType::VECTOR4 | AggType::U32;
 
     let first_color = if d.dual_source_blend {
         info.io_definitions
@@ -244,18 +302,15 @@ pub(super) fn build_io(
                     declare_indexed_io(mb, &mut plan, true, f4)?;
                 }
                 (Stage::Vertex, IoVariable::UserDefined) => {
-                    declare_user_io(
-                        mb,
-                        &mut plan,
-                        UserIoSpec {
-                            v,
-                            loc,
-                            out: true,
-                            agg: f4,
-                            interp: None,
-                            dual_index: None,
-                        },
-                    )?;
+                    let spec = UserIoSpec {
+                        v,
+                        loc,
+                        out: true,
+                        agg: f4,
+                        interp: None,
+                        dual_index: None,
+                    };
+                    declare_user_io(mb, &mut plan, spec)?;
                 }
                 (Stage::Vertex, IoVariable::Position) => {
                     declare_builtin(mb, &mut plan, v, true, BI_POSITION, f4, None)?;
@@ -295,30 +350,19 @@ pub(super) fn build_io(
                     let ty = d.fragment_output_color_type(loc)?;
                     let dual = (d.dual_source_blend && ((loc - first_color) as u32) < 2)
                         .then_some((loc - first_color) as u32);
-                    declare_user_io(
-                        mb,
-                        &mut plan,
-                        UserIoSpec {
-                            v,
-                            loc,
-                            out: true,
-                            agg: ty,
-                            interp: None,
-                            dual_index: dual,
-                        },
-                    )?;
+                    let spec = UserIoSpec {
+                        v,
+                        loc,
+                        out: true,
+                        agg: ty,
+                        interp: None,
+                        dual_index: dual,
+                    };
+                    declare_user_io(mb, &mut plan, spec)?;
                 }
                 (Stage::Fragment, IoVariable::FragmentOutputDepth) => {
                     plan.uses_depth = true;
-                    declare_builtin(
-                        mb,
-                        &mut plan,
-                        v,
-                        true,
-                        BI_FRAG_DEPTH,
-                        AggType::FP32,
-                        None,
-                    )?;
+                    declare_builtin(mb, &mut plan, v, true, BI_FRAG_DEPTH, AggType::FP32, None)?;
                 }
                 _ => {
                     return Err(format!(
@@ -334,19 +378,15 @@ pub(super) fn build_io(
                     declare_indexed_io(mb, &mut plan, false, f4)?;
                 }
                 (Stage::Vertex, IoVariable::UserDefined) => {
-                    let ty = d.user_defined_type(loc, false)?;
-                    declare_user_io(
-                        mb,
-                        &mut plan,
-                        UserIoSpec {
-                            v,
-                            loc,
-                            out: false,
-                            agg: ty,
-                            interp: None,
-                            dual_index: None,
-                        },
-                    )?;
+                    let spec = UserIoSpec {
+                        v,
+                        loc,
+                        out: false,
+                        agg: d.user_defined_type(loc, false)?,
+                        interp: None,
+                        dual_index: None,
+                    };
+                    declare_user_io(mb, &mut plan, spec)?;
                 }
                 (Stage::Fragment, IoVariable::UserDefined) => {
                     let imap = d.imap_types.get(loc as usize).copied().unwrap_or([2; 4]);
@@ -356,123 +396,87 @@ pub(super) fn build_io(
                         3 => Some(DEC_NO_PERSPECTIVE),
                         _ => None,
                     };
-                    declare_user_io(
-                        mb,
-                        &mut plan,
-                        UserIoSpec {
-                            v,
-                            loc,
-                            out: false,
-                            agg: f4,
-                            interp,
-                            dual_index: None,
-                        },
-                    )?;
-                }
-                (Stage::Vertex, IoVariable::VertexIndex) => {
-                    declare_builtin(mb, &mut plan, v, false, BI_VERTEX_INDEX, AggType::U32, None)?;
-                }
-                (Stage::Vertex, IoVariable::InstanceIndex) => {
-                    declare_builtin(mb, &mut plan, v, false, BI_INSTANCE_INDEX, AggType::U32, None)?;
+                    let spec = UserIoSpec {
+                        v,
+                        loc,
+                        out: false,
+                        agg: f4,
+                        interp,
+                        dual_index: None,
+                    };
+                    declare_user_io(mb, &mut plan, spec)?;
                 }
                 (Stage::Vertex, IoVariable::VertexId) => {
-                    declare_builtin(mb, &mut plan, IoVariable::VertexIndex, false, BI_VERTEX_INDEX, AggType::U32, None)?;
+                    declare_builtin(
+                        mb,
+                        &mut plan,
+                        IoVariable::VertexIndex,
+                        false,
+                        BI_VERTEX_INDEX,
+                        AggType::U32,
+                        None,
+                    )?;
                     mb.cap(CAP_DRAW_PARAMETERS);
-                    declare_builtin(mb, &mut plan, IoVariable::BaseVertex, false, BI_BASE_VERTEX, AggType::U32, None)?;
+                    declare_builtin(
+                        mb,
+                        &mut plan,
+                        IoVariable::BaseVertex,
+                        false,
+                        BI_BASE_VERTEX,
+                        AggType::U32,
+                        None,
+                    )?;
                 }
                 (Stage::Vertex, IoVariable::InstanceId) => {
-                    declare_builtin(mb, &mut plan, IoVariable::InstanceIndex, false, BI_INSTANCE_INDEX, AggType::U32, None)?;
+                    declare_builtin(
+                        mb,
+                        &mut plan,
+                        IoVariable::InstanceIndex,
+                        false,
+                        BI_INSTANCE_INDEX,
+                        AggType::U32,
+                        None,
+                    )?;
                     mb.cap(CAP_DRAW_PARAMETERS);
-                    declare_builtin(mb, &mut plan, IoVariable::BaseInstance, false, BI_BASE_INSTANCE, AggType::U32, None)?;
-                }
-                (Stage::Vertex, IoVariable::BaseVertex) => {
-                    mb.cap(CAP_DRAW_PARAMETERS);
-                    declare_builtin(mb, &mut plan, v, false, BI_BASE_VERTEX, AggType::U32, None)?;
-                }
-                (Stage::Vertex, IoVariable::BaseInstance) => {
-                    mb.cap(CAP_DRAW_PARAMETERS);
-                    declare_builtin(mb, &mut plan, v, false, BI_BASE_INSTANCE, AggType::U32, None)?;
-                }
-                (Stage::Vertex, IoVariable::DrawIndex) => {
-                    mb.cap(CAP_DRAW_PARAMETERS);
-                    declare_builtin(mb, &mut plan, v, false, BI_DRAW_INDEX, AggType::U32, None)?;
-                }
-                (Stage::Fragment, IoVariable::FragmentCoord) => {
-                    plan.uses_frag_coord = true;
-                    declare_builtin(mb, &mut plan, v, false, BI_FRAG_COORD, f4, None)?;
-                }
-                (Stage::Fragment, IoVariable::FrontFacing) => {
-                    declare_builtin(mb, &mut plan, v, false, BI_FRONT_FACING, AggType::BOOL, None)?;
-                }
-                (Stage::Fragment, IoVariable::PointCoord) => {
-                    declare_builtin(mb, &mut plan, v, false, BI_POINT_COORD, AggType::VECTOR2 | AggType::FP32, None)?;
-                }
-                (Stage::Fragment, IoVariable::SampleId) => {
-                    mb.cap(CAP_SAMPLE_RATE_SHADING);
-                    declare_builtin(mb, &mut plan, v, false, BI_SAMPLE_ID, AggType::U32, None)?;
-                }
-                (Stage::Fragment, IoVariable::PrimitiveId) => {
-                    mb.cap(CAP_GEOMETRY);
-                    declare_builtin(mb, &mut plan, v, false, BI_PRIMITIVE_ID, AggType::U32, None)?;
-                }
-                (Stage::Fragment, IoVariable::Layer) => {
-                    mb.cap(CAP_SHADER_LAYER);
-                    declare_builtin(mb, &mut plan, v, false, BI_LAYER, AggType::U32, None)?;
-                }
-                (Stage::Fragment, IoVariable::ViewportIndex) => {
-                    mb.cap(CAP_MULTI_VIEWPORT);
-                    declare_builtin(mb, &mut plan, v, false, BI_VIEWPORT_INDEX, AggType::U32, None)?;
+                    declare_builtin(
+                        mb,
+                        &mut plan,
+                        IoVariable::BaseInstance,
+                        false,
+                        BI_BASE_INSTANCE,
+                        AggType::U32,
+                        None,
+                    )?;
                 }
                 (Stage::Fragment, IoVariable::ThreadKill | IoVariable::HelperInvocation) => {
-                    declare_builtin(mb, &mut plan, IoVariable::HelperInvocation, false, BI_HELPER_INVOCATION, AggType::BOOL, None)?;
-                }
-                (Stage::Compute, IoVariable::ThreadId) => {
-                    declare_builtin(mb, &mut plan, v, false, BI_LOCAL_INVOCATION_ID, u3, None)?;
-                }
-                (Stage::Compute, IoVariable::CtaId) => {
-                    declare_builtin(mb, &mut plan, v, false, BI_WORKGROUP_ID, u3, None)?;
-                }
-                (Stage::Compute, IoVariable::GlobalId) => {
-                    declare_builtin(mb, &mut plan, v, false, BI_GLOBAL_INVOCATION_ID, u3, None)?;
-                }
-                (
-                    Stage::Fragment | Stage::Compute,
-                    IoVariable::SubgroupLaneId
-                    | IoVariable::SubgroupEqMask
-                    | IoVariable::SubgroupGeMask
-                    | IoVariable::SubgroupGtMask
-                    | IoVariable::SubgroupLeMask
-                    | IoVariable::SubgroupLtMask,
-                ) => {
-                    mb.cap(CAP_GROUP_NON_UNIFORM);
-                    if v == IoVariable::SubgroupLaneId {
-                        declare_builtin(
-                            mb,
-                            &mut plan,
-                            v,
-                            false,
-                            BI_SUBGROUP_LOCAL_INVOCATION_ID,
-                            AggType::U32,
-                            None,
-                        )?;
-                    } else {
-                        mb.cap(CAP_GROUP_NON_UNIFORM_BALLOT);
-                        let bi = match v {
-                            IoVariable::SubgroupEqMask => BI_SUBGROUP_EQ_MASK,
-                            IoVariable::SubgroupGeMask => BI_SUBGROUP_GE_MASK,
-                            IoVariable::SubgroupGtMask => BI_SUBGROUP_GT_MASK,
-                            IoVariable::SubgroupLeMask => BI_SUBGROUP_LE_MASK,
-                            _ => BI_SUBGROUP_LT_MASK,
-                        };
-                        declare_builtin(mb, &mut plan, v, false, bi, u4, None)?;
-                    }
+                    declare_builtin(
+                        mb,
+                        &mut plan,
+                        IoVariable::HelperInvocation,
+                        false,
+                        BI_HELPER_INVOCATION,
+                        AggType::BOOL,
+                        None,
+                    )?;
                 }
                 _ => {
-                    return Err(format!(
-                        "unported: input variable {} in stage {}",
-                        v.0,
-                        stage.as_str()
-                    ));
+                    let Some((bi, agg, cap)) = input_builtin_spec(stage, v) else {
+                        return Err(format!(
+                            "unported: input variable {} in stage {}",
+                            v.0,
+                            stage.as_str()
+                        ));
+                    };
+                    if let Some(c) = cap {
+                        mb.cap(c);
+                        if c == CAP_GROUP_NON_UNIFORM_BALLOT {
+                            mb.cap(CAP_GROUP_NON_UNIFORM);
+                        }
+                    }
+                    if v == IoVariable::FragmentCoord {
+                        plan.uses_frag_coord = true;
+                    }
+                    declare_builtin(mb, &mut plan, v, false, bi, agg, None)?;
                 }
             }
         }
@@ -492,7 +496,8 @@ pub(super) fn build_io(
     }
 
     plan.stage_inputs.sort_by_key(|s| (s.location, s.component));
-    plan.stage_outputs.sort_by_key(|s| (s.location, s.component));
+    plan.stage_outputs
+        .sort_by_key(|s| (s.location, s.component));
     Ok(plan)
 }
 
@@ -531,7 +536,11 @@ pub(super) fn fill_reflection(
 ) {
     refl.inputs = plan.stage_inputs.clone();
     refl.outputs = plan.stage_outputs.clone();
-    refl.builtin_inputs = plan.builtin_inputs.iter().map(|s| (*s).to_string()).collect();
+    refl.builtin_inputs = plan
+        .builtin_inputs
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
     refl.builtin_outputs = plan
         .builtin_outputs
         .iter()

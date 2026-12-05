@@ -36,7 +36,13 @@ enum Place {
     Val(Val),
 }
 
-fn buffer_place(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData, trailing: usize) -> R<Place> {
+fn buffer_place(
+    ctx: &mut EmitCtx<'_>,
+    ev: &mut dyn Eval,
+    inst: Inst,
+    o: &OpData,
+    trailing: usize,
+) -> R<Place> {
     let cb = o.storage_kind == StorageKind::ConstantBuffer;
     let binding = ctx
         .const_of(ctx.src(o, 0)?)
@@ -54,7 +60,11 @@ fn buffer_place(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData
         .get(field as usize)
         .ok_or("buffer field out of range")?;
     let ty = scalar_of(f.ty);
-    let mem = if ty == AggType::BOOL { AggType::U32 } else { ty };
+    let mem = if ty == AggType::BOOL {
+        AggType::U32
+    } else {
+        ty
+    };
     let sc = if cb { SC_UNIFORM } else { SC_STORAGE_BUFFER };
     let std140 = bv.def.layout != 1;
     let is_arr = f.ty.0 & AggType::ARRAY.0 != 0;
@@ -85,7 +95,13 @@ fn buffer_place(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData
     })
 }
 
-fn memory_place(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData, trailing: usize) -> R<Place> {
+fn memory_place(
+    ctx: &mut EmitCtx<'_>,
+    ev: &mut dyn Eval,
+    inst: Inst,
+    o: &OpData,
+    trailing: usize,
+) -> R<Place> {
     let local = o.storage_kind == StorageKind::LocalMemory;
     let id = ctx
         .const_of(ctx.src(o, 0)?)
@@ -117,7 +133,11 @@ fn memory_place(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData
         ty: mv.scalar_agg,
         mem: mv.scalar_agg,
         scope: if local { SCOPE_DEVICE } else { SCOPE_WORKGROUP },
-        sem: if local { SEM_RELAXED } else { SEM_WORKGROUP_MEMORY },
+        sem: if local {
+            SEM_RELAXED
+        } else {
+            SEM_WORKGROUP_MEMORY
+        },
         atomic_ok: !local,
     })
 }
@@ -374,7 +394,10 @@ pub(super) fn emit_subgroup_barrier(
                 Inst::VoteAny => OP_GROUP_NON_UNIFORM_ANY,
                 _ => OP_GROUP_NON_UNIFORM_ALL_EQUAL,
             };
-            Ok(Some(Val::new(ctx.emit_op(op, bty, &[scope_sg, p.id]), AggType::BOOL)))
+            Ok(Some(Val::new(
+                ctx.emit_op(op, bty, &[scope_sg, p.id]),
+                AggType::BOOL,
+            )))
         }
         Inst::Shuffle | Inst::ShuffleDown | Inst::ShuffleUp | Inst::ShuffleXor => {
             if matches!(inst, Inst::Shuffle | Inst::ShuffleXor) {
@@ -448,7 +471,10 @@ pub(super) fn emit_subgroup_barrier(
             let (mem_scope, sem_bits) = if inst == Inst::MemoryBarrier {
                 (
                     SCOPE_DEVICE,
-                    SEM_ACQUIRE_RELEASE | SEM_UNIFORM_MEMORY | SEM_WORKGROUP_MEMORY | SEM_IMAGE_MEMORY,
+                    SEM_ACQUIRE_RELEASE
+                        | SEM_UNIFORM_MEMORY
+                        | SEM_WORKGROUP_MEMORY
+                        | SEM_IMAGE_MEMORY,
                 )
             } else {
                 (SCOPE_WORKGROUP, SEM_ACQUIRE_RELEASE | SEM_WORKGROUP_MEMORY)

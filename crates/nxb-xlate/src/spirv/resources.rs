@@ -2,7 +2,9 @@
 
 use super::consts::*;
 use super::refl::{DescriptorBinding, DescriptorKind};
-use super::types::{agg_scalar_type_id, agg_type_id, buffer_struct_type, image_type_id, null_of_agg};
+use super::types::{
+    agg_scalar_type_id, agg_type_id, buffer_struct_type, image_type_id, null_of_agg,
+};
 use super::writer::ModuleBuilder;
 use crate::driver::{Program, TexInfo};
 use crate::ir::agg::AggType;
@@ -133,7 +135,11 @@ fn cbuf_slot_from_name(name: &str) -> Option<i32> {
 }
 
 fn sbuf_slot_from_info(program: &Program, def: &BufferDef) -> Option<i32> {
-    if let Some(b) = program.sbufs.iter().find(|b| b.binding == i64::from(def.binding)) {
+    if let Some(b) = program
+        .sbufs
+        .iter()
+        .find(|b| b.binding == i64::from(def.binding))
+    {
         return i32::try_from(b.slot).ok();
     }
     let (_, tail) = def.name.split_once("_s")?;
@@ -141,9 +147,9 @@ fn sbuf_slot_from_info(program: &Program, def: &BufferDef) -> Option<i32> {
 }
 
 fn tex_slot_from_info(list: &[TexInfo], def: &TextureDef, is_image: bool) -> Option<i32> {
-    let info = list
-        .iter()
-        .find(|t| t.binding == i64::from(def.binding) && t.array_length == i64::from(def.array_length))?;
+    let info = list.iter().find(|t| {
+        t.binding == i64::from(def.binding) && t.array_length == i64::from(def.array_length)
+    })?;
     let s = crate::accessor::slot(info.handle as i32, info.cbuf_slot as i32, is_image);
     (s >= 0).then_some(s)
 }
@@ -157,7 +163,11 @@ fn declare_buffer(
     nvn_slot: Option<i32>,
 ) -> Result<(), String> {
     let (struct_ty, size_bytes) = buffer_struct_type(mb, def)?;
-    let sc = if is_ssbo { SC_STORAGE_BUFFER } else { SC_UNIFORM };
+    let sc = if is_ssbo {
+        SC_STORAGE_BUFFER
+    } else {
+        SC_UNIFORM
+    };
     let ptr_ty = mb.ty_ptr(sc, struct_ty);
     let var_id = mb.global_var(ptr_ty, sc, None);
     mb.name(var_id, &def.name);

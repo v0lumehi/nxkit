@@ -143,10 +143,9 @@ fn emit_op_node(ctx: &mut EmitCtx<'_>, ev: &mut Driver, o: &OpData) -> R<Option<
         | Inst::SubgroupBarrier
         | Inst::GroupMemoryBarrier
         | Inst::MemoryBarrier => emit_subgroup_barrier(ctx, ev, inst, o),
-        Inst::TextureSample
-        | Inst::TextureQuerySamples
-        | Inst::TextureQuerySize
-        | Inst::Lod => emit_texture(ctx, ev, inst, o),
+        Inst::TextureSample | Inst::TextureQuerySamples | Inst::TextureQuerySize | Inst::Lod => {
+            emit_texture(ctx, ev, inst, o)
+        }
         Inst::ImageLoad | Inst::ImageStore | Inst::ImageAtomic => emit_image(ctx, ev, inst, o),
         Inst::Return
         | Inst::Discard
@@ -277,16 +276,13 @@ fn emit_assign(ctx: &mut EmitCtx<'_>, ev: &mut Driver, dest: A, src: A) -> R<()>
     };
     let v = ev.get(ctx, var_type, src)?;
     let ptr = match ty {
-        OperandType::LocalVariable => ctx
-            .local_vars
-            .get(&dest)
-            .ok_or("undeclared local variable")?
-            .0,
-        OperandType::Argument => ctx
-            .arg_vars
-            .get(&value)
-            .ok_or("undeclared argument")?
-            .0,
+        OperandType::LocalVariable => {
+            ctx.local_vars
+                .get(&dest)
+                .ok_or("undeclared local variable")?
+                .0
+        }
+        OperandType::Argument => ctx.arg_vars.get(&value).ok_or("undeclared argument")?.0,
         other => return Err(format!("invalid assignment destination {other:?}")),
     };
     ctx.emit_void(OP_STORE, &[ptr, v.id]);
@@ -524,7 +520,15 @@ fn emit_module_inner(s: &Structured, options: &Options) -> R<Translated> {
     mb.entry_point(stage.execution_model(), entry_fn_id, &entry_name, &iface);
     emit_execution_modes(&mut mb, entry_fn_id, stage, &s.props, &io, local_size);
 
-    let mut ctx = EmitCtx::new(&mut mb, &s.info, &s.props, &res, &io, (stage, options), func_ids);
+    let mut ctx = EmitCtx::new(
+        &mut mb,
+        &s.info,
+        &s.props,
+        &res,
+        &io,
+        (stage, options),
+        func_ids,
+    );
     let mut ev = Driver;
     for idx in 0..s.info.functions.len() {
         emit_function(&mut ctx, &mut ev, idx)?;

@@ -187,7 +187,8 @@ impl ModuleBuilder {
             return id;
         }
         let id = self.fresh();
-        self.types_globals.push(SpvInst::new(OP_TYPE_VOID, vec![id]));
+        self.types_globals
+            .push(SpvInst::new(OP_TYPE_VOID, vec![id]));
         self.t_void = Some(id);
         id
     }
@@ -197,7 +198,8 @@ impl ModuleBuilder {
             return id;
         }
         let id = self.fresh();
-        self.types_globals.push(SpvInst::new(OP_TYPE_BOOL, vec![id]));
+        self.types_globals
+            .push(SpvInst::new(OP_TYPE_BOOL, vec![id]));
         self.t_bool = Some(id);
         id
     }

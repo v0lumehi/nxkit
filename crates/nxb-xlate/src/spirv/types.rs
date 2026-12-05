@@ -135,7 +135,10 @@ fn field_align(f: &Field, std140: bool) -> u32 {
 
 /// Build a `Block`-decorated struct type for a `BufferDef`, returning `(struct_id, byte_size)`.
 /// If the buffer has a runtime-sized trailing array (`array_length == 0`), `byte_size` is `0`.
-pub(super) fn buffer_struct_type(mb: &mut ModuleBuilder, b: &BufferDef) -> Result<(u32, u32), String> {
+pub(super) fn buffer_struct_type(
+    mb: &mut ModuleBuilder,
+    b: &BufferDef,
+) -> Result<(u32, u32), String> {
     let std140 = b.layout != 1;
     let mut member_types = Vec::with_capacity(b.fields.len());
     let mut offsets = Vec::with_capacity(b.fields.len());
@@ -195,7 +198,10 @@ pub(super) fn buffer_struct_type(mb: &mut ModuleBuilder, b: &BufferDef) -> Resul
     Ok((st, size))
 }
 
-pub(super) fn sampler_dim_of(mb: &mut ModuleBuilder, ty: SamplerType) -> Result<(u32, u32, u32, u32), String> {
+pub(super) fn sampler_dim_of(
+    mb: &mut ModuleBuilder,
+    ty: SamplerType,
+) -> Result<(u32, u32, u32, u32), String> {
     let dim = match ty.0 & SamplerType::MASK {
         1 => {
             mb.cap(CAP_SAMPLED_1D);
@@ -222,7 +228,10 @@ pub(super) fn sampler_dim_of(mb: &mut ModuleBuilder, ty: SamplerType) -> Result<
 }
 
 pub(super) fn image_format_of(format_idx: usize) -> u32 {
-    let name = TEXTURE_FORMATS.get(format_idx).copied().unwrap_or("Unknown");
+    let name = TEXTURE_FORMATS
+        .get(format_idx)
+        .copied()
+        .unwrap_or("Unknown");
     match name {
         "R8Unorm" => 15,
         "R8Snorm" => 20,

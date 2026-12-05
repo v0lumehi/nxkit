@@ -125,7 +125,8 @@ impl<'a> EmitCtx<'a> {
         if self.cur_label == 0 {
             return;
         }
-        self.blocks.push(SpvInst::new(OP_LABEL, vec![self.cur_label]));
+        self.blocks
+            .push(SpvInst::new(OP_LABEL, vec![self.cur_label]));
         self.blocks.append(&mut self.cur_insts);
         self.cur_label = 0;
         self.terminated = true;
@@ -188,7 +189,10 @@ impl<'a> EmitCtx<'a> {
         let target_ty = agg_type_id(self.mb, to)?;
         if ts == AggType::BOOL {
             let as_s32 = if fs == AggType::FP32 {
-                let s32_ty = agg_type_id(self.mb, AggType(AggType::S32.0 | (v.ty.0 & AggType::ELEMENT_COUNT_MASK)))?;
+                let s32_ty = agg_type_id(
+                    self.mb,
+                    AggType(AggType::S32.0 | (v.ty.0 & AggType::ELEMENT_COUNT_MASK)),
+                )?;
                 self.emit_op(OP_BITCAST, s32_ty, &[v.id])
             } else {
                 v.id
@@ -234,10 +238,7 @@ impl<'a> EmitCtx<'a> {
                     Ok(Some(Val::new(id, AggType::S32)))
                 }
                 OperandType::LocalVariable => {
-                    let &(ptr, vty) = self
-                        .local_vars
-                        .get(&a)
-                        .ok_or("undeclared local variable")?;
+                    let &(ptr, vty) = self.local_vars.get(&a).ok_or("undeclared local variable")?;
                     let id = self.load_var(ptr, vty)?;
                     Ok(Some(Val::new(id, vty)))
                 }

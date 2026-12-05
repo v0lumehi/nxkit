@@ -218,9 +218,7 @@ impl Failure {
 
 /// Parse a 16-hex-char Maxwell shader key into its raw 8-byte hash (`nxb_model::ShaderKey::bytes()`).
 pub fn parse_key(key: &str) -> Option<[u8; 8]> {
-    nxb_model::ShaderKey::parse(key)
-        .ok()
-        .map(|k| k.bytes())
+    nxb_model::ShaderKey::parse(key).ok().map(|k| k.bytes())
 }
 
 /// Compute the 8-byte hash for `job.key` (parsed hex if valid 16 lower-case hex chars, otherwise `sha256(key)[..8]`).

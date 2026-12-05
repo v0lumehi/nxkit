@@ -22,7 +22,13 @@ fn flags(o: &OpData) -> R<AggType> {
     }
 }
 
-fn glsl_un(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, f_op: u32, s_op: Option<u32>) -> R<Val> {
+fn glsl_un(
+    ctx: &mut EmitCtx<'_>,
+    ev: &mut dyn Eval,
+    o: &OpData,
+    f_op: u32,
+    s_op: Option<u32>,
+) -> R<Val> {
     let t = flags(o)?;
     let a = ev.get(ctx, t, ctx.src(o, 0)?)?;
     let gop = if t == F {
@@ -94,7 +100,12 @@ fn conv_op(
     Ok(Val::new(id, to))
 }
 
-pub(super) fn emit_alu(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData) -> R<Option<Val>> {
+pub(super) fn emit_alu(
+    ctx: &mut EmitCtx<'_>,
+    ev: &mut dyn Eval,
+    inst: Inst,
+    o: &OpData,
+) -> R<Option<Val>> {
     let v = match inst {
         Inst::Absolute => glsl_un(ctx, ev, o, GLSL_FABS, Some(GLSL_SABS))?,
         Inst::Add => bin_op(ctx, ev, o, OP_F_ADD, Some(OP_I_ADD))?,
@@ -157,11 +168,27 @@ pub(super) fn emit_alu(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: 
         }
         Inst::CompareEqual => {
             let t = flags(o)?;
-            cmp_op(ctx, ev, o, t, if t == F { OP_F_ORD_EQUAL } else { OP_I_EQUAL })?
+            cmp_op(
+                ctx,
+                ev,
+                o,
+                t,
+                if t == F { OP_F_ORD_EQUAL } else { OP_I_EQUAL },
+            )?
         }
         Inst::CompareGreater => {
             let t = flags(o)?;
-            cmp_op(ctx, ev, o, t, if t == F { OP_F_ORD_GREATER_THAN } else { OP_S_GREATER_THAN })?
+            cmp_op(
+                ctx,
+                ev,
+                o,
+                t,
+                if t == F {
+                    OP_F_ORD_GREATER_THAN
+                } else {
+                    OP_S_GREATER_THAN
+                },
+            )?
         }
         Inst::CompareGreaterOrEqual => {
             let t = flags(o)?;
@@ -170,12 +197,26 @@ pub(super) fn emit_alu(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: 
                 ev,
                 o,
                 t,
-                if t == F { OP_F_ORD_GREATER_THAN_EQUAL } else { OP_S_GREATER_THAN_EQUAL },
+                if t == F {
+                    OP_F_ORD_GREATER_THAN_EQUAL
+                } else {
+                    OP_S_GREATER_THAN_EQUAL
+                },
             )?
         }
         Inst::CompareLess => {
             let t = flags(o)?;
-            cmp_op(ctx, ev, o, t, if t == F { OP_F_ORD_LESS_THAN } else { OP_S_LESS_THAN })?
+            cmp_op(
+                ctx,
+                ev,
+                o,
+                t,
+                if t == F {
+                    OP_F_ORD_LESS_THAN
+                } else {
+                    OP_S_LESS_THAN
+                },
+            )?
         }
         Inst::CompareLessOrEqual => {
             let t = flags(o)?;
@@ -184,12 +225,26 @@ pub(super) fn emit_alu(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: 
                 ev,
                 o,
                 t,
-                if t == F { OP_F_ORD_LESS_THAN_EQUAL } else { OP_S_LESS_THAN_EQUAL },
+                if t == F {
+                    OP_F_ORD_LESS_THAN_EQUAL
+                } else {
+                    OP_S_LESS_THAN_EQUAL
+                },
             )?
         }
         Inst::CompareNotEqual => {
             let t = flags(o)?;
-            cmp_op(ctx, ev, o, t, if t == F { OP_F_UNORD_NOT_EQUAL } else { OP_I_NOT_EQUAL })?
+            cmp_op(
+                ctx,
+                ev,
+                o,
+                t,
+                if t == F {
+                    OP_F_UNORD_NOT_EQUAL
+                } else {
+                    OP_I_NOT_EQUAL
+                },
+            )?
         }
         Inst::CompareGreaterU32 => cmp_op(ctx, ev, o, U, OP_U_GREATER_THAN)?,
         Inst::CompareGreaterOrEqualU32 => cmp_op(ctx, ev, o, U, OP_U_GREATER_THAN_EQUAL)?,
@@ -233,14 +288,20 @@ pub(super) fn emit_alu(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: 
             let b = ev.get(ctx, U, ctx.src(o, 1)?)?;
             let c = ev.get(ctx, U, ctx.src(o, 2)?)?;
             let sty = agg_type_id(ctx.mb, S)?;
-            Val::new(ctx.emit_op(OP_BIT_FIELD_S_EXTRACT, sty, &[a.id, b.id, c.id]), S)
+            Val::new(
+                ctx.emit_op(OP_BIT_FIELD_S_EXTRACT, sty, &[a.id, b.id, c.id]),
+                S,
+            )
         }
         Inst::BitfieldExtractU32 => {
             let a = ev.get(ctx, U, ctx.src(o, 0)?)?;
             let b = ev.get(ctx, U, ctx.src(o, 1)?)?;
             let c = ev.get(ctx, U, ctx.src(o, 2)?)?;
             let uty = agg_type_id(ctx.mb, U)?;
-            Val::new(ctx.emit_op(OP_BIT_FIELD_U_EXTRACT, uty, &[a.id, b.id, c.id]), U)
+            Val::new(
+                ctx.emit_op(OP_BIT_FIELD_U_EXTRACT, uty, &[a.id, b.id, c.id]),
+                U,
+            )
         }
         Inst::BitfieldInsert => {
             let a = ev.get(ctx, U, ctx.src(o, 0)?)?;
@@ -248,7 +309,10 @@ pub(super) fn emit_alu(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: 
             let c = ev.get(ctx, U, ctx.src(o, 2)?)?;
             let d = ev.get(ctx, U, ctx.src(o, 3)?)?;
             let uty = agg_type_id(ctx.mb, U)?;
-            Val::new(ctx.emit_op(OP_BIT_FIELD_INSERT, uty, &[a.id, b.id, c.id, d.id]), U)
+            Val::new(
+                ctx.emit_op(OP_BIT_FIELD_INSERT, uty, &[a.id, b.id, c.id, d.id]),
+                U,
+            )
         }
         Inst::BitfieldReverse => {
             let a = ev.get(ctx, S, ctx.src(o, 0)?)?;

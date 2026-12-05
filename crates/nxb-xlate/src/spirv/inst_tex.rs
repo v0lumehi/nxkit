@@ -164,7 +164,11 @@ fn emit_sample(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &AstTex)
     let need_sampler = !int_coords;
     let (img_val, si_val, _tv) = get_tex_and_sampled(ctx, ev, o, &mut i, t, need_sampler)?;
 
-    let coord_scalar = if int_coords { AggType::S32 } else { AggType::FP32 };
+    let coord_scalar = if int_coords {
+        AggType::S32
+    } else {
+        AggType::FP32
+    };
     let mut coords = Vec::with_capacity(dims + 1);
     for _ in 0..dims {
         coords.push(ev.get(ctx, coord_scalar, ctx.src(o, i)?)?.id);
@@ -242,7 +246,13 @@ fn emit_sample(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &AstTex)
     };
 
     // Vertex and Compute stages cannot use implicit LOD in Vulkan SPIR-V.
-    if !gather && !int_coords && !ms && lod.is_none() && dxy.is_none() && ctx.stage != Stage::Fragment {
+    if !gather
+        && !int_coords
+        && !ms
+        && lod.is_none()
+        && dxy.is_none()
+        && ctx.stage != Stage::Fragment
+    {
         lod = Some(bias.take().unwrap_or_else(|| ctx.mb.const_f32(0.0)));
     }
 
@@ -261,7 +271,11 @@ fn emit_sample(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &AstTex)
             ops.push(s);
         }
         if let Some((off, is_c)) = offset {
-            mask |= if is_c { IMG_OP_CONST_OFFSET } else { IMG_OP_OFFSET };
+            mask |= if is_c {
+                IMG_OP_CONST_OFFSET
+            } else {
+                IMG_OP_OFFSET
+            };
             ops.push(off);
         }
         let mut w = vec![img_val, coord_id];
@@ -280,7 +294,11 @@ fn emit_sample(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &AstTex)
             mask |= IMG_OP_CONST_OFFSETS;
             ops.push(arr);
         } else if let Some((off, is_c)) = offset {
-            mask |= if is_c { IMG_OP_CONST_OFFSET } else { IMG_OP_OFFSET };
+            mask |= if is_c {
+                IMG_OP_CONST_OFFSET
+            } else {
+                IMG_OP_OFFSET
+            };
             ops.push(off);
         }
         let raw = if let Some(d) = dref {
@@ -318,7 +336,11 @@ fn emit_sample(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &AstTex)
         ops.push(dy);
     }
     if let Some((off, is_c)) = offset {
-        mask |= if is_c { IMG_OP_CONST_OFFSET } else { IMG_OP_OFFSET };
+        mask |= if is_c {
+            IMG_OP_CONST_OFFSET
+        } else {
+            IMG_OP_OFFSET
+        };
         ops.push(off);
     }
 
@@ -388,7 +410,12 @@ fn emit_query_size(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &Ast
     }
 }
 
-pub(super) fn emit_texture(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData) -> R<Option<Val>> {
+pub(super) fn emit_texture(
+    ctx: &mut EmitCtx<'_>,
+    ev: &mut dyn Eval,
+    inst: Inst,
+    o: &OpData,
+) -> R<Option<Val>> {
     let t = o.tex.clone().ok_or("texture op missing AstTex")?;
     match inst {
         Inst::TextureSample => emit_sample(ctx, ev, o, &t).map(Some),
@@ -427,7 +454,12 @@ pub(super) fn emit_texture(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst,
     }
 }
 
-pub(super) fn emit_image(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o: &OpData) -> R<Option<Val>> {
+pub(super) fn emit_image(
+    ctx: &mut EmitCtx<'_>,
+    ev: &mut dyn Eval,
+    inst: Inst,
+    o: &OpData,
+) -> R<Option<Val>> {
     let t = o.tex.clone().ok_or("image op missing AstTex")?;
     let iv = ctx
         .res
@@ -485,7 +517,8 @@ pub(super) fn emit_image(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o
             let sample = ctx.mb.const_u32(0);
             let comp_ty = agg_type_id(ctx.mb, comp)?;
             let ptr_ty = ctx.mb.ty_ptr(SC_IMAGE, comp_ty);
-            let texel_ptr = ctx.emit_op(OP_IMAGE_TEXEL_POINTER, ptr_ty, &[ptr_var, coord_id, sample]);
+            let texel_ptr =
+                ctx.emit_op(OP_IMAGE_TEXEL_POINTER, ptr_ty, &[ptr_var, coord_id, sample]);
             let val = ev.get(ctx, comp, ctx.src(o, i)?)?;
             i += 1;
             let scope = ctx.mb.const_u32(SCOPE_DEVICE);
@@ -501,8 +534,20 @@ pub(super) fn emit_image(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, inst: Inst, o
             } else {
                 let is_u = comp == AggType::U32;
                 let spv_op = match op_bits {
-                    x if x == 1 << 16 => if is_u { OP_ATOMIC_U_MIN } else { OP_ATOMIC_S_MIN },
-                    x if x == 2 << 16 => if is_u { OP_ATOMIC_U_MAX } else { OP_ATOMIC_S_MAX },
+                    x if x == 1 << 16 => {
+                        if is_u {
+                            OP_ATOMIC_U_MIN
+                        } else {
+                            OP_ATOMIC_S_MIN
+                        }
+                    }
+                    x if x == 2 << 16 => {
+                        if is_u {
+                            OP_ATOMIC_U_MAX
+                        } else {
+                            OP_ATOMIC_S_MAX
+                        }
+                    }
                     x if x == 5 << 16 => OP_ATOMIC_AND,
                     x if x == 6 << 16 => OP_ATOMIC_OR,
                     x if x == 7 << 16 => OP_ATOMIC_XOR,

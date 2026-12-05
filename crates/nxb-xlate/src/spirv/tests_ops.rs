@@ -70,7 +70,12 @@ fn comprehensive_alu_bitfield_pack_and_conversions_validate() {
     }
     let isnan_op = b.op(fp(Inst::IsNan), StorageKind::None, 0, vec![a]);
     let cond = b.def(AggType::BOOL, isnan_op);
-    let sel_op = b.op(fp(Inst::ConditionalSelect), StorageKind::None, 0, vec![cond, a, b_k]);
+    let sel_op = b.op(
+        fp(Inst::ConditionalSelect),
+        StorageKind::None,
+        0,
+        vec![cond, a, b_k],
+    );
     b.def(AggType::FP32, sel_op);
 
     for inst in [
@@ -97,9 +102,19 @@ fn comprehensive_alu_bitfield_pack_and_conversions_validate() {
         let op = b.op(inst, StorageKind::None, 0, vec![i1]);
         b.def(AggType::S32, op);
     }
-    let bfe = b.op(Inst::BitfieldExtractS32, StorageKind::None, 0, vec![i1, i2, i2]);
+    let bfe = b.op(
+        Inst::BitfieldExtractS32,
+        StorageKind::None,
+        0,
+        vec![i1, i2, i2],
+    );
     b.def(AggType::S32, bfe);
-    let bfi = b.op(Inst::BitfieldInsert, StorageKind::None, 0, vec![i1, i2, i2, i2]);
+    let bfi = b.op(
+        Inst::BitfieldInsert,
+        StorageKind::None,
+        0,
+        vec![i1, i2, i2, i2],
+    );
     b.def(AggType::U32, bfi);
 
     let pk = b.op(Inst::PackHalf2x16, StorageKind::None, 0, vec![a, b_k]);
@@ -176,7 +191,10 @@ fn texture_fetch_lod_shadow_gather_and_queries_validate() {
         sampler_set: 0,
         sampler_binding: -1,
     };
-    let fetch_op = b.s.info.ast.new_tex_op(Inst::TextureSample, fetch_tex, 1, vec![k0, k1, k0]);
+    let fetch_op =
+        b.s.info
+            .ast
+            .new_tex_op(Inst::TextureSample, fetch_tex, 1, vec![k0, k1, k0]);
     let fetched = b.def(AggType::FP32, fetch_op);
 
     // Shadow sample
@@ -189,7 +207,10 @@ fn texture_fetch_lod_shadow_gather_and_queries_validate() {
         sampler_set: 0,
         sampler_binding: 4,
     };
-    let sh_op = b.s.info.ast.new_tex_op(Inst::TextureSample, sh_tex, 1, vec![u, v, u]);
+    let sh_op =
+        b.s.info
+            .ast
+            .new_tex_op(Inst::TextureSample, sh_tex, 1, vec![u, v, u]);
     let sh = b.def(AggType::FP32, sh_op);
 
     // Gather (GATHER = 1<<1)
@@ -202,7 +223,10 @@ fn texture_fetch_lod_shadow_gather_and_queries_validate() {
         sampler_set: 0,
         sampler_binding: 2,
     };
-    let g_op = b.s.info.ast.new_tex_op(Inst::TextureSample, g_tex, 1, vec![u, v, k0]);
+    let g_op =
+        b.s.info
+            .ast
+            .new_tex_op(Inst::TextureSample, g_tex, 1, vec![u, v, k0]);
     let gath = b.def(AggType::FP32, g_op);
 
     // TextureQuerySize
@@ -215,7 +239,10 @@ fn texture_fetch_lod_shadow_gather_and_queries_validate() {
         sampler_set: 0,
         sampler_binding: 2,
     };
-    let qs = b.s.info.ast.new_tex_op(Inst::TextureQuerySize, q_tex, 0, vec![k0]);
+    let qs =
+        b.s.info
+            .ast
+            .new_tex_op(Inst::TextureQuerySize, q_tex, 0, vec![k0]);
     b.def(AggType::S32, qs);
 
     let sum_op = b.op(fp(Inst::Add), StorageKind::None, 0, vec![fetched, sh]);
@@ -226,7 +253,11 @@ fn texture_fetch_lod_shadow_gather_and_queries_validate() {
     b.store_io(IoVariable::FragmentOutputDepth, None, 0, sh);
 
     let tr = b.translate_with(&Options::default());
-    assert!(tr.reflection.builtin_outputs.contains(&"FragDepth".to_string()));
+    assert!(
+        tr.reflection
+            .builtin_outputs
+            .contains(&"FragDepth".to_string())
+    );
     validate_spv(&tr.words);
 }
 
@@ -283,7 +314,10 @@ fn lod_query_emits_op_image_query_lod_with_image_query_capability() {
         }
         i += len;
     }
-    assert!(has_lod_op, "expected OpImageQueryLod (105) in emitted SPIR-V");
+    assert!(
+        has_lod_op,
+        "expected OpImageQueryLod (105) in emitted SPIR-V"
+    );
 }
 
 #[test]
@@ -405,9 +439,21 @@ fn vertex_id_instance_id_clip_distance_and_point_size_validate() {
     b.store_io(IoVariable::ClipDistance, None, 0, vf);
 
     let tr = b.translate_with(&Options::default());
-    assert!(tr.reflection.builtin_inputs.contains(&"BaseVertex".to_string()));
-    assert!(tr.reflection.builtin_outputs.contains(&"ClipDistance".to_string()));
-    assert!(tr.reflection.builtin_outputs.contains(&"PointSize".to_string()));
+    assert!(
+        tr.reflection
+            .builtin_inputs
+            .contains(&"BaseVertex".to_string())
+    );
+    assert!(
+        tr.reflection
+            .builtin_outputs
+            .contains(&"ClipDistance".to_string())
+    );
+    assert!(
+        tr.reflection
+            .builtin_outputs
+            .contains(&"PointSize".to_string())
+    );
     validate_spv(&tr.words);
 }
 
@@ -436,12 +482,18 @@ fn image_load_validates_with_naga_and_image_atomic_emits_texel_pointer() {
         sampler_set: 0,
         sampler_binding: -1,
     };
-    let ld = b.s.info.ast.new_tex_op(Inst::ImageLoad, img_tex.clone(), 1, vec![gx, gy]);
+    let ld =
+        b.s.info
+            .ast
+            .new_tex_op(Inst::ImageLoad, img_tex.clone(), 1, vec![gx, gy]);
     let old = b.def(AggType::U32, ld);
     let tr_load = b.translate_with(&Options::default());
     validate_spv(&tr_load.words);
 
-    let at = b.s.info.ast.new_tex_op(Inst::ImageAtomic, img_tex, 0, vec![gx, gy, old]);
+    let at =
+        b.s.info
+            .ast
+            .new_tex_op(Inst::ImageAtomic, img_tex, 0, vec![gx, gy, old]);
     b.def(AggType::U32, at);
     let tr_atom = b.translate_with(&Options::default());
     let mut i = 5;

@@ -11,7 +11,7 @@
 /// choice, a new helper, a new reflection field or a changed ABI constant. A change that keeps the output equal needs no bump.
 /// A change that alters the output only of the shaders that use one feature of [`revision::FEATURES`] bumps that
 /// feature's revision instead, so the other shaders keep their translations (`docs/early-cutoff.md`).
-pub const TRANSLATOR_ID: &str = "msl-2.23";
+pub const TRANSLATOR_ID: &str = "msl-2.24";
 
 pub mod abi;
 #[cfg(test)]
@@ -57,6 +57,9 @@ pub mod ioidx;
 #[cfg(test)]
 mod ioidx_tests;
 pub mod library;
+mod loop_peel;
+#[cfg(test)]
+mod loop_peel_tests;
 #[cfg(test)]
 mod loop_tests;
 pub mod mesh;

@@ -2,10 +2,15 @@
 
 use super::emit::{Em, R};
 use super::types::{literal, msl_type};
-use crate::ir::OperandType;
 use crate::ir::agg::AggType;
-use crate::structured::ast::{A, BlockType, Kind};
+use crate::ir::{Inst, OperandType};
+use crate::structured::ast::{A, BlockType, Kind, OpData};
 use std::collections::BTreeSet;
+
+/// Base opcode without type flags.
+pub(super) fn inst_mask(o: &OpData) -> Inst {
+    Inst(o.inst.0 & Inst::MASK)
+}
 
 impl Em<'_> {
     /// The signature parameters of a helper function: its arguments and the shared parameters.
@@ -105,6 +110,10 @@ impl Em<'_> {
 
     fn children(&mut self, b: A) -> R<()> {
         let list = self.info.ast.children(b);
+        self.emit_slice(b, &list)
+    }
+
+    pub(super) fn emit_slice(&mut self, b: A, list: &[A]) -> R<()> {
         let mut k = 0;
         while k < list.len() {
             let n = list[k];
@@ -121,7 +130,11 @@ impl Em<'_> {
                         self.if_block(n, d.cond, has_else.then(|| list[k]))?;
                         k += usize::from(has_else);
                     }
-                    BlockType::DoWhile => self.loop_block(n, d.cond)?,
+                    BlockType::DoWhile => {
+                        if !self.try_peel_iter0(&list[..k - 1], n, d.cond)? {
+                            self.loop_block(n, d.cond)?;
+                        }
+                    }
                     other => return Err(format!("unported: block type {other:?}")),
                 },
                 Kind::Assign { dest, src } => self.assign(dest, src)?,

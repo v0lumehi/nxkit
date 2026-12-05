@@ -90,9 +90,54 @@ fn desc_matches(a: &TextureDesc, b: &TextureDesc, a_samples: u32, b_samples: u32
 pub(crate) struct ReplaySeedCache {
     blitter: Option<DebugBlitter>,
     backups: Vec<(TexId, Texture)>,
+    skip_reseed: FastSet<TexId>,
 }
 
 impl Gpu {
+    fn replay_uses(
+        &mut self,
+        pools: &Arc<GuestPools>,
+        frame: &Frame,
+        plan: &PassPlan,
+        snapshot: &Snapshot,
+        detail: &FrameDetail,
+    ) -> FastMap<TexId, crate::textures::Use> {
+        let mut uses = collect_uses(frame, plan, &detail.copies);
+        let image_uses = crate::images::uses(
+            &mut self.img_decl,
+            &mut self.img_scratch,
+            &self.programs,
+            snapshot,
+            detail,
+        );
+        for id in &image_uses.all {
+            let u = uses.entry(*id).or_default();
+            u.memoryless = false;
+            u.atomic |= image_uses.atomic.contains(id);
+            u.image_write |= image_uses.written.contains(id);
+            u.shader_img_write |= image_uses.written.contains(id);
+            u.format_view |= image_uses.format_view.contains(id);
+        }
+        super::format_views::mark_format_views(plan, snapshot, detail, &self.store, &mut uses);
+        self.pin_copyback_targets(plan, snapshot, &mut uses);
+        let ords = crate::ordinal::ordinals(frame);
+        crate::kpass::mark_target_uses(
+            frame,
+            plan,
+            detail,
+            &ords,
+            &self.programs,
+            &self.store,
+            snapshot,
+            &mut uses,
+        );
+        for (id, u) in &uses {
+            self.store.note(*id, *u);
+        }
+        self.store.set_pools(pools);
+        uses
+    }
+
     /// Restores dumped guest memory chunks, resets mutable texture/copyback state, and seeds dumped GPU textures.
     ///
     /// When `dirty` is `None` (warmup), the whole [`TextureStore`] is reset. On subsequent iterations (`Some(ids)`),
@@ -106,6 +151,18 @@ impl Gpu {
         dirty: Option<&[TexId]>,
         dirty_chunks: Option<&[usize]>,
     ) -> std::result::Result<(), String> {
+        self.replay_reset_inner(pools, dump, scale, dirty, dirty_chunks, None)
+    }
+
+    fn replay_reset_inner(
+        &mut self,
+        pools: &Arc<GuestPools>,
+        dump: &FrameDump,
+        scale: f32,
+        dirty: Option<&[TexId]>,
+        dirty_chunks: Option<&[usize]>,
+        skip_reseed: Option<&FastSet<TexId>>,
+    ) -> std::result::Result<(), String> {
         write_guest_chunk_indices(&self.guest, &dump.chunks, dirty_chunks)?;
         match dirty {
             None => self.store.reset_for_replay(),
@@ -117,8 +174,11 @@ impl Gpu {
         }
         self.copyback = crate::copyback::CopyBack::default();
         self.pool_release();
+        if dirty.is_some() {
+            self.store.reclaim_recycled();
+        }
         let reseed_only_missing = dirty.is_some();
-        self.replay_seed_textures(
+        self.replay_seed_textures_with(
             pools,
             &dump.frame,
             &dump.plan,
@@ -127,9 +187,11 @@ impl Gpu {
             scale,
             &dump.gpu_textures,
             reseed_only_missing,
+            skip_reseed,
         );
         Ok(())
     }
+
     /// Pre-staged immutable GPU backups of dumped seed textures touched by `dirty` writes for zero-CPU-upload resets.
     pub(crate) fn prepare_replay_seed_cache(
         &mut self,
@@ -139,6 +201,12 @@ impl Gpu {
         dirty: &[TexId],
         dirty_chunks: &[usize],
     ) -> std::result::Result<ReplaySeedCache, String> {
+        let rescaled_ids: FastSet<TexId> = dump
+            .gpu_textures
+            .iter()
+            .filter(|gt| !gt.scaled && self.store.get(gt.id).is_some_and(|r| r.scaled))
+            .map(|gt| gt.id)
+            .collect();
         let mut dirty_set: FastSet<TexId> = dirty.iter().copied().collect();
         let mut dirty_bids = dirty_set.clone();
         for &id in dirty {
@@ -146,7 +214,48 @@ impl Gpu {
                 dirty_bids.insert(res.barrier_id);
             }
         }
-        self.replay_reset(pools, dump, scale, Some(dirty), Some(dirty_chunks))?;
+        self.replay_reset_inner(
+            pools,
+            dump,
+            scale,
+            Some(dirty),
+            Some(dirty_chunks),
+            Some(&rescaled_ids),
+        )?;
+        if !rescaled_ids.is_empty() {
+            let uses =
+                self.replay_uses(pools, &dump.frame, &dump.plan, &dump.snapshot, &dump.detail);
+            let mut to_clear = Vec::new();
+            for gt in &dump.gpu_textures {
+                if !rescaled_ids.contains(&gt.id) {
+                    continue;
+                }
+                self.store.invalidate(gt.id);
+                self.store.reclaim_recycled();
+                let Ok(rec) = dump.snapshot.record(gt.id) else {
+                    continue;
+                };
+                let u = uses.get(&gt.id).copied().unwrap_or_default();
+                let mut stats = EncodeStats::default();
+                if let Ok(res) = self.store.ensure(rec, scale, u, &mut stats) {
+                    to_clear.push((gt.id, res));
+                }
+            }
+            if !to_clear.is_empty() {
+                let mut zeroer = freshzero::Zeroer::new(true);
+                if let Ok(mut batch) = self.ring.begin(1) {
+                    if let Some(cb) = batch.buffers().first_mut() {
+                        for (_, res) in &to_clear {
+                            let _ = zeroer.zero(&self.ctx, cb, res);
+                        }
+                    }
+                    let _ = batch.submit().and_then(|s| s.wait());
+                }
+                for (id, _) in to_clear {
+                    self.store.mark_seeded(id);
+                }
+            }
+        }
         for &id in dirty {
             dirty_set.insert(id);
             if let Some(res) = self.store.get(id) {
@@ -214,7 +323,11 @@ impl Gpu {
                 backup_bytes as f64 / (1024.0 * 1024.0)
             );
         }
-        Ok(ReplaySeedCache { blitter, backups })
+        Ok(ReplaySeedCache {
+            blitter,
+            backups,
+            skip_reseed: rescaled_ids,
+        })
     }
 
     /// Fast per-iteration replay reset that restores pre-staged GPU seed backups with a single GPU blit pass.
@@ -268,7 +381,8 @@ impl Gpu {
         }
         self.copyback = crate::copyback::CopyBack::default();
         self.pool_release();
-        self.replay_seed_textures(
+        self.store.reclaim_recycled();
+        self.replay_seed_textures_with(
             pools,
             &dump.frame,
             &dump.plan,
@@ -277,14 +391,13 @@ impl Gpu {
             scale,
             &dump.gpu_textures,
             true,
+            Some(&cache.skip_reseed),
         );
         Ok(())
     }
 
-    /// Ensures all dumped GPU textures exist with the exact `Use` flags expected by `encode_frame`, uploads all slices
-    /// in a single batched blit command buffer, and clears `fresh` so `encode_frame` keeps the seeded pixels.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn replay_seed_textures(
+    fn replay_seed_textures_with(
         &mut self,
         pools: &Arc<GuestPools>,
         frame: &Frame,
@@ -294,55 +407,27 @@ impl Gpu {
         scale: f32,
         gpu_textures: &[GpuTexDump],
         only_missing: bool,
+        skip_reseed: Option<&FastSet<TexId>>,
     ) {
         if gpu_textures.is_empty() {
             return;
         }
         if only_missing
-            && gpu_textures
-                .iter()
-                .all(|gt| self.store.get(gt.id).is_some())
+            && gpu_textures.iter().all(|gt| {
+                skip_reseed.is_some_and(|s| s.contains(&gt.id)) || self.store.get(gt.id).is_some()
+            })
         {
             self.store.set_pools(pools);
             return;
         }
-        let mut uses = collect_uses(frame, plan, &detail.copies);
-        let image_uses = crate::images::uses(
-            &mut self.img_decl,
-            &mut self.img_scratch,
-            &self.programs,
-            snapshot,
-            detail,
-        );
-        for id in &image_uses.all {
-            let u = uses.entry(*id).or_default();
-            u.memoryless = false;
-            u.atomic |= image_uses.atomic.contains(id);
-            u.image_write |= image_uses.written.contains(id);
-            u.shader_img_write |= image_uses.written.contains(id);
-            u.format_view |= image_uses.format_view.contains(id);
-        }
-        super::format_views::mark_format_views(plan, snapshot, detail, &self.store, &mut uses);
-        self.pin_copyback_targets(plan, snapshot, &mut uses);
-        let ords = crate::ordinal::ordinals(frame);
-        crate::kpass::mark_target_uses(
-            frame,
-            plan,
-            detail,
-            &ords,
-            &self.programs,
-            &self.store,
-            snapshot,
-            &mut uses,
-        );
-        for (id, u) in &uses {
-            self.store.note(*id, *u);
-        }
-        self.store.set_pools(pools);
+        let uses = self.replay_uses(pools, frame, plan, snapshot, detail);
 
         let mut stats = EncodeStats::default();
         let mut ensured: Vec<(TexId, Texture, usize)> = Vec::with_capacity(gpu_textures.len());
         for (idx, gt) in gpu_textures.iter().enumerate() {
+            if skip_reseed.is_some_and(|s| s.contains(&gt.id)) {
+                continue;
+            }
             if only_missing && self.store.get(gt.id).is_some() {
                 continue;
             }

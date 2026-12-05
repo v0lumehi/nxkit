@@ -252,6 +252,9 @@ pub struct Gpu {
     threads: usize,
     overlap: bool,
     last: Option<SubmittedBatch>,
+    in_flight: std::collections::VecDeque<(u64, SubmittedBatch)>,
+    barrier_epoch: u64,
+    completed_epoch: u64,
     /// The registered pools, one entry per registration that was not finalized yet.
     pools: Vec<(u64, u64)>,
     copyback: CopyBack,
@@ -352,6 +355,9 @@ impl Gpu {
             threads,
             overlap: config.overlap,
             last: None,
+            in_flight: std::collections::VecDeque::new(),
+            barrier_epoch: 0,
+            completed_epoch: 0,
             pools: Vec::new(),
             copyback: CopyBack::default(),
             native: crate::native::Native::new(),
@@ -555,10 +561,31 @@ impl Gpu {
         self.last.clone()
     }
 
+    /// Advances the barrier epoch for the next frame after retiring any completed batches.
+    pub(super) fn begin_barrier_epoch(&mut self) -> (u64, u64) {
+        while let Some((_, b)) = self.in_flight.front() {
+            if b.is_done() {
+                if let Some((ep, _)) = self.in_flight.pop_front() {
+                    self.completed_epoch = self.completed_epoch.max(ep);
+                }
+            } else {
+                break;
+            }
+        }
+        if self.last.as_ref().is_none_or(|b| b.is_done()) {
+            self.completed_epoch = self.completed_epoch.max(self.barrier_epoch);
+            self.in_flight.clear();
+        }
+        self.barrier_epoch += 1;
+        (self.barrier_epoch, self.completed_epoch)
+    }
+
     /// Waits until the GPU finished the last submitted frame. The result is `None` when nothing was submitted.
     pub fn wait(&mut self) -> Result<Option<CommandBufferStats>> {
         let r = self.last.take().map(|b| b.wait()).transpose();
         if r.is_ok() {
+            self.completed_epoch = self.completed_epoch.max(self.barrier_epoch);
+            self.in_flight.clear();
             self.copyback.idle();
         }
         r

@@ -155,7 +155,6 @@ impl Gpu {
             },
             || {
                 if !diag_meshvis {
-                    let empty: FastMap<TexId, Res> = FastMap::default();
                     passdiag::prepare_mesh_queries(
                         &ctx_q,
                         &vis_q,
@@ -165,7 +164,7 @@ impl Gpu {
                         plan,
                         detail,
                         &ords,
-                        &empty,
+                        &FastMap::default(),
                         need_flicker,
                     )
                 } else {
@@ -259,7 +258,7 @@ impl Gpu {
         let preloaded = preload::finish(preload);
         mark(t0, "preload");
         let uploaded = Mutex::new(FastMap::default());
-        let last_done = self.last.as_ref().is_none_or(|b| b.is_done());
+        let (cur_epoch, completed_epoch) = self.begin_barrier_epoch();
         let carries = self.store.take_carries();
         let has_tupscale = self.tupscale.is_some();
         let draw_diag_any = crate::diag::skip_list_on()
@@ -341,7 +340,8 @@ impl Gpu {
             merges: &merges,
             ends: &ends,
             any_upload,
-            last_done,
+            cur_epoch,
+            completed_epoch,
             has_tupscale,
             overlap: self.overlap,
             carries,
@@ -567,6 +567,7 @@ impl Gpu {
             p[3] = nanos(t_submit, Instant::now());
         });
         let number = submitted.number();
+        self.in_flight.push_back((cur_epoch, submitted.clone()));
         self.last = Some(submitted);
         self.copyback.submitted(number, &mirrored_ranges);
         // Eviction, supersede scans, view trimming, and pool reclamation run after submit so GPU overlap absorbs them.

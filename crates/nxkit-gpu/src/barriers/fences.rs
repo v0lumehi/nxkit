@@ -521,7 +521,7 @@ mod tests {
         prods.sort_unstable();
         assert_eq!(prods, vec![1, 2]);
 
-        // Case B: 5 concurrent readers overflow inline slots and fall back cleanly to queue barrier.
+        // Case B: 17 concurrent readers overflow the 16 inline slots and fall back cleanly to queue barrier.
         let mut atts_b = vec![color_att(TexId(0))];
         let mut passes_b = vec![Pass::from_parts(
             PassKind::Render,
@@ -532,7 +532,7 @@ mod tests {
             0..0,
         )];
         let mut imgs_b = vec![frag_images(Vec::new())];
-        for i in 1..=5usize {
+        for i in 1..=17usize {
             atts_b.push(color_att(TexId(i as u32)));
             passes_b.push(Pass::from_parts(
                 PassKind::Render,
@@ -549,12 +549,13 @@ mod tests {
             PassKind::Render,
             Boundary::Targets,
             0..0,
-            6..7,
+            18..19,
             0..0,
             0..0,
         ));
         imgs_b.push(frag_images(Vec::new()));
         let plan_b = make_plan(passes_b, atts_b, Vec::new());
+        let order_b: Vec<usize> = (0..19).collect();
         let bb = BarrierState::default().plan_ordered(
             &frame,
             &plan_b,
@@ -563,13 +564,13 @@ mod tests {
             &imgs_b,
             &FastSet::default(),
             &crate::clearfold::ClearFold::empty(),
-            &[0, 1, 2, 3, 4, 5, 6],
+            &order_b,
             &FastMap::default(),
-            &[false; 7],
-            &[false; 7],
+            &[false; 19],
+            &[false; 19],
             &FastSet::default(),
         );
-        assert!(bb.before[6].is_some());
-        assert_eq!(bb.before[6].unwrap().after, Stages::FRAGMENT);
+        assert!(bb.before[18].is_some());
+        assert_eq!(bb.before[18].unwrap().after, Stages::FRAGMENT);
     }
 }

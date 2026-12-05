@@ -57,6 +57,8 @@ pub(crate) struct BarrierState {
     /// The stages of the buffer copies and fills that no barrier has covered yet. They write guest memory, and the
     /// planner does not know which buffers later passes read, so every later pass waits for them once.
     buffer_write: Option<Stages>,
+    buffer_write_epoch: u64,
+    current_epoch: u64,
     scratch: Touch,
     seen_pre: SeenIds,
     seen_mesh: SeenIds,
@@ -94,23 +96,40 @@ pub(crate) struct BarrierPlan {
 
 impl BarrierState {
     /// Clears cross-frame hazards after the prior GPU batch has completed.
+    #[cfg(test)]
     pub(crate) fn clear_completed(&mut self) {
         self.pending.clear();
         self.buffer_write = None;
+        self.buffer_write_epoch = 0;
+    }
+
+    /// Advances to `cur_epoch` and expires hazards recorded in batches at or below `completed_epoch`.
+    pub(crate) fn advance_frame(&mut self, cur_epoch: u64, completed_epoch: u64) {
+        self.current_epoch = cur_epoch;
+        if self.buffer_write_epoch <= completed_epoch {
+            self.buffer_write = None;
+            self.buffer_write_epoch = 0;
+        }
+        self.pending
+            .retain(|_, th| th.advance_frame(completed_epoch));
     }
 
     /// Notes a texture that work before the frame wrote (an upload in the first command buffer).
     pub(crate) fn seed(&mut self, tex: TexId, stages: Stages) {
+        let ep = self.current_epoch.max(1);
         let h = &mut self.pending.entry(tex).or_default().whole;
         h.write = join(h.write, stages);
+        h.write_epoch = h.write_epoch.max(ep);
     }
 
     /// Notes a texture that work after the passes of the frame read (a copy-back at the end of the last command
     /// buffer), so the next pass that writes it waits for that read.
     pub(crate) fn note_read(&mut self, tex: TexId, stages: Stages) {
+        let ep = self.current_epoch.max(1);
         let h = &mut self.pending.entry(tex).or_default().whole;
         h.read = join(h.read, stages);
         h.read_overflow = true;
+        h.read_epoch = h.read_epoch.max(ep);
     }
 
     /// Forgets a texture (the game finalized it).
@@ -174,6 +193,7 @@ impl BarrierState {
         };
         let mut planner = FencePlanner::new(plan.passes.len(), order.len());
         let mut fence_edges: Vec<(usize, Stages, Stages)> = Vec::new();
+        let ep = self.current_epoch.max(1);
         let mut t = std::mem::take(&mut self.scratch);
         let mut first = true;
         for &index in order {
@@ -501,6 +521,7 @@ impl BarrierState {
                 .any(|i| matches!(frame.cmds.get(i as usize), Some(Cmd::BufferCopy)))
             {
                 self.buffer_write = join(self.buffer_write, Stages::DISPATCH | Stages::BLIT);
+                self.buffer_write_epoch = self.buffer_write_epoch.max(ep);
             }
             for &(id, sub) in &t.writes {
                 let id = aliases.get(&id).unwrap_or(&id);
@@ -517,7 +538,7 @@ impl BarrierState {
                     mine
                 };
                 let fence_write = !kp && !(is_render && blit_written.contains(id));
-                th.record_write(sub, stages, kp, fence_write, exec_pos);
+                th.record_write(sub, stages, kp, fence_write, exec_pos, ep);
             }
             let vs_stages = if is_render { Stages::VERTEX } else { mine };
             for &id in &t.pre_reads {
@@ -525,7 +546,7 @@ impl BarrierState {
                 self.pending
                     .entry(*id)
                     .or_default()
-                    .record_read(None, vs_stages, exec_pos);
+                    .record_read(None, vs_stages, exec_pos, ep);
             }
             let mesh_stages = if is_render {
                 Stages::OBJECT | Stages::MESH
@@ -537,7 +558,7 @@ impl BarrierState {
                 self.pending
                     .entry(*id)
                     .or_default()
-                    .record_read(None, mesh_stages, exec_pos);
+                    .record_read(None, mesh_stages, exec_pos, ep);
             }
             let frag_stages = if is_render { Stages::FRAGMENT } else { mine };
             for &id in &t.reads {
@@ -545,7 +566,7 @@ impl BarrierState {
                 self.pending
                     .entry(*id)
                     .or_default()
-                    .record_read(None, frag_stages, exec_pos);
+                    .record_read(None, frag_stages, exec_pos, ep);
             }
             for &(id, sub) in &t.att_loads {
                 let id = aliases.get(&id).unwrap_or(&id);
@@ -553,7 +574,7 @@ impl BarrierState {
                 self.pending
                     .entry(*id)
                     .or_default()
-                    .record_read(sub, frag_stages, exec_pos);
+                    .record_read(sub, frag_stages, exec_pos, ep);
             }
             out.before_pre[index] = pre_dep;
             out.before[index] = dep;

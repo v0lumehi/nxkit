@@ -24,7 +24,8 @@ pub(super) struct PrefixInput<'a> {
     pub(super) merges: &'a [crate::rename::MergeRun],
     pub(super) ends: &'a [usize],
     pub(super) any_upload: bool,
-    pub(super) last_done: bool,
+    pub(super) cur_epoch: u64,
+    pub(super) completed_epoch: u64,
     pub(super) has_tupscale: bool,
     pub(super) overlap: bool,
     pub(super) carries: Vec<(Texture, Res)>,
@@ -48,9 +49,7 @@ pub(super) fn run_prefix(
     stats: &mut EncodeStats,
     rename: &crate::rename::Renamer,
 ) -> PrefixOutput {
-    if inp.last_done {
-        barriers.clear_completed();
-    }
+    barriers.advance_frame(inp.cur_epoch, inp.completed_epoch);
     let skip_cleared = super::freshzero::first_use_clears(
         inp.frame,
         inp.plan,

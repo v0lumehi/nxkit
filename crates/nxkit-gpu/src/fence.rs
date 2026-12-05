@@ -118,8 +118,8 @@ pub(crate) fn compute_wait(
             if need_within {
                 let within = Dependency {
                     scope: Scope::WithinPass,
-                    after: Stages::DISPATCH,
-                    before: Stages::DISPATCH,
+                    after: Stages::DISPATCH | Stages::BLIT,
+                    before: Stages::DISPATCH | Stages::BLIT,
                     visibility: Visibility::Device,
                 };
                 if cp.encode(&ComputeCommand::Depend(within)).is_err() {

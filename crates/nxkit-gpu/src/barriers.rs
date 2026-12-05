@@ -17,6 +17,7 @@
 
 use crate::fastmap::{FastMap, FastSet};
 
+pub(crate) mod bufs;
 pub(crate) mod depth;
 mod fences;
 pub(crate) mod reads;
@@ -25,15 +26,14 @@ mod touch;
 mod trace;
 
 pub(crate) use fences::{FencePlanner, FenceSignal, FenceWait};
-use subres::WaitSink;
 
 use nxkit_metal::{Dependency, Scope, Stages, Visibility};
-use nxkit_nvn::frame::{Cmd, Frame};
+use nxkit_nvn::frame::Frame;
 use nxkit_nvn::passes::{PassKind, PassPlan, Slot};
 use nxkit_nvn::resource::TexId;
 #[cfg(test)]
 use subres::Hazard;
-use subres::{TexHazard, join};
+use subres::{QueueAcc, TexHazard, join};
 pub(crate) use touch::touch;
 use touch::{SeenIds, Touch, extend_unique, touch_into_seen};
 
@@ -63,6 +63,7 @@ pub(crate) struct BarrierState {
     seen_pre: SeenIds,
     seen_mesh: SeenIds,
     seen_reads: SeenIds,
+    buf_hazard: bufs::BufHazardState,
 }
 
 /// The barrier before each pass and the counts.
@@ -88,6 +89,12 @@ pub(crate) struct BarrierPlan {
     pub(crate) wait_fences: Vec<Vec<FenceWait>>,
     /// Pass-exact fence signals after pass `i`.
     pub(crate) signal_fences: Vec<Vec<FenceSignal>>,
+    /// Queue barrier before indirect pre-pass of pass `i` when cross-frame or frag-mem writes exist.
+    pub(crate) indirect_pre_dep: Vec<Option<Dependency>>,
+    /// Pass-exact fence waits before indirect pre-pass of pass `i`.
+    pub(crate) indirect_wait_fences: Vec<Vec<FenceWait>>,
+    /// Pooled fence index signaled by the indirect pre-pass and waited on by render pass `i`.
+    pub(crate) indirect_signal_fence: Vec<Option<u32>>,
     /// Distinct [`nxkit_metal::Fence`] instances required by this frame (`0..fence_count`).
     pub(crate) fence_count: u32,
     /// Total pass-exact fence waits emitted across the frame.
@@ -101,6 +108,7 @@ impl BarrierState {
         self.pending.clear();
         self.buffer_write = None;
         self.buffer_write_epoch = 0;
+        self.buf_hazard.clear_completed();
     }
 
     /// Advances to `cur_epoch` and expires hazards recorded in batches at or below `completed_epoch`.
@@ -110,6 +118,7 @@ impl BarrierState {
             self.buffer_write = None;
             self.buffer_write_epoch = 0;
         }
+        self.buf_hazard.advance_frame(completed_epoch);
         self.pending
             .retain(|_, th| th.advance_frame(completed_epoch));
     }
@@ -167,7 +176,7 @@ impl BarrierState {
         )
     }
 
-    /// Plans the barriers of `plan` in execution order `order` with merged render-pass tails `merged_tails`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn plan_ordered(
         &mut self,
@@ -184,17 +193,59 @@ impl BarrierState {
         depth_ro: &[bool],
         single_subres: &FastSet<TexId>,
     ) -> BarrierPlan {
+        self.plan_ordered_with_buf(
+            frame,
+            plan,
+            aliases,
+            pass_reads,
+            images,
+            blit_written,
+            clear_fold,
+            order,
+            merged_tails,
+            is_kpass,
+            depth_ro,
+            single_subres,
+            &[],
+            &[],
+        )
+    }
+
+    /// Plans the barriers of `plan` in execution order `order` with GPU-driven and fragment-memory inputs.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn plan_ordered_with_buf(
+        &mut self,
+        frame: &Frame,
+        plan: &PassPlan,
+        aliases: &FastMap<TexId, TexId>,
+        pass_reads: Option<&reads::ReadsScratch>,
+        images: &[crate::images::PassImages],
+        blit_written: &FastSet<TexId>,
+        clear_fold: &crate::clearfold::ClearFold,
+        order: &[usize],
+        merged_tails: &FastMap<usize, Vec<usize>>,
+        is_kpass: &[bool],
+        depth_ro: &[bool],
+        single_subres: &FastSet<TexId>,
+        gpu_driven: &[(Option<Stages>, bool)],
+        frag_mem: &[bool],
+    ) -> BarrierPlan {
+        let n = plan.passes.len();
         let mut out = BarrierPlan {
-            before_pre: vec![None; plan.passes.len()],
-            before: vec![None; plan.passes.len()],
-            exec_pos: vec![None; plan.passes.len()],
-            nearest_exec: vec![None; plan.passes.len()],
+            before_pre: vec![None; n],
+            before: vec![None; n],
+            exec_pos: vec![None; n],
+            nearest_exec: vec![None; n],
+            indirect_pre_dep: vec![None; n],
+            indirect_wait_fences: vec![Vec::new(); n],
+            indirect_signal_fence: vec![None; n],
             ..BarrierPlan::default()
         };
-        let mut planner = FencePlanner::new(plan.passes.len(), order.len());
+        let mut planner = FencePlanner::new(n, order.len());
         let mut fence_edges: Vec<(usize, Stages, Stages)> = Vec::new();
         let ep = self.current_epoch.max(1);
         let mut t = std::mem::take(&mut self.scratch);
+        self.buf_hazard.begin_frame();
         let mut first = true;
         for &index in order {
             let Some(p) = plan.passes.get(index) else {
@@ -277,14 +328,10 @@ impl BarrierState {
             } else {
                 pass_stages(p.kind)
             };
-            let mut pre_after: Option<Stages> = None;
+            let mut pre_q = QueueAcc::default();
             let mut pre_before: Option<Stages> = None;
-            let mut pre_writes = false;
-            let mut pre_alias = false;
-            let mut after: Option<Stages> = None;
+            let mut main_q = QueueAcc::default();
             let mut before = if is_render { Stages::FRAGMENT } else { mine };
-            let mut writes_involved = false;
-            let mut alias_involved = false;
             let mut nearest: Option<usize> = None;
             let has_blit_store = is_render
                 && t.writes
@@ -293,167 +340,91 @@ impl BarrierState {
             let exec_pos = planner.register_pass(index, p.kind, kp, has_blit_store);
             fence_edges.clear();
 
-            for &id in &t.pre_reads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                if let Some(th) = self.pending.get(id) {
-                    let cb = if is_render { Stages::VERTEX } else { mine };
-                    let mut sink = if is_render {
-                        WaitSink {
-                            queue_after: &mut pre_after,
-                            queue_writes: &mut pre_writes,
-                            queue_alias: &mut pre_alias,
-                            queue_hit: false,
-                            nearest: &mut nearest,
-                            fence_edges: &mut fence_edges,
-                            cons_before: cb,
-                        }
-                    } else {
-                        WaitSink {
-                            queue_after: &mut after,
-                            queue_writes: &mut writes_involved,
-                            queue_alias: &mut alias_involved,
-                            queue_hit: false,
-                            nearest: &mut nearest,
-                            fence_edges: &mut fence_edges,
-                            cons_before: cb,
-                        }
-                    };
-                    if th.wait_read(None, &mut sink) {
-                        if is_render && sink.queue_hit {
-                            pre_before = join(pre_before, Stages::VERTEX);
-                        } else if !is_render && sink.queue_hit {
+            for (list, render_stage) in [
+                (&t.pre_reads, Some(Stages::VERTEX)),
+                (&t.mesh_reads, Some(Stages::OBJECT | Stages::MESH)),
+            ] {
+                let stage = render_stage.unwrap_or(mine);
+                let cb = if is_render { stage } else { mine };
+                let q = if is_render { &mut pre_q } else { &mut main_q };
+                for &id in list {
+                    let id = *aliases.get(&id).unwrap_or(&id);
+                    if let Some(th) = self.pending.get(&id)
+                        && th.wait_into(None, cb, false, q, &mut nearest, &mut fence_edges)
+                    {
+                        if is_render {
+                            pre_before = join(pre_before, stage);
+                        } else {
                             before = before | mine;
                         }
                     }
                 }
             }
-            for &id in &t.mesh_reads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                if let Some(th) = self.pending.get(id) {
-                    let cb = if is_render {
-                        Stages::OBJECT | Stages::MESH
-                    } else {
-                        mine
-                    };
-                    let mut sink = if is_render {
-                        WaitSink {
-                            queue_after: &mut pre_after,
-                            queue_writes: &mut pre_writes,
-                            queue_alias: &mut pre_alias,
-                            queue_hit: false,
-                            nearest: &mut nearest,
-                            fence_edges: &mut fence_edges,
-                            cons_before: cb,
-                        }
-                    } else {
-                        WaitSink {
-                            queue_after: &mut after,
-                            queue_writes: &mut writes_involved,
-                            queue_alias: &mut alias_involved,
-                            queue_hit: false,
-                            nearest: &mut nearest,
-                            fence_edges: &mut fence_edges,
-                            cons_before: cb,
-                        }
-                    };
-                    if th.wait_read(None, &mut sink) {
-                        if is_render && sink.queue_hit {
-                            pre_before = join(pre_before, Stages::OBJECT | Stages::MESH);
-                        } else if !is_render && sink.queue_hit {
-                            before = before | mine;
-                        }
-                    }
-                }
-            }
-            for &id in &t.reads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                if let Some(th) = self.pending.get(id) {
-                    let cb = if is_render { Stages::FRAGMENT } else { mine };
-                    let mut sink = WaitSink {
-                        queue_after: &mut after,
-                        queue_writes: &mut writes_involved,
-                        queue_alias: &mut alias_involved,
-                        queue_hit: false,
-                        nearest: &mut nearest,
-                        fence_edges: &mut fence_edges,
-                        cons_before: cb,
-                    };
-                    if th.wait_read(None, &mut sink) && !is_render && sink.queue_hit {
-                        before = before | mine;
-                    }
-                }
-            }
-            for &(id, sub) in &t.att_loads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                let sub = (!single_subres.contains(id)).then_some(sub);
-                if let Some(th) = self.pending.get(id) {
-                    let cb = if is_render { Stages::FRAGMENT } else { mine };
-                    let mut sink = WaitSink {
-                        queue_after: &mut after,
-                        queue_writes: &mut writes_involved,
-                        queue_alias: &mut alias_involved,
-                        queue_hit: false,
-                        nearest: &mut nearest,
-                        fence_edges: &mut fence_edges,
-                        cons_before: cb,
-                    };
-                    if th.wait_read(sub, &mut sink) && !is_render && sink.queue_hit {
-                        before = before | mine;
-                    }
+            let frag_cb = if is_render { Stages::FRAGMENT } else { mine };
+            for (id, sub) in t
+                .reads
+                .iter()
+                .map(|&id| (id, None))
+                .chain(t.att_loads.iter().map(|&(id, s)| (id, Some(s))))
+            {
+                let id = *aliases.get(&id).unwrap_or(&id);
+                let sub = sub.filter(|_| !single_subres.contains(&id));
+                if let Some(th) = self.pending.get(&id)
+                    && th.wait_into(
+                        sub,
+                        frag_cb,
+                        false,
+                        &mut main_q,
+                        &mut nearest,
+                        &mut fence_edges,
+                    )
+                    && !is_render
+                {
+                    before = before | mine;
                 }
             }
             for &(id, sub) in &t.writes {
-                let id = aliases.get(&id).unwrap_or(&id);
-                let sub = sub.filter(|_| !single_subres.contains(id));
-                if let Some(th) = self.pending.get(id) {
-                    let mut sink = WaitSink {
-                        queue_after: &mut after,
-                        queue_writes: &mut writes_involved,
-                        queue_alias: &mut alias_involved,
-                        queue_hit: false,
-                        nearest: &mut nearest,
-                        fence_edges: &mut fence_edges,
-                        cons_before: if is_render { Stages::FRAGMENT } else { mine },
-                    };
-                    th.wait_write(sub, &mut sink);
+                let id = *aliases.get(&id).unwrap_or(&id);
+                let sub = sub.filter(|_| !single_subres.contains(&id));
+                if let Some(th) = self.pending.get(&id) {
+                    th.wait_into(
+                        sub,
+                        frag_cb,
+                        true,
+                        &mut main_q,
+                        &mut nearest,
+                        &mut fence_edges,
+                    );
                 }
             }
             // A buffer copy or fill of an earlier pass: this pass waits in every stage it can read a buffer in.
             if let Some(w) = self.buffer_write {
+                main_q.after = join(main_q.after, w);
+                main_q.writes = true;
                 if is_render {
-                    pre_after = join(pre_after, w);
-                    pre_writes = true;
+                    pre_q.after = join(pre_q.after, w);
+                    pre_q.writes = true;
                     pre_before = join(pre_before, Stages::VERTEX | Stages::OBJECT | Stages::MESH);
-                    after = join(after, w);
-                    writes_involved = true;
                 } else {
-                    after = join(after, w);
-                    writes_involved = true;
                     before = before | Stages::DISPATCH | Stages::BLIT;
                 }
             }
-            let make_vis = |w: bool, al: bool| {
-                if w {
-                    if al || kp {
-                        Visibility::DeviceAlias
-                    } else {
-                        Visibility::Device
-                    }
-                } else {
-                    Visibility::None
-                }
+            let make_vis = |q: &QueueAcc| match (q.writes, q.alias || kp) {
+                (true, true) => Visibility::DeviceAlias,
+                (true, false) => Visibility::Device,
+                (false, _) => Visibility::None,
             };
-            let pre_dep = pre_after.zip(pre_before).map(|(pa, pb)| Dependency {
+            let pre_dep = pre_q.after.zip(pre_before).map(|(pa, pb)| Dependency {
                 scope: Scope::FromEarlierPasses,
                 after: pa,
                 before: pb,
-                visibility: make_vis(pre_writes, pre_alias),
+                visibility: make_vis(&pre_q),
             });
-            let main_dep = after.map(|after| Dependency {
+            let main_dep = main_q.after.map(|after| Dependency {
                 scope: Scope::FromEarlierPasses,
                 after,
                 before,
-                visibility: make_vis(writes_involved, alias_involved),
+                visibility: make_vis(&main_q),
             });
             let (mut pre_dep, mut dep) = match (pre_dep, main_dep) {
                 (Some(p), Some(m)) if p.after == m.after && p.visibility == m.visibility => (
@@ -485,6 +456,30 @@ impl BarrierState {
             let use_edges =
                 (k & (crate::diag::KnobBits::ALL_BAR | crate::diag::KnobBits::NO_BARRIER) == 0)
                     && !crate::nobar(index);
+            let has_buf_copy = bufs::has_buffer_copy(frame, p.cmds.clone());
+            let is_buf_writer = p.kind == PassKind::Compute || kp || has_buf_copy;
+            if is_render {
+                self.buf_hazard.apply_consumer(
+                    &mut planner,
+                    index,
+                    gpu_driven.get(index).copied().unwrap_or((None, false)),
+                    frag_mem.get(index).copied().unwrap_or(false),
+                    use_edges,
+                    &mut pre_dep,
+                    &mut fence_edges,
+                    &mut out.indirect_pre_dep,
+                    &mut out.indirect_wait_fences,
+                    &mut out.indirect_signal_fence,
+                );
+            } else if is_buf_writer {
+                let anchor_before = if p.kind == PassKind::Copy {
+                    Stages::DISPATCH | Stages::BLIT
+                } else {
+                    mine
+                };
+                self.buf_hazard
+                    .anchor_prev_frame(use_edges, anchor_before, &mut dep);
+            }
             planner.finish_pass(
                 exec_pos,
                 pre_dep,
@@ -496,13 +491,7 @@ impl BarrierState {
             }
             if (dep.is_some() || !planner.wait_fences[index].is_empty()) && crate::diag("barr") {
                 let d = nearest.map_or(0, |n| exec_pos.saturating_sub(n));
-                let bucket = match d {
-                    0 => 0,
-                    1 => 1,
-                    2 => 2,
-                    3..=5 => 3,
-                    _ => 4,
-                };
+                let bucket = [0usize, 1, 2, 3, 3, 3].get(d).copied().unwrap_or(4);
                 out.distance[bucket] += 1;
             }
             match dep {
@@ -516,12 +505,17 @@ impl BarrierState {
             {
                 self.buffer_write = None;
             }
-            if p.cmds
-                .clone()
-                .any(|i| matches!(frame.cmds.get(i as usize), Some(Cmd::BufferCopy)))
-            {
+            if has_buf_copy {
                 self.buffer_write = join(self.buffer_write, Stages::DISPATCH | Stages::BLIT);
                 self.buffer_write_epoch = self.buffer_write_epoch.max(ep);
+            }
+            if is_buf_writer {
+                let st = if p.kind == PassKind::Compute || kp {
+                    Stages::DISPATCH
+                } else {
+                    Stages::DISPATCH | Stages::BLIT
+                };
+                self.buf_hazard.note_writer(&planner, exec_pos, st, ep);
             }
             for &(id, sub) in &t.writes {
                 let id = aliases.get(&id).unwrap_or(&id);

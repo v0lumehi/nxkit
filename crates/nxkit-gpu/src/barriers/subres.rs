@@ -291,6 +291,44 @@ impl TexHazard {
     }
 }
 
+/// Accumulates queue-barrier fallback stages before merging into `pre_after`/`after`.
+#[derive(Default)]
+pub(super) struct QueueAcc {
+    pub(super) after: Option<Stages>,
+    pub(super) writes: bool,
+    pub(super) alias: bool,
+}
+
+impl TexHazard {
+    /// Applies a read or write wait on `self` into `acc` / `fence_edges`, returning `true` on a queue-barrier hit.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn wait_into(
+        &self,
+        sub: Option<Subres>,
+        cons_before: Stages,
+        is_write: bool,
+        acc: &mut QueueAcc,
+        nearest: &mut Option<usize>,
+        fence_edges: &mut Vec<(usize, Stages, Stages)>,
+    ) -> bool {
+        let mut sink = WaitSink {
+            queue_after: &mut acc.after,
+            queue_writes: &mut acc.writes,
+            queue_alias: &mut acc.alias,
+            queue_hit: false,
+            nearest,
+            fence_edges,
+            cons_before,
+        };
+        if is_write {
+            self.wait_write(sub, &mut sink);
+            false
+        } else {
+            self.wait_read(sub, &mut sink) && sink.queue_hit
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::BarrierState;

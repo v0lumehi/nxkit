@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::*;
 use crate::geometry::word_loc;
 use crate::pools::{Backing, PagePins, PoolSet};
+use nxkit_metal::ComputeCommand;
 
 struct Shifted(u64);
 

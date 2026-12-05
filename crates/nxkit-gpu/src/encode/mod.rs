@@ -356,31 +356,14 @@ pub(crate) fn render_pass_with_pre(
             visibility: Visibility::Device,
         });
     }
-    let mut indirect_barrier = true;
-    if pre.gpu_driven {
-        let after = if sh.fragment_wrote_before(index) {
-            Stages::DISPATCH | Stages::BLIT | Stages::FRAGMENT
-        } else {
-            Stages::DISPATCH | Stages::BLIT
-        };
-        let before = pre
-            .gpu_driven_stages
-            .unwrap_or(Stages::VERTEX | Stages::OBJECT | Stages::MESH);
-        push_dep(Dependency {
-            scope: Scope::FromEarlierPasses,
-            after,
-            before,
-            visibility: Visibility::Device,
-        });
-    } else if let Some(before) = pre.cond_stages {
+    let mut indirect_barrier = pre.cond_stages.is_some();
+    if let Some(before) = pre.cond_stages {
         push_dep(Dependency {
             scope: Scope::FromEarlierPasses,
             after: Stages::DISPATCH,
             before,
             visibility: Visibility::Device,
         });
-    } else {
-        indirect_barrier = false;
     }
     for dep in entry[..entry_len].iter().flatten() {
         match rp.encode(&RenderCommand::Depend(*dep)) {
@@ -393,6 +376,20 @@ pub(crate) fn render_pass_with_pre(
         }
     }
     crate::fence::render_wait(sh, &mut rp, index, stats);
+    if let Some(fence) = &pre.prepass_fence {
+        let before = pre
+            .gpu_driven_stages
+            .unwrap_or(Stages::VERTEX | Stages::OBJECT | Stages::MESH);
+        if rp
+            .encode(&RenderCommand::WaitFence {
+                fence: fence.clone(),
+                before,
+            })
+            .is_err()
+        {
+            stats.skipped[Skip::Encode as usize] += 1;
+        }
+    }
     let mut tr = Tracker::new(s.pc.size);
     let off = disabled_draws(sh, pass, &range);
     let is_off = |n: u32| off.as_ref().is_some_and(|o| o[(n - range.start) as usize]);

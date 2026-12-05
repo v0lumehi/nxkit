@@ -137,7 +137,22 @@ pub(super) fn run_prefix(
         .filter(|r| r.desc.format.is_compressed())
         .map(|r| r.barrier_id)
         .collect();
-    let barrier_plan = barriers.plan_ordered(
+    let frag_mem_barrier = crate::gpu::fragmem::pass_frag_mem_barriers(
+        inp.programs,
+        inp.frame,
+        inp.plan,
+        inp.detail,
+        inp.ords,
+        &pass_merge,
+        inp.overlap,
+    );
+    let gpu_driven = crate::barriers::bufs::collect_gpu_driven(
+        inp.plan,
+        inp.detail,
+        inp.ords,
+        &pass_merge.tails,
+    );
+    let barrier_plan = barriers.plan_ordered_with_buf(
         inp.frame,
         inp.plan,
         &aliases,
@@ -150,15 +165,8 @@ pub(super) fn run_prefix(
         &kpass_plan.is_kpass,
         &depth_ro,
         &single_subres,
-    );
-    let frag_mem_barrier = crate::gpu::fragmem::pass_frag_mem_barriers(
-        inp.programs,
-        inp.frame,
-        inp.plan,
-        inp.detail,
-        inp.ords,
-        &pass_merge,
-        inp.overlap,
+        &gpu_driven,
+        &frag_mem_barrier,
     );
     stats.barrier_ns = stats
         .barrier_ns

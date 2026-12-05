@@ -337,13 +337,25 @@ pub(crate) fn compute_run<'a>(
             &mut barriers,
         ) {
             native_here = Some((index, n));
-        } else if let Some(w) = crate::fence::compute_signal(sh, &mut cp, index, stats) {
-            barriers.note_within(w);
         }
         if let Some(p) = sh.prof {
             p.end_pass_compute(&mut cp, index);
         }
     }
+    let native_idx = native_here.as_ref().map(|x| x.0);
+    let _ = crate::fence::compute_signal_many(
+        sh,
+        &mut cp,
+        indices.iter().copied().filter(|&i| {
+            native_idx != Some(i)
+                && sh
+                    .plan
+                    .passes
+                    .get(i)
+                    .is_some_and(|p| p.kind != PassKind::Sync)
+        }),
+        stats,
+    );
     cp.end();
     if let Some((index, p)) = native_here {
         crate::native::encode(sh, cb, &tables.copy, scratch, index, p, stats);

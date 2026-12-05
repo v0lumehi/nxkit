@@ -1,5 +1,9 @@
 use super::*;
-use nxkit_nvn::{analyse::Analyser, frame::Span, resource::ResourceTable};
+use nxkit_nvn::{
+    analyse::Analyser,
+    frame::{Cmd, Span},
+    resource::ResourceTable,
+};
 
 #[test]
 fn sampling_an_alias_waits_for_the_original_storage_write() {

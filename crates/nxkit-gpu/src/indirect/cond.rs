@@ -144,7 +144,8 @@ pub(super) fn run_cond(
         "cond-draw",
         jobs.len(),
         COND_JOB_BYTES,
-        wait,
+        &[wait],
+        None,
         |outputs, bytes| encode_cond_jobs_into(jobs, outputs, bytes),
     )
 }

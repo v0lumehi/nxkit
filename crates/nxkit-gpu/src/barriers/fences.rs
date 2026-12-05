@@ -44,6 +44,7 @@ pub(crate) struct FencePlanner {
     sync: Vec<Vec<u64>>,
     word_count: usize,
     fence_ids: FastMap<(usize, Stages), u32>,
+    next_fence: u32,
     pub(crate) wait_fences: Vec<Vec<FenceWait>>,
     pub(crate) signal_fences: Vec<Vec<FenceSignal>>,
     pub(crate) fences_waited: u32,
@@ -58,6 +59,7 @@ impl FencePlanner {
             sync: Vec::with_capacity(exec_cap),
             word_count,
             fence_ids: FastMap::default(),
+            next_fence: 0,
             wait_fences: vec![Vec::new(); pass_count],
             signal_fences: vec![Vec::new(); pass_count],
             fences_waited: 0,
@@ -65,7 +67,13 @@ impl FencePlanner {
     }
 
     pub(crate) fn fence_count(&self) -> u32 {
-        self.fence_ids.len() as u32
+        self.next_fence
+    }
+
+    pub(crate) fn alloc_anon_fence(&mut self) -> u32 {
+        let id = self.next_fence;
+        self.next_fence += 1;
+        id
     }
 
     pub(crate) fn register_pass(
@@ -141,13 +149,34 @@ impl FencePlanner {
         }
     }
 
+    pub(crate) fn sync_covers(&self, consumer_exec: usize, prod_exec: usize) -> bool {
+        self.sync
+            .get(consumer_exec)
+            .is_some_and(|s| Self::has_bit(s, prod_exec))
+    }
+
+    pub(crate) fn alloc_wait(
+        &mut self,
+        prod_exec: usize,
+        prod_stages: Stages,
+        before: Stages,
+    ) -> FenceWait {
+        let fence = self.get_or_alloc_fence(prod_exec, prod_stages);
+        self.fences_waited += 1;
+        FenceWait {
+            fence,
+            prod_exec,
+            before,
+        }
+    }
+
     fn get_or_alloc_fence(&mut self, prod_exec: usize, raw_after: Stages) -> u32 {
         let meta = self.exec_meta[prod_exec];
         let after = Self::signal_stages(meta, raw_after);
         if let Some(&id) = self.fence_ids.get(&(prod_exec, after)) {
             return id;
         }
-        let id = self.fence_ids.len() as u32;
+        let id = self.alloc_anon_fence();
         self.fence_ids.insert((prod_exec, after), id);
         if let Some(sig) = self.signal_fences.get_mut(meta.pass_index) {
             sig.push(FenceSignal { fence: id, after });
@@ -292,17 +321,19 @@ impl FencePlanner {
     }
 }
 
+const ALL_STAGES: [Stages; 6] = [
+    Stages::VERTEX,
+    Stages::FRAGMENT,
+    Stages::DISPATCH,
+    Stages::BLIT,
+    Stages::OBJECT,
+    Stages::MESH,
+];
+
 #[inline]
 fn intersect_stages(a: Stages, b: Stages) -> Stages {
     let mut out = Stages::default();
-    for s in [
-        Stages::VERTEX,
-        Stages::FRAGMENT,
-        Stages::DISPATCH,
-        Stages::BLIT,
-        Stages::OBJECT,
-        Stages::MESH,
-    ] {
+    for s in ALL_STAGES {
         if a.contains(s) && b.contains(s) {
             out = out | s;
         }
@@ -312,12 +343,7 @@ fn intersect_stages(a: Stages, b: Stages) -> Stages {
 
 #[inline]
 fn stages_empty(s: Stages) -> bool {
-    !s.contains(Stages::VERTEX)
-        && !s.contains(Stages::FRAGMENT)
-        && !s.contains(Stages::DISPATCH)
-        && !s.contains(Stages::BLIT)
-        && !s.contains(Stages::OBJECT)
-        && !s.contains(Stages::MESH)
+    !ALL_STAGES.iter().any(|&x| s.contains(x))
 }
 
 #[cfg(test)]
@@ -359,9 +385,31 @@ mod tests {
         }
     }
 
+    fn run_plan(
+        plan: &PassPlan,
+        imgs: &[crate::images::PassImages],
+        kpass: &[bool],
+    ) -> super::super::BarrierPlan {
+        let order: Vec<usize> = (0..plan.passes.len()).collect();
+        let ro = vec![false; order.len()];
+        BarrierState::default().plan_ordered(
+            &Frame::default(),
+            plan,
+            &FastMap::default(),
+            None,
+            imgs,
+            &FastSet::default(),
+            &crate::clearfold::ClearFold::empty(),
+            &order,
+            &FastMap::default(),
+            kpass,
+            &ro,
+            &FastSet::default(),
+        )
+    }
+
     #[test]
     fn fences_enable_independent_pass_overlap() {
-        let frame = Frame::default();
         let atts = vec![
             color_att(TexId(0)),
             color_att(TexId(1)),
@@ -376,21 +424,7 @@ mod tests {
             atts,
             vec![TexId(0)],
         );
-        let order = [0, 1, 2];
-        let b = BarrierState::default().plan_ordered(
-            &frame,
-            &plan,
-            &FastMap::default(),
-            None,
-            &[],
-            &FastSet::default(),
-            &crate::clearfold::ClearFold::empty(),
-            &order,
-            &FastMap::default(),
-            &[false; 3],
-            &[false; 3],
-            &FastSet::default(),
-        );
+        let b = run_plan(&plan, &[], &[false; 3]);
         assert!(b.before[2].is_none() && b.before_pre[2].is_none());
         assert_eq!(b.wait_fences[2].len(), 1);
         assert_eq!(b.wait_fences[2][0].prod_exec, 0);
@@ -399,7 +433,6 @@ mod tests {
 
     #[test]
     fn fences_prune_transitive_edges() {
-        let frame = Frame::default();
         let atts = vec![
             color_att(TexId(0)),
             color_att(TexId(1)),
@@ -419,20 +452,7 @@ mod tests {
             frag_images(vec![TexId(0)]),
             frag_images(vec![TexId(0), TexId(1)]),
         ];
-        let b = BarrierState::default().plan_ordered(
-            &frame,
-            &plan,
-            &FastMap::default(),
-            None,
-            &imgs,
-            &FastSet::default(),
-            &crate::clearfold::ClearFold::empty(),
-            &[0, 1, 2],
-            &FastMap::default(),
-            &[false; 3],
-            &[false; 3],
-            &FastSet::default(),
-        );
+        let b = run_plan(&plan, &imgs, &[false; 3]);
         assert!(b.before[2].is_none());
         assert_eq!(b.wait_fences[2].len(), 1);
         assert_eq!(b.wait_fences[2][0].prod_exec, 1);
@@ -555,21 +575,7 @@ mod tests {
         ));
         imgs_b.push(frag_images(Vec::new()));
         let plan_b = make_plan(passes_b, atts_b, Vec::new());
-        let order_b: Vec<usize> = (0..19).collect();
-        let bb = BarrierState::default().plan_ordered(
-            &frame,
-            &plan_b,
-            &FastMap::default(),
-            None,
-            &imgs_b,
-            &FastSet::default(),
-            &crate::clearfold::ClearFold::empty(),
-            &order_b,
-            &FastMap::default(),
-            &[false; 19],
-            &[false; 19],
-            &FastSet::default(),
-        );
+        let bb = run_plan(&plan_b, &imgs_b, &[false; 19]);
         assert!(bb.before[18].is_some());
         assert_eq!(bb.before[18].unwrap().after, Stages::FRAGMENT);
     }

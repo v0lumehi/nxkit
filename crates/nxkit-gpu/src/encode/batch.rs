@@ -167,14 +167,22 @@ pub(crate) fn try_batch(
     }
 
     let first_idx = items[0].index;
+    let wait_passes: Vec<usize> = items
+        .iter()
+        .filter(|i| !i.firsts.is_empty())
+        .map(|i| i.index)
+        .collect();
     let r = run(
         sh,
         cb,
         table,
         scratch,
         &jobs,
+        &wait_passes,
         sh.fragment_wrote_before(first_idx),
     );
+    let base = r.as_ref().map(|x| x.0).map_err(|&s| s);
+    let fence = r.as_ref().ok().and_then(|x| x.1.clone());
     if r.is_ok() {
         stats.compute_passes += 1;
         stats.kinds.prepasses += 1;
@@ -183,10 +191,13 @@ pub(crate) fn try_batch(
     let out = items
         .into_iter()
         .map(|mut item| {
+            if !item.firsts.is_empty() {
+                item.pre.prepass_fence = fence.clone();
+            }
             for (n, at) in item.firsts {
                 item.pre
                     .copies
-                    .insert(n, r.map(|base| base + RECORD * at as u64));
+                    .insert(n, base.map(|b| b + RECORD * at as u64));
             }
             (item.index, item.pre)
         })

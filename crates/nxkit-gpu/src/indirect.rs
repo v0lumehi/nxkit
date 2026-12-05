@@ -19,9 +19,7 @@
 //! holds when a dispatch or copy wrote them. The pre-pass does not see a draw of the same pass that writes them through
 //! a storage buffer.
 
-use nxkit_metal::{
-    ArgumentTable, CommandBuffer, ComputeCommand, Dependency, Scope, Scratch, Stages, Visibility,
-};
+use nxkit_metal::{ArgumentTable, CommandBuffer, Scratch, Stages};
 
 use crate::detail::DrawArgs;
 use crate::drawctx::Shared;
@@ -72,9 +70,12 @@ kernel void nxkit_indirect(device const job *j [[buffer(0)]], uint t [[thread_po
 "#;
 
 mod cond;
+mod run;
 #[cfg(test)]
 use cond::{COND_MSL, encode_cond_jobs};
 use cond::{CondJob, run_cond};
+pub(crate) use run::run;
+use run::{run_prepass, write_le4, write_le8};
 
 /// One job of the kernel. `rec` and `cnt` are real addresses.
 pub(crate) struct Job {
@@ -101,6 +102,8 @@ pub(crate) struct Prepass {
     pub(crate) gpu_driven_stages: Option<Stages>,
     /// Render stages that read records produced by `nxkit_cond_draw` (without waiting on `FRAGMENT` when not `gpu_driven`).
     pub(crate) cond_stages: Option<Stages>,
+    /// Fence signaled by this pass's `nxkit_indirect` compute pre-pass (or coalesced batch pre-pass).
+    pub(crate) prepass_fence: Option<nxkit_metal::Fence>,
 }
 
 pub(crate) fn add_cond_stage(slot: &mut Option<Stages>, s: Stages) {
@@ -455,116 +458,20 @@ pub(crate) fn prepass_ranges(
         table,
         scratch,
         &jobs,
+        &[pass_index],
         sh.fragment_wrote_before(pass_index),
     );
+    let base = r.as_ref().map(|x| x.0).map_err(|&s| s);
     for (n, at) in firsts {
-        out.copies
-            .insert(n, r.map(|base| base + RECORD * at as u64));
+        out.copies.insert(n, base.map(|b| b + RECORD * at as u64));
     }
-    if r.is_ok() {
+    if let Ok((_, fence)) = r {
+        out.prepass_fence = fence;
         stats.compute_passes += 1;
         stats.kinds.prepasses += 1;
         stats.kinds.prepass_records += jobs.len() as u32;
     }
     out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_prepass(
-    sh: &Shared<'_>,
-    cb: &mut CommandBuffer,
-    table: &ArgumentTable,
-    scratch: &Scratch,
-    kernel: (&'static str, &'static str, &'static str),
-    tag: &str,
-    count: usize,
-    stride: usize,
-    wait: ComputeCommand,
-    encode: impl FnOnce(u64, &mut [u8]),
-) -> Result<u64, Skip> {
-    let pipeline = sh.pipelines.host_compute(kernel.0, kernel.1, kernel.2)?;
-    let push = |b: &[u8]| {
-        scratch
-            .push(b)
-            .map_err(|e| crate::buf_skip(format_args!("{tag} {} bytes: {e:?}", b.len())))
-    };
-    let outputs = push(&vec![0u8; count * RECORD as usize])?;
-    let padded = count.next_multiple_of(GROUP);
-    let mut bytes = vec![0u8; padded * stride];
-    encode(outputs, &mut bytes);
-    let list = push(&bytes)?;
-    let mut cp = cb.begin_compute_pass(table).map_err(|_| Skip::Encode)?;
-    for c in [
-        wait,
-        ComputeCommand::SetPipeline(pipeline),
-        ComputeCommand::SetBuffer {
-            index: 0,
-            gpu_addr: list,
-        },
-        ComputeCommand::DispatchThreadgroups {
-            groups: [(padded / GROUP) as u32, 1, 1],
-            threads: [GROUP as u32, 1, 1],
-        },
-    ] {
-        cp.encode(&c).map_err(|_| Skip::Encode)?;
-    }
-    cp.end();
-    Ok(outputs)
-}
-
-fn write_le4(dst: &mut [u8], src: &[u32]) {
-    for (w, v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
-        w.copy_from_slice(&v.to_le_bytes());
-    }
-}
-
-fn write_le8(dst: &mut [u8], src: &[u64]) {
-    for (w, v) in dst.as_chunks_mut::<8>().0.iter_mut().zip(src) {
-        w.copy_from_slice(&v.to_le_bytes());
-    }
-}
-
-/// Writes the jobs and their outputs into the scratch buffer and encodes the kernel. Gives the address of the output of
-/// job 0. Job `k` writes at `RECORD * k` from there.
-pub(crate) fn run(
-    sh: &Shared<'_>,
-    cb: &mut CommandBuffer,
-    table: &ArgumentTable,
-    scratch: &Scratch,
-    jobs: &[Job],
-    frag_barrier: bool,
-) -> Result<u64, Skip> {
-    let wait = if frag_barrier {
-        ComputeCommand::WaitForEarlierPasses
-    } else {
-        ComputeCommand::Depend(Dependency {
-            scope: Scope::FromEarlierPasses,
-            after: Stages::DISPATCH | Stages::BLIT,
-            before: Stages::DISPATCH,
-            visibility: Visibility::Device,
-        })
-    };
-    run_prepass(
-        sh,
-        cb,
-        table,
-        scratch,
-        ("nxkit-indirect", MSL, "nxkit_indirect"),
-        "pre-pass",
-        jobs.len(),
-        JOB_BYTES,
-        wait,
-        |outputs, bytes| {
-            for (k, (j, b)) in jobs
-                .iter()
-                .zip(bytes.as_chunks_mut::<JOB_BYTES>().0)
-                .enumerate()
-            {
-                write_le8(&mut b[0..24], &[j.rec, j.cnt, outputs + RECORD * k as u64]);
-                write_le4(&mut b[24..40], &[j.i, j.words, j.base, j.limit]);
-            }
-        },
-    )
 }
 
 #[cfg(test)]

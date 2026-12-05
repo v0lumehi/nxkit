@@ -196,6 +196,7 @@ impl Work {
             gmem_flat: [None, None, None],
             pool_nomark: [None, None, None],
             no_border: [None, None, None],
+            no_bz: None,
         };
         Some(
             self.cache

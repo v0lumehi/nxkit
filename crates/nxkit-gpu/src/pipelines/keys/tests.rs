@@ -86,6 +86,7 @@ fn the_render_key_is_pinned() {
         gmem_flat: false,
         pool_nomark: false,
         no_border: false,
+        no_bz: false,
     };
     pinned("render", render_key(&key), RENDER);
 }
@@ -109,6 +110,7 @@ fn the_render_key_of_a_pulling_vertex_function_is_pinned() {
         gmem_flat: false,
         pool_nomark: false,
         no_border: false,
+        no_bz: false,
     };
     pinned("render, pull", render_key(&key), RENDER_PULL);
 }
@@ -128,6 +130,7 @@ fn the_mesh_key_is_pinned() {
         gmem_flat: false,
         pool_nomark: false,
         no_border: false,
+        no_bz: false,
     };
     pinned("mesh", mesh_key(&key), MESH);
     let kept = MeshKey {
@@ -170,6 +173,7 @@ fn the_keys_tell_their_inputs_apart() {
         gmem_flat: false,
         pool_nomark: false,
         no_border: false,
+        no_bz: false,
     };
     let key = render_key(&base);
     assert_eq!(key, render_key(&base));
@@ -190,6 +194,11 @@ fn the_keys_tell_their_inputs_apart() {
         ..base
     };
     assert_ne!(key, render_key(&noborder));
+    let nobz = RenderKey {
+        no_bz: true,
+        ..base
+    };
+    assert_ne!(key, render_key(&nobz));
     assert_ne!(compute_key("a"), compute_key_with("a", true, false, false));
     assert_ne!(compute_key("a"), compute_key_with("a", false, true, false));
     assert_ne!(compute_key("a"), compute_key_with("a", false, false, true));

@@ -330,6 +330,7 @@ impl Pipelines {
             gmem_flat: self.stage_gmem_flat(p),
             pool_nomark: self.stage_pool_nomark(p),
             no_border: self.stage_no_border(p),
+            no_bz: None,
         };
         let mut h = DefaultHasher::new();
         (
@@ -354,6 +355,7 @@ impl Pipelines {
             gmem_flat: self.stage_gmem_flat(p),
             pool_nomark: self.stage_pool_nomark(p),
             no_border: self.stage_no_border(p),
+            no_bz: None,
         };
         let pipe_key = compute_key_with(
             key,

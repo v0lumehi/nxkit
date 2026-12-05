@@ -349,6 +349,9 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
     if res.border {
         r.set_extra("no_border_fc", Value::Bool(true));
     }
+    if libraries[0].msl.contains("dm_no_bz") {
+        r.set_extra("no_bz_fc", Value::Bool(true));
+    }
     r.raster = if shader == Shader::Vertex {
         super::facts_vs::raster(&s.info, props, &plan, &res)
     } else {

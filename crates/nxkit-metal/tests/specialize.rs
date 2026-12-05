@@ -324,6 +324,7 @@ kernel void k(device uint* out [[buffer(0)]]) {
                 gmem_flat: Some(true),
                 pool_nomark: Some(true),
                 no_border: Some(true),
+                no_bz: None,
             },
         )
         .unwrap();
@@ -336,6 +337,7 @@ kernel void k(device uint* out [[buffer(0)]]) {
                 gmem_flat: Some(false),
                 pool_nomark: Some(false),
                 no_border: Some(false),
+                no_bz: None,
             },
         )
         .unwrap();

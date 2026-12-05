@@ -174,6 +174,8 @@ pub(crate) struct StageProgram {
     pub(crate) pool_nomark_fc: bool,
     /// True when the shader declares `dm_no_border [[function_constant(242)]]`.
     pub(crate) no_border_fc: bool,
+    /// True when the shader declares `dm_no_bz [[function_constant(243)]]`.
+    pub(crate) no_bz_fc: bool,
     /// The colour outputs that a fragment shader writes. `None` means that the reflection does not say.
     pub(crate) colors: Option<Vec<u8>>,
     /// The threadgroup size of a compute shader.
@@ -554,17 +556,12 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
             ubo,
         });
     }
-    let threadgroup = decl::threadgroup_size(json);
-    let c1 = c1::parse_hex(json)?;
-    let binds_pool = binds
-        .iter()
-        .any(|b| matches!(b.kind, BindKind::TexPool | BindKind::SampPool));
-    let samples_textures = binds.iter().any(|b| {
+    let is_tex = |b: &Bind| {
         matches!(
             b.kind,
             BindKind::Tex | BindKind::Img | BindKind::ImgWords | BindKind::TexPool
         )
-    });
+    };
     Ok(StageProgram {
         lib,
         entry: facts.entry,
@@ -579,9 +576,10 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
         gmem_flat_fc: decl::gmem_flat_fc(json),
         pool_nomark_fc: decl::pool_nomark_fc(json),
         no_border_fc: decl::no_border_fc(json),
+        no_bz_fc: decl::no_bz_fc(json),
         colors: facts.colors,
-        threadgroup,
-        c1,
+        threadgroup: decl::threadgroup_size(json),
+        c1: c1::parse_hex(json)?,
         c1_gpu: 0,
         mesh: facts.mesh,
         capture: crate::capture_facts::Facts::read(json),
@@ -589,8 +587,10 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
         no_discard: false,
         depth_only_noop: false,
         writes_memory: false,
-        binds_pool,
-        samples_textures,
+        binds_pool: binds
+            .iter()
+            .any(|b| matches!(b.kind, BindKind::TexPool | BindKind::SampPool)),
+        samples_textures: binds.iter().any(is_tex),
         reads_drv_dispatch: decl::reads_drv_dispatch(json, &binds),
         bind_mask: decl::bind_mask(&binds),
         pos_xy: None,

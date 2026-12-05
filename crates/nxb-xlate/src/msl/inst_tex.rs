@@ -359,10 +359,13 @@ impl Em<'_> {
         }
     }
 
-    /// Coordinates with NaNs replaced by zero.
+    /// Coordinates with NaNs replaced by zero (omitted on fragment stage under fast math).
     fn finite_coords(&mut self, coords: &[String]) -> R<String> {
         let c = vec_of("float", coords);
         let v = self.once(Val::new(c, float_ty(coords.len())))?;
+        if self.shader == Shader::Fragment {
+            return Ok(v.s);
+        }
         let zero = if coords.len() == 1 {
             "0.0f".to_string()
         } else {

@@ -39,6 +39,7 @@ pub(super) struct RenderJob {
     pub(super) gmem_flat: [Option<bool>; 2],
     pub(super) pool_nomark: [Option<bool>; 2],
     pub(super) no_border: [Option<bool>; 2],
+    pub(super) no_bz: Option<bool>,
 }
 
 /// A mesh pipeline: object, mesh and fragment stages.
@@ -55,6 +56,7 @@ pub(super) struct MeshJob {
     pub(super) gmem_flat: [Option<bool>; 3],
     pub(super) pool_nomark: [Option<bool>; 3],
     pub(super) no_border: [Option<bool>; 3],
+    pub(super) no_bz: Option<bool>,
 }
 
 impl MeshJob {
@@ -75,6 +77,7 @@ impl MeshJob {
             gmem_flat: self.gmem_flat,
             pool_nomark: self.pool_nomark,
             no_border: self.no_border,
+            no_bz: self.no_bz,
         }
     }
 }
@@ -296,6 +299,7 @@ impl Builds {
                 desc.gmem_flat = r.gmem_flat;
                 desc.pool_nomark = r.pool_nomark;
                 desc.no_border = r.no_border;
+                desc.no_bz = r.no_bz;
                 build_render(
                     cache,
                     has_fallbacks,

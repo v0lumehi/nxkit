@@ -106,7 +106,7 @@ fn blendz_lines(members: &[FragOut]) -> String {
         let n = &m.name;
         let _ = writeln!(
             body,
-            "        if (dm_bz_zero((dm_bz >> {}u) & 7u, dm_r.{n}.w, {a1})) {{ dm_r.{n}.x = 0.0f; dm_r.{n}.y = 0.0f; dm_r.{n}.z = 0.0f; }}",
+            "            if (dm_bz_zero((dm_bz >> {}u) & 7u, dm_r.{n}.w, {a1})) {{ dm_r.{n}.x = 0.0f; dm_r.{n}.y = 0.0f; dm_r.{n}.z = 0.0f; }}",
             3 * t
         );
     }
@@ -114,7 +114,7 @@ fn blendz_lines(members: &[FragOut]) -> String {
         return body;
     }
     format!(
-        "    uint dm_bz = *{SET_NAME}.{BLENDZ_MEMBER};\n    if (dm_bz != 0u)\n    {{\n{body}    }}\n"
+        "    if (!dm_no_bz)\n    {{\n        uint dm_bz = *{SET_NAME}.{BLENDZ_MEMBER};\n        if (dm_bz != 0u)\n        {{\n{body}        }}\n    }}\n"
     )
 }
 

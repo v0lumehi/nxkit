@@ -189,9 +189,11 @@ impl Pipelines {
             self.stage_no_border(vs),
             fs.and_then(|f| self.stage_no_border(f)),
         ];
+        let no_bz_fc = stage_no_bz(d, fs, targets);
         desc.gmem_flat = flat_fc;
         desc.pool_nomark = nomark_fc;
         desc.no_border = noborder_fc;
+        desc.no_bz = no_bz_fc;
         // The layer entry and the entries that keep the depth are other vertex functions: their pipelines have keys
         // of their own.
         let other_key;
@@ -217,6 +219,7 @@ impl Pipelines {
             gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
             pool_nomark: nomark_fc.into_iter().flatten().any(|v| v),
             no_border: noborder_fc.into_iter().flatten().any(|v| v),
+            no_bz: no_bz_fc == Some(true),
         });
         let vertex = point_size_key(&d.program.vertex, desc.vertex.1);
         if vs.swap != 0 || fs.is_some_and(|f| f.swap != 0) {
@@ -269,6 +272,7 @@ impl Pipelines {
                     gmem_flat: desc.gmem_flat,
                     pool_nomark: desc.pool_nomark,
                     no_border: desc.no_border,
+                    no_bz: desc.no_bz,
                 }),
             };
             self.builds.start(
@@ -383,6 +387,7 @@ impl Pipelines {
             self.stage_no_border(ms),
             fs.and_then(|f| self.stage_no_border(f)),
         ];
+        let no_bz_fc = stage_no_bz(d, fs, targets);
         let key = mesh_key(&MeshKey {
             task: d.program.task.as_deref(),
             mesh: d.program.mesh.as_deref(),
@@ -395,6 +400,7 @@ impl Pipelines {
             gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
             pool_nomark: nomark_fc.into_iter().flatten().any(|v| v),
             no_border: noborder_fc.into_iter().flatten().any(|v| v),
+            no_bz: no_bz_fc == Some(true),
         });
         if let Some(p) = self.cache.cached_render(key) {
             return Ok((p, key));
@@ -421,6 +427,7 @@ impl Pipelines {
             gmem_flat: flat_fc,
             pool_nomark: nomark_fc,
             no_border: noborder_fc,
+            no_bz: no_bz_fc,
         };
         let what = || {
             format!(
@@ -519,6 +526,13 @@ fn depth_mode_ignored(what: &str) {
         nxkit_nvn::diag::Reason::DepthModeIgnored,
         format_args!("{what} has no entry that keeps the clip depth"),
     );
+}
+
+/// Specializes `dm_no_bz` to `true` when the fragment stage declares it and the blend-zero word vanishes.
+fn stage_no_bz(d: &DrawDetail, fs: Option<&StageProgram>, targets: &Targets) -> Option<bool> {
+    let f = fs.filter(|f| f.no_bz_fc)?;
+    let off = crate::diag::knob_on(crate::diag::KnobBits::NO_BZ);
+    Some(translate::blend_zero_bits(&d.blend, &targets.colors, f.colors.as_deref(), off) == 0)
 }
 
 /// The render pipeline of a draw for the health report and the `pipe` lines: the entries and the program keys.

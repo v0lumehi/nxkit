@@ -40,6 +40,7 @@ impl PipelineCache {
             gmem_flat: desc.gmem_flat[i],
             pool_nomark: desc.pool_nomark[i],
             no_border: desc.no_border[i],
+            no_bz: if i == 2 { desc.no_bz } else { None },
         };
         if let Some((lib, name)) = desc.object {
             let of = lib.function_with(name, stage_consts(0))?;

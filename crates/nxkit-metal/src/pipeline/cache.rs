@@ -479,6 +479,7 @@ impl PipelineCache {
             gmem_flat: desc.gmem_flat[i],
             pool_nomark: desc.pool_nomark[i],
             no_border: desc.no_border[i],
+            no_bz: if i == 1 { desc.no_bz } else { None },
         };
         let vf = desc
             .vertex

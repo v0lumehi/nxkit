@@ -258,6 +258,13 @@ pub(super) fn no_border_fc(json: &Json) -> bool {
         .unwrap_or(false)
 }
 
+/// True when `_b.json` marks the shader as specializing `dm_no_bz` (`function_constant(243)`).
+pub(super) fn no_bz_fc(json: &Json) -> bool {
+    json.get("no_bz_fc")
+        .and_then(Json::as_bool)
+        .unwrap_or(false)
+}
+
 /// Parses `"threadgroup_size"` from `_b.json`, clamping each axis to at least 1.
 pub(super) fn threadgroup_size(json: &Json) -> [u32; 3] {
     let mut out = [1u32; 3];

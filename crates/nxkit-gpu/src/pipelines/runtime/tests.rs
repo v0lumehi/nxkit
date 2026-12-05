@@ -195,6 +195,7 @@ fn the_shipped_list_gets_the_keys_the_encoder_computes() {
         gmem_flat: false,
         pool_nomark: false,
         no_border: false,
+        no_bz: false,
     });
     assert_eq!(r.key, Some(want));
     assert_eq!(

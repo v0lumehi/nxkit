@@ -92,6 +92,7 @@ pub(super) fn archivable(desc: &RenderPipelineDesc<'_>) -> bool {
         && desc.gmem_flat == [None, None]
         && desc.pool_nomark == [None, None]
         && desc.no_border == [None, None]
+        && desc.no_bz.is_none()
 }
 
 /// The hash of the state of `desc` besides its colour attachments: 0 when it is the archived state, so all such
@@ -122,6 +123,9 @@ fn rest_of_state(desc: &RenderPipelineDesc<'_>) -> u64 {
     }
     if desc.no_border != [None, None] {
         desc.no_border.hash(&mut h);
+    }
+    if desc.no_bz.is_some() {
+        desc.no_bz.hash(&mut h);
     }
     h.finish() | 1
 }

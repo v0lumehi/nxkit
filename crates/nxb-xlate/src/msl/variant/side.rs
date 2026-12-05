@@ -39,6 +39,7 @@ static inline bool dm_alpha_pass(float a, constant dm_alpha_state& s)
 /// `k` is the kind of the target in the blend word (`blendz`): 1 `ZERO`, 2 `SRC_ALPHA`, 3 `ONE_MINUS_SRC_ALPHA`,
 /// 4 `SRC1_ALPHA`, 5 `ONE_MINUS_SRC1_ALPHA`. The tests are on integer bits, so fast math cannot fold them away.
 pub const BLENDZ_HELPER: &str = "
+constant bool dm_no_bz [[function_constant(243)]];
 static inline __attribute__((always_inline)) bool dm_bz_zero(uint k, float a, float a1)
 {
     uint b = k < 4u ? as_type<uint>(a) : as_type<uint>(a1);

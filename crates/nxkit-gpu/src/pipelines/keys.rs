@@ -64,6 +64,8 @@ pub(super) struct RenderKey<'a> {
     pub pool_nomark: bool,
     /// `dm_no_border` is enabled on at least one stage (`"no-border"` mixed into key only when true).
     pub no_border: bool,
+    /// `dm_no_bz` is enabled on the fragment stage (`"no-bz"` mixed into key only when true).
+    pub no_bz: bool,
 }
 
 /// The key of a render pipeline.
@@ -88,6 +90,9 @@ pub(super) fn render_key(k: &RenderKey<'_>) -> u64 {
     }
     if k.no_border {
         "no-border".hash(&mut h);
+    }
+    if k.no_bz {
+        "no-bz".hash(&mut h);
     }
     h.finish()
 }
@@ -117,6 +122,8 @@ pub(super) struct MeshKey<'a> {
     pub pool_nomark: bool,
     /// `dm_no_border` is enabled on at least one stage.
     pub no_border: bool,
+    /// `dm_no_bz` is enabled on the fragment stage.
+    pub no_bz: bool,
 }
 
 /// The key of a mesh pipeline.
@@ -144,6 +151,9 @@ pub(super) fn mesh_key(k: &MeshKey<'_>) -> u64 {
     }
     if k.no_border {
         "no-border".hash(&mut h);
+    }
+    if k.no_bz {
+        "no-bz".hash(&mut h);
     }
     h.finish()
 }
@@ -230,6 +240,7 @@ pub(super) fn entry_keys(e: &super::record::Entry) -> Vec<u64> {
                         gmem_flat: false,
                         pool_nomark: false,
                         no_border: false,
+                        no_bz: false,
                     })
                 })
                 .collect()
@@ -251,6 +262,7 @@ pub(super) fn entry_keys(e: &super::record::Entry) -> Vec<u64> {
                 gmem_flat: false,
                 pool_nomark: false,
                 no_border: false,
+                no_bz: false,
             })]
         }
         Entry::Compute(c) => vec![compute_key(&program_of(&c.function.0))],

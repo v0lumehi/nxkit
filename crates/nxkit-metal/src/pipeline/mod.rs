@@ -119,6 +119,7 @@ impl ShaderLibrary {
             (GMEM_FLAT_FC, consts.gmem_flat),
             (POOL_NOMARK_FC, consts.pool_nomark),
             (NO_BORDER_FC, consts.no_border),
+            (NO_BZ_FC, consts.no_bz),
         ] {
             let Some(flag) = flag else { continue };
             let val = u8::from(flag);
@@ -144,6 +145,8 @@ pub const GMEM_FLAT_FC: usize = 240;
 pub const POOL_NOMARK_FC: usize = 241;
 /// Function constant index that bypasses `dm_bs` software border emulation (`dm_no_border` in `nxb-xlate` `msl/prelude.rs`).
 pub const NO_BORDER_FC: usize = 242;
+/// Function constant index that bypasses `dm_bz` blend-zero NaN masking (`dm_no_bz` in `nxb-xlate` `msl/variant/side.rs`).
+pub const NO_BZ_FC: usize = 243;
 
 /// Optional host-controlled boolean function-constant specializations for one shader stage.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -154,12 +157,17 @@ pub struct StageConsts {
     pub pool_nomark: Option<bool>,
     /// Specialization value for [`NO_BORDER_FC`].
     pub no_border: Option<bool>,
+    /// Specialization value for [`NO_BZ_FC`].
+    pub no_bz: Option<bool>,
 }
 
 impl StageConsts {
     /// True when no function constant is overridden.
     pub fn is_empty(self) -> bool {
-        self.gmem_flat.is_none() && self.pool_nomark.is_none() && self.no_border.is_none()
+        self.gmem_flat.is_none()
+            && self.pool_nomark.is_none()
+            && self.no_border.is_none()
+            && self.no_bz.is_none()
     }
 }
 
@@ -229,6 +237,8 @@ pub struct RenderPipelineDesc<'a> {
     pub pool_nomark: [Option<bool>; 2],
     /// Optional value of function constant [`NO_BORDER_FC`] per stage (`[vertex, fragment]`).
     pub no_border: [Option<bool>; 2],
+    /// Optional value of function constant [`NO_BZ_FC`] for the fragment stage.
+    pub no_bz: Option<bool>,
 }
 
 impl<'a> RenderPipelineDesc<'a> {
@@ -255,6 +265,7 @@ impl<'a> RenderPipelineDesc<'a> {
             gmem_flat: [None, None],
             pool_nomark: [None, None],
             no_border: [None, None],
+            no_bz: None,
         }
     }
 }
@@ -287,6 +298,8 @@ pub struct MeshPipelineDesc<'a> {
     pub pool_nomark: [Option<bool>; 3],
     /// Optional value of function constant [`NO_BORDER_FC`] per stage (`[object, mesh, fragment]`).
     pub no_border: [Option<bool>; 3],
+    /// Optional value of function constant [`NO_BZ_FC`] for the fragment stage.
+    pub no_bz: Option<bool>,
 }
 
 pub use cache::{ArchiveConfig, BaseStats, MissWhy, PipelineCache, Source};

@@ -339,8 +339,16 @@ fn the_blend_rule_wraps_main0() {
         .expect("the blend word binding");
     assert_eq!(bz.kind, crate::msl::abi::Kind::BlendZ);
     assert_eq!(bz.kind.as_str(), "blendz");
+    assert!(msl.contains("constant bool dm_no_bz [[function_constant(243)]];"));
     assert!(msl.contains("static main0_out dm_body_main0("));
     assert!(msl.contains("static inline __attribute__((always_inline)) bool dm_bz_zero("));
+    assert_eq!(
+        r.extra
+            .iter()
+            .find(|(k, _)| k == "no_bz_fc")
+            .map(|(_, v)| v),
+        Some(&nxb_pyjson::Value::Bool(true))
+    );
     let head = "static inline __attribute__((always_inline)) bool dm_bz_zero(";
     let at = msl.find(head).expect("helper");
     assert!(msl[..at].ends_with('\n'), "the helper is not a template");
@@ -354,6 +362,7 @@ fn the_blend_rule_wraps_main0() {
         "the helper is not a template"
     );
     let main0 = function_of(msl, "fragment main0_out main0(");
+    assert!(main0.contains("if (!dm_no_bz)"), "{main0}");
     let rule = main0
         .find("if (dm_bz_zero((dm_bz >> 3u) & 7u, dm_r.c1.w, 0.0f))")
         .expect("the rule line of colour 1");
@@ -443,10 +452,14 @@ fn the_second_source_feeds_the_first_target() {
 fn a_shader_without_colours_reads_no_word() {
     let mut b = B::new(crate::attr::Stage::Fragment, "ps");
     b.s.props.definitions.imap_types = vec![[2, 2, 2, 2]];
-    let msl = b.msl();
+    let t = super::gaps_tests::translate(&b);
+    let msl = &t.libraries[0].msl;
+    let r = t.libraries[0].reflection.as_ref().expect("reflection");
     assert!(msl.contains("constant uint* dm_bz [[id("), "{msl}");
     assert!(!msl.contains("dm_bz_zero"));
+    assert!(!msl.contains("dm_no_bz"));
     assert!(!msl.contains("*spvDescriptorSet0.dm_bz"));
+    assert!(!r.extra.iter().any(|(k, _)| k == "no_bz_fc"));
 }
 
 #[test]

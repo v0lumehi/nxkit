@@ -106,3 +106,60 @@ fn fragment_float_min_max_and_clamp_omit_precise_qualifier() {
         assert!(m.contains(want), "missing {want}\n{m}");
     }
 }
+
+#[test]
+fn fragment_samples_omit_isnan_while_keeping_temp_coords() {
+    let frag = msl(&fragment());
+    assert!(frag.contains("float2 t0 = "), "{frag}");
+    assert!(!frag.contains("isnan(t0)"), "{frag}");
+
+    let mut comp = compute();
+    comp.io(StorageKind::Input, IoVariable::ThreadId, 0);
+    let t = comp.load_scalar(IoVariable::ThreadId, AggType::U32);
+    let cv = comp.op(Inst::ConvertU32ToFP32, StorageKind::None, 0, vec![t]);
+    let f = comp.def(AggType::FP32, cv);
+    comp.s
+        .props
+        .properties
+        .textures
+        .push(crate::props::TextureDef {
+            set: 0,
+            binding: 0,
+            array_length: 1,
+            separate: false,
+            name: "cp_t2d_3".into(),
+            ty: crate::types::SamplerType::TEXTURE_2D,
+            format: 0,
+            flags: 0,
+        });
+    comp.s.program.textures.push(crate::driver::TexInfo {
+        binding: 0,
+        ty: crate::types::SamplerType::TEXTURE_2D.0,
+        format: 0,
+        cbuf_slot: -1,
+        handle: 0,
+        array_length: 1,
+        separate: false,
+        flags: 0,
+    });
+    let tex = crate::structured::ast::AstTex {
+        ty: crate::types::SamplerType::TEXTURE_2D,
+        format: 0,
+        flags: 0,
+        set: 0,
+        binding: 0,
+        sampler_set: 0,
+        sampler_binding: -1,
+    };
+    let s = comp
+        .s
+        .info
+        .ast
+        .new_tex_op(Inst::TextureSample, tex, 15, vec![f, f]);
+    let _ = comp.def(crate::msl::tests::F4, s);
+    let c_msl = msl(&comp);
+    assert!(
+        c_msl.contains("select(t2, float2(0.0f), isnan(t2))"),
+        "{c_msl}"
+    );
+}

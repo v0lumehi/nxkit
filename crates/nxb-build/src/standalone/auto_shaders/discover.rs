@@ -181,6 +181,32 @@ pub(in crate::standalone) fn discover(
     compile_packages(output, notes, ios)
 }
 
+fn prepare_dir_jobs(
+    modules: &[(String, Vec<u8>)],
+    romfs_dir: &Path,
+    overlay: Option<&Path>,
+    threads: usize,
+) -> Result<(PreparedJobs, Vec<String>)> {
+    let files = walk_dir_files(romfs_dir, overlay)?;
+    let (output, mut notes) = discover_outputs(modules, &files, threads)?;
+    let prepared = prepare_jobs(output, &mut notes)?;
+    if let Some(note) = notes.iter().find(|note| note.starts_with("[RED]")) {
+        return Err(format!("unsupported: incomplete shader discovery: {note}"));
+    }
+    Ok((prepared, notes))
+}
+
+/// Discovers Switch 1 Maxwell shader jobs from `modules` and disk `romfs_dir` (+ optional `overlay`).
+pub(crate) fn discover_jobs(
+    modules: &[(String, Vec<u8>)],
+    romfs_dir: &Path,
+    overlay: Option<&Path>,
+    threads: usize,
+) -> Result<Vec<(nxb_xlate::job::Job, Vec<u8>)>> {
+    let (prepared, _) = prepare_dir_jobs(modules, romfs_dir, overlay, threads)?;
+    Ok(prepared.jobs.into_iter().map(|w| (w.job, w.code)).collect())
+}
+
 /// Discovers shaders from `modules` and disk `romfs_dir` (+ optional `overlay`) without size or
 /// count limits, compiles them across `threads` workers, and writes `shaders/*` directly under
 /// `out_dir`. Returns the number of `.metallib` files written.
@@ -192,12 +218,7 @@ pub(in crate::standalone) fn discover_dir(
     threads: usize,
     out_dir: &Path,
 ) -> Result<usize> {
-    let files = walk_dir_files(romfs_dir, overlay)?;
-    let (output, mut notes) = discover_outputs(modules, &files, threads)?;
-    let prepared = prepare_jobs(output, &mut notes)?;
-    if let Some(note) = notes.iter().find(|note| note.starts_with("[RED]")) {
-        return Err(format!("unsupported: incomplete shader discovery: {note}"));
-    }
+    let (prepared, notes) = prepare_dir_jobs(modules, romfs_dir, overlay, threads)?;
     let shaders_dir = out_dir.join("shaders");
     std::fs::create_dir_all(&shaders_dir).map_err(|e| format!("{}: {e}", shaders_dir.display()))?;
     for (rel, bytes) in prepared.tables {

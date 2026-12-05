@@ -78,6 +78,23 @@ fn exit_codes_by_class() {
     assert_eq!(build(&[p, "--platform", "ios"]).0, Some(2));
     assert_eq!(build(&[p, "--threads"]).0, Some(2));
     assert_eq!(build(&[p, "--platform", "mac"]).0, Some(1));
+    assert_eq!(build(&[p, "--platform", "switch2"]).0, Some(1));
+    assert_eq!(
+        build(&[
+            p,
+            "--platform",
+            "switch2",
+            "--60fps",
+            "--present-interval",
+            "2"
+        ])
+        .0,
+        Some(2)
+    );
+    assert_eq!(
+        build(&[p, "--platform", "switch2", "--resolution-scale", "0"]).0,
+        Some(2)
+    );
     // the options of the engine path are gone
     for gone in ["--engine", "--shaders", "--program", "--dump", "--romfs"] {
         assert_eq!(build(&[p, gone, "x"]).0, Some(2), "{gone}");

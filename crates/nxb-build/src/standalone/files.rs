@@ -8,21 +8,21 @@ use crate::inputs::Source;
 use std::path::{Path, PathBuf};
 
 /// Deferred shader split state when the fused extract split hit Oodle/LZ5 and must re-run with `nxkit-host`.
-pub(super) struct DeferredSplit {
-    pub(super) reason: String,
+pub(crate) struct DeferredSplit {
+    pub(crate) reason: String,
     pub(super) key: String,
     pub(super) key_file: PathBuf,
 }
 
 /// Output of the extract stage: summary text and an optional deferred split.
-pub(super) struct ExtractDone {
-    pub(super) summary: String,
-    pub(super) deferred: Option<DeferredSplit>,
+pub(crate) struct ExtractDone {
+    pub(crate) summary: String,
+    pub(crate) deferred: Option<DeferredSplit>,
 }
 
 /// The extract and the split, reused while the packages are as they were. Packages give `RomFS.img`, a NUP gives the
 /// RomFS as a folder (`romfs/`) and no image.
-pub(super) fn extract(
+pub(crate) fn extract(
     a: &Args,
     b: &Build,
     p: &Say,

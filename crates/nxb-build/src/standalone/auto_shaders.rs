@@ -271,6 +271,7 @@ mod discover;
 #[cfg(test)]
 pub(super) use discover::discover;
 pub(super) use discover::discover_dir;
+pub(crate) use discover::discover_jobs;
 
 struct PreparedJobs {
     jobs: Vec<Work>,

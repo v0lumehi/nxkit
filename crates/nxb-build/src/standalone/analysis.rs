@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 /// The SDK-wide rules of the title modules, for the `sdk` module of any game (`sdk_rules.toml`).
 const SDK_RULES: &str = include_str!("sdk_rules.toml");
 
-pub(super) struct Analysis {
+pub(crate) struct Analysis {
     pub modules: Vec<(modules::Built, u64)>,
     pub thread: npdm::MainThread,
     /// The API the modules ask for by name. A game that names none is taken for NVN.
@@ -106,7 +106,7 @@ pub(super) fn add_nros(
     Ok(())
 }
 
-pub(super) fn analyze(game: &extract::Extracted) -> Result<Analysis, String> {
+pub(crate) fn analyze(game: &extract::Extracted) -> Result<Analysis, String> {
     let thread = npdm::main_thread(&game.npdm)?;
     let mut selected = ordered(&game.modules)?;
     let (graphics, replaced) = api_of(&selected)?;

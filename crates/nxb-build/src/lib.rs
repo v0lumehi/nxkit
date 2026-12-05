@@ -13,7 +13,9 @@ pub mod host;
 pub mod inputs;
 pub mod pipeline;
 mod resource_patch;
+pub mod spvpack;
 mod standalone;
+pub mod switch2;
 
 #[cfg(test)]
 #[path = "../../nxb-extract/tests/common/mod.rs"]
@@ -127,7 +129,11 @@ pub fn main(argv: &[String]) -> i32 {
     };
     let prog = std::sync::Arc::new(events::Progress::new(mode, sink));
     watch_interrupts(prog.clone());
-    let result = standalone::run(&a, &prog);
+    let result = if a.is_switch2() {
+        switch2::run(&a, &prog)
+    } else {
+        standalone::run(&a, &prog)
+    };
     let code = match result {
         Ok(()) => 0,
         Err(e) => {

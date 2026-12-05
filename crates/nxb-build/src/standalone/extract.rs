@@ -10,7 +10,7 @@ fn err(e: nxb_extract::ExtractError) -> String {
     crate::exit::fail(e.exit_code(), e.to_string())
 }
 
-pub(super) struct Extracted {
+pub(crate) struct Extracted {
     pub title_id: u64,
     pub name: String,
     pub version: u32,
@@ -87,7 +87,7 @@ fn walk_paths(root: &Path, overlay: Option<&Path>) -> Result<Vec<String>, String
     Ok(paths.into_iter().collect())
 }
 
-pub(super) fn extract(a: &Args, p: &Progress) -> Result<Extracted, String> {
+pub(crate) fn extract(a: &Args, p: &Progress) -> Result<Extracted, String> {
     let src = crate::inputs::discover_generic(a)?;
     let version = src.updates.last().map_or(src.base_version, |u| u.0);
     let scratch =

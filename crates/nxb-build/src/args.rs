@@ -17,8 +17,14 @@ pub struct Args {
     pub app_name: Option<String>,
     /// `--bundle-id`.
     pub bundle_id: Option<String>,
-    /// `--platform` (`mac` or `mac-app`: the same app).
+    /// `--platform` (`mac`, `mac-app`, or `switch2`).
     pub platform: String,
+    /// `--resolution-scale <scale>`: render resolution multiplier for `--platform switch2` (`0 < scale <= 4`).
+    pub resolution_scale: Option<f32>,
+    /// `--present-interval <N>`: NVN present interval override for `--platform switch2` (`0..=4`).
+    pub present_interval: Option<i32>,
+    /// `--60fps`: force 60fps (`present_interval = 1`) for `--platform switch2`.
+    pub fps60: bool,
     /// `--work-dir`.
     pub work_dir: Option<PathBuf>,
     /// `--gpu` (`none` or architectures).
@@ -70,6 +76,8 @@ const VALUE: &[&str] = &[
     "--app-name",
     "--bundle-id",
     "--platform",
+    "--resolution-scale",
+    "--present-interval",
     "--work-dir",
     "--gpu",
     "--pipeline-list",
@@ -91,9 +99,56 @@ fn switch(a: &mut Args, k: &str) -> bool {
         "--partial" => a.partial = true,
         "--auto-analyze" => a.auto_analyze = true,
         "--dry-run" => a.dry_run = true,
+        "--60fps" => a.fps60 = true,
         _ => return false,
     }
     true
+}
+
+fn valid_resolution_scale(s: f32) -> bool {
+    s.is_finite() && s > 0.0 && s <= 4.0
+}
+
+impl Args {
+    /// Whether `--platform switch2` was selected.
+    pub fn is_switch2(&self) -> bool {
+        self.platform == "switch2"
+    }
+
+    /// Effective resolution scale for Switch 2 packs: `--resolution-scale`, else `--resource-patch resolution-scale=S`,
+    /// else `1.0`.
+    pub fn effective_resolution_scale(&self) -> Result<f32, String> {
+        if let Some(s) = self.resolution_scale {
+            return Ok(s);
+        }
+        if let Some((_, val)) = self
+            .resource_patches
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "resolution-scale")
+            && val != "stock"
+        {
+            return val
+                .parse::<f32>()
+                .ok()
+                .filter(|s| valid_resolution_scale(*s))
+                .ok_or_else(|| {
+                    format!(
+                        "--resource-patch resolution-scale={val}: expected a finite number in (0, 4]"
+                    )
+                });
+        }
+        Ok(1.0)
+    }
+
+    /// Effective present interval override for Switch 2 packs (`--60fps` sets `1`).
+    pub fn effective_present_interval(&self) -> Option<i32> {
+        if self.fps60 {
+            Some(1)
+        } else {
+            self.present_interval
+        }
+    }
 }
 /// `none`, or architectures such as `g14s`, `applegpu_g14s`, comma-separated.
 fn gpu_list(g: &str) -> bool {
@@ -123,6 +178,13 @@ fn validate(a: &Args) -> Result<(), (i32, String)> {
         return Err((
             2,
             format!("--gpu takes GPU architectures such as g14s or g18p,g17p, or none: {g}"),
+        ));
+    }
+    if a.fps60 && a.present_interval.is_some_and(|v| v != 1) {
+        return Err((
+            2,
+            "--60fps conflicts with --present-interval (use --present-interval 1 or omit one)"
+                .into(),
         ));
     }
     Ok(())
@@ -185,6 +247,28 @@ pub fn parse(argv: &[String]) -> Result<Args, (i32, String)> {
                 "--app-name" => a.app_name = Some(v),
                 "--bundle-id" => a.bundle_id = Some(v),
                 "--platform" => a.platform = v,
+                "--resolution-scale" => {
+                    let s = v
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|s| valid_resolution_scale(*s))
+                        .ok_or((
+                            2,
+                            format!("--resolution-scale: {v} (a finite number in (0, 4])"),
+                        ))?;
+                    a.resolution_scale = Some(s);
+                }
+                "--present-interval" => {
+                    let n = v
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|n| (0..=4).contains(n))
+                        .ok_or((
+                            2,
+                            format!("--present-interval: {v} (an integer from 0 to 4)"),
+                        ))?;
+                    a.present_interval = Some(n);
+                }
                 "--work-dir" => a.work_dir = Some(v.into()),
                 "--gpu" => a.gpu = Some(v),
                 "--pipeline-list" => a.pipeline_list = Some(v.into()),
@@ -210,11 +294,11 @@ pub fn parse(argv: &[String]) -> Result<Args, (i32, String)> {
         }
         i += 1;
     }
-    if !["mac", "mac-app"].contains(&a.platform.as_str()) {
+    if !["mac", "mac-app", "switch2"].contains(&a.platform.as_str()) {
         return Err((
             2,
             format!(
-                "argument --platform: invalid choice: '{}' (choose from mac, mac-app)",
+                "argument --platform: invalid choice: '{}' (choose from mac, mac-app, switch2)",
                 a.platform
             ),
         ));
@@ -337,5 +421,68 @@ mod tests {
         );
         assert!(!parse(&v(&["dir"])).unwrap().auto_analyze);
         assert_eq!(code(&[]), Some(2));
+    }
+
+    #[test]
+    fn switch2_platform_and_options() {
+        let a = parse(&v(&[
+            "dir",
+            "--platform",
+            "switch2",
+            "--resolution-scale",
+            "1.5",
+            "--60fps",
+        ]))
+        .unwrap();
+        assert!(a.is_switch2());
+        assert_eq!(a.resolution_scale, Some(1.5));
+        assert_eq!(a.effective_resolution_scale().unwrap(), 1.5);
+        assert_eq!(a.effective_present_interval(), Some(1));
+
+        let b = parse(&v(&[
+            "dir",
+            "--platform=switch2",
+            "--present-interval=2",
+            "--resource-patch",
+            "resolution-scale=0.75",
+        ]))
+        .unwrap();
+        assert_eq!(b.effective_resolution_scale().unwrap(), 0.75);
+        assert_eq!(b.effective_present_interval(), Some(2));
+
+        let c = parse(&v(&["dir", "--platform", "switch2"])).unwrap();
+        assert_eq!(c.effective_resolution_scale().unwrap(), 1.0);
+        assert_eq!(c.effective_present_interval(), None);
+
+        // --60fps + --present-interval 1 is fine, != 1 conflicts
+        assert!(
+            parse(&v(&[
+                "dir",
+                "--platform",
+                "switch2",
+                "--60fps",
+                "--present-interval",
+                "1"
+            ]))
+            .is_ok()
+        );
+        for bad in [
+            vec![
+                "dir",
+                "--platform",
+                "switch2",
+                "--60fps",
+                "--present-interval",
+                "2",
+            ],
+            vec!["dir", "--platform", "switch2", "--resolution-scale", "0"],
+            vec!["dir", "--platform", "switch2", "--resolution-scale", "-1"],
+            vec!["dir", "--platform", "switch2", "--resolution-scale", "5"],
+            vec!["dir", "--platform", "switch2", "--resolution-scale", "nan"],
+            vec!["dir", "--platform", "switch2", "--present-interval", "5"],
+            vec!["dir", "--platform", "switch2", "--present-interval", "-1"],
+        ] {
+            assert_eq!(parse(&v(&bad)).err().map(|e| e.0), Some(2), "{bad:?}");
+        }
     }
 }

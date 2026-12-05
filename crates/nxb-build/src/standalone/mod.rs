@@ -5,15 +5,15 @@
 //! archive, and close the bundle. A NUP gives the RomFS as a folder in the extract's one pass (with the shader split),
 //! and the romfs stage links its files into the app: no `RomFS.img`, no second copy. `--auto-analyze` uses the generic path.
 
-mod analysis;
-mod auto_shaders;
-mod bundle;
+pub(crate) mod analysis;
+pub(crate) mod auto_shaders;
+pub(crate) mod bundle;
 mod elf;
 #[cfg(test)]
 mod engine_parity;
 mod engine_scan;
-mod extract;
-mod files;
+pub(crate) mod extract;
+pub(crate) mod files;
 pub(crate) mod fonts;
 mod generic;
 mod graphics;
@@ -35,9 +35,9 @@ mod plist;
 #[cfg(test)]
 mod replace_tests;
 mod romfs;
-mod shaders;
+pub(crate) mod shaders;
 mod shipped;
-mod version;
+pub(crate) mod version;
 mod vk_shaders;
 
 use crate::Args;
@@ -50,14 +50,14 @@ use std::sync::Arc;
 
 use files::{extract, link, unpack_once};
 
-type Say = Arc<Progress>;
+pub(crate) type Say = Arc<Progress>;
 
-fn io(p: &Path, e: std::io::Error) -> String {
+pub(crate) fn io(p: &Path, e: std::io::Error) -> String {
     format!("{}: {e}", p.display())
 }
 
 /// Runs one stage: its name, a step line, and a closure that returns the value and the summary line.
-fn stage<T>(
+pub(crate) fn stage<T>(
     p: &Say,
     name: &str,
     step: &str,
@@ -94,16 +94,16 @@ fn identity(p: &Path) -> String {
 }
 
 /// What the build knows about the title before it starts.
-struct Game {
-    id: u64,
-    name: &'static str,
-    st: Standalone,
+pub(crate) struct Game {
+    pub(crate) id: u64,
+    pub(crate) name: &'static str,
+    pub(crate) st: Standalone,
     rules: &'static str,
     /// The rewrite rules of the families as `(family id, TOML text)`. A file's scope is the family's id.
     family_rules: Vec<(&'static str, &'static str)>,
     services: Vec<&'static str>,
     /// The graphics API the game renders with (`BuildHooks::graphics_api`).
-    graphics: nxtitle::GraphicsApi,
+    pub(crate) graphics: nxtitle::GraphicsApi,
     /// The id of the title's engine family (`Title::engine`).
     engine: &'static str,
     shared_font_decode: bool,
@@ -117,11 +117,11 @@ struct Game {
     /// The title needs the command buffer to ignore a bind of one null range at a stream of 16 or more.
     vertex_stream_null_bind: bool,
     /// The pipeline seeds of the family and the title.
-    seeds: nxkit_pipestate::seeds::Seeds,
+    pub(crate) seeds: nxkit_pipestate::seeds::Seeds,
 }
 
 /// The title module of the input's game, `None` when the game has no module or has no data for this build.
-fn module(src: &Inputs) -> Result<Option<Game>, String> {
+pub(crate) fn module(src: &Inputs) -> Result<Option<Game>, String> {
     let id = src.app;
     let catalog = nxtitles::catalog()?;
     let r = catalog.resolve(&nxtitle::TitleFacts::new(nxtitle::TitleId(id)));
@@ -165,7 +165,7 @@ fn module(src: &Inputs) -> Result<Option<Game>, String> {
 }
 
 /// The folder the work folder and the output default into: the input folder, or the one holding the input file.
-fn home(a: &Args) -> PathBuf {
+pub(crate) fn home(a: &Args) -> PathBuf {
     if a.nsp_dir.is_file() {
         a.nsp_dir
             .parent()

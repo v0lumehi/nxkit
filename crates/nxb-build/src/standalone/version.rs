@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// The update of `version` among `updates`: none for v0, the base game. Fails with exit code 4 when the input lacks the
 /// version: an update of another version, or a NUP that holds only updates for a title module of v0 (issue 47).
-pub(super) fn updates_for(
+pub(crate) fn updates_for(
     name: &str,
     version: u32,
     has_base: bool,

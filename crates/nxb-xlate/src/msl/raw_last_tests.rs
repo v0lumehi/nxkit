@@ -74,20 +74,17 @@ fn two_loads_share_one_zeroed_array() {
     assert_eq!(words.len(), 1, "{m}");
     let word = &words[0];
     let body = helper(&m, word);
-    // The helper checks the range it copied last before the chunk's hint: the start and the end words
-    let hint = body
-        .find(">> 21u")
-        .or_else(|| body.find(">> 21"))
-        .expect("the hint");
+    // The helper checks the range it copied last before calling `dm_gmem_lookup`: start and end words
+    let lookup = body.find("dm_gmem_lookup(").expect("dm_gmem_lookup call");
     for w in 1..=4 {
         let at = body
-            .find(&format!("({word}[{w}])"))
+            .find(&format!("{word}[{w}]"))
             .unwrap_or_else(|| panic!("word {w} is read\n{body}"));
-        assert!(at < hint, "{body}");
+        assert!(at < lookup, "{body}");
     }
     // A miss records the index and copies the entry's six words
     for w in 0..=6 {
-        assert!(body.contains(&format!("    {word}[{w}] = ")), "{body}");
+        assert!(body.contains(&format!("{word}[{w}] = ")), "{body}");
     }
 }
 
@@ -96,10 +93,14 @@ fn a_hit_reads_the_delta_from_the_copy() {
     let m = msl();
     let word = &last_arrays(&m)[0];
     let body = helper(&m, word);
-    // The host address adds the copied delta: after the last copy into the array no table word is read
-    let filled = body.rfind(&format!("    {word}[6] = ")).expect("the fill");
-    let rest = &body[filled..];
-    assert!(rest.contains(&format!("({word}[5])")), "{rest}");
-    assert!(rest.contains(&format!("({word}[6])")), "{rest}");
-    assert!(!rest.contains("._m0["), "{rest}");
+    // The hit branch reads the copied delta (`word[5..=6]`) without calling `dm_gmem_lookup`, and the rest uses `dm_d`
+    let hit_end = body.find("dm_gmem_lookup(").expect("lookup");
+    let else_at = body.find("\n    else\n").expect("else");
+    let hit = &body[else_at..hit_end];
+    assert!(hit.contains(&format!("{word}[5]")), "{hit}");
+    assert!(hit.contains(&format!("{word}[6]")), "{hit}");
+    assert!(!hit.contains("._m0["), "{hit}");
+    let after_fill = body.rfind(&format!("{word}[6] = ")).expect("the fill");
+    let tail = &body[after_fill..];
+    assert!(!tail.contains("._m0["), "{tail}");
 }

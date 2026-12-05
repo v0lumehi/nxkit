@@ -120,7 +120,7 @@ fn loads_near_one_base_share_one_resolve() {
     assert!(call.contains(&format!("{range}(")), "{call}");
     assert!(m.contains(" = 12;"), "the span of three words\n{m}");
     // The resolve checks the end of the range against the entry's end
-    assert!(range_body.contains("+ (-1)"), "{range_body}");
+    assert!(range_body.contains("- 1u)"), "{range_body}");
     // The resolve and the load helper share one last-entry memory array per invocation
     let words = m
         .lines()
@@ -141,7 +141,7 @@ fn a_range_no_entry_holds_falls_back_to_the_search_per_word() {
     let (_, load_body) = with_args(&m, 5).expect("the load helper");
     // The resolve answers 0 (no entry) unless the first and the last byte are both below the entry's end
     assert!(
-        range_body.contains("? ") && range_body.contains(": 0)"),
+        range_body.contains("? ") && range_body.contains(": 0;"),
         "{range_body}"
     );
     assert!(calls(&m, &range) == 1);
@@ -155,12 +155,17 @@ fn a_range_no_entry_holds_falls_back_to_the_search_per_word() {
     // The fast branch returns before the fallback starts
     let ret = load_body[early..].find("return ").expect("early return") + early;
     assert!(ret < fallback, "{load_body}");
-    let hint = slow_body.find(">> 21u").expect("the hint of the fallback");
-    let search = slow_body
-        .find(": 4096)")
-        .expect("the search of the fallback");
-    assert!(hint < search, "{slow_body}");
-    assert!(slow_body[search..].contains("while ("), "{slow_body}");
+    // The cold lookup helper contains the hint check and binary search, while the inline 2-arg helper checks the cache first
+    assert!(
+        slow_body.contains("dm_gmem_lookup("),
+        "expected 2-arg helper to delegate misses to dm_gmem_lookup\n{slow_body}"
+    );
+    let lookup_at = m.find("dm_gmem_lookup(").expect("dm_gmem_lookup");
+    let lookup_body = &m[lookup_at..m[lookup_at..].find("\n}\n").expect("lookup end") + lookup_at];
+    let hint = lookup_body.find(">> 21ul").expect("the hint of lookup");
+    let search = lookup_body.find(": 4096u;").expect("the search of lookup");
+    assert!(hint < search, "{lookup_body}");
+    assert!(lookup_body[search..].contains("while ("), "{lookup_body}");
 }
 
 #[test]
@@ -363,9 +368,9 @@ fn heavy_raw_calls_drop_always_inline_and_mark_slow_noinline_with_constant_map()
         "expected >=16 calls to mark slow fallback noinline\n{m}"
     );
     assert!(
-        m.contains("__attribute__((noinline)) static int dm_slow_fn")
+        m.contains("__attribute__((noinline)) static dm_gmem_slot dm_gmem_lookup")
             && m.contains("inline __attribute__((always_inline)) int fn"),
-        "expected flat gmem range/slow helpers split to noinline slow + always_inline wrapper\n{m}"
+        "expected shared noinline dm_gmem_lookup + always_inline cached gmem helpers\n{m}"
     );
 }
 
@@ -373,8 +378,8 @@ fn heavy_raw_calls_drop_always_inline_and_mark_slow_noinline_with_constant_map()
 fn single_load_multi_raw_splits_slow_path_and_inlines_wrapper() {
     let m = msl(&[0]);
     assert!(
-        m.contains("__attribute__((noinline)) static int dm_slow_fn")
+        m.contains("__attribute__((noinline)) static dm_gmem_slot dm_gmem_lookup")
             && m.contains("inline __attribute__((always_inline)) int fn"),
-        "expected 2-arg LoadMultiRaw with gmem_map to split cold slow path and inline fast wrapper\n{m}"
+        "expected 2-arg LoadMultiRaw with gmem_map to inline cache check and delegate misses to noinline dm_gmem_lookup\n{m}"
     );
 }

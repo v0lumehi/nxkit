@@ -40,6 +40,7 @@ mod geom_lean_tests;
 pub mod geom_reader;
 #[cfg(test)]
 mod geom_tests;
+mod gmem_cache;
 mod gmem_raw;
 #[cfg(test)]
 mod gmem_tests;
@@ -60,6 +61,7 @@ pub mod library;
 mod loop_tests;
 pub mod mesh;
 mod mesh_direct;
+mod mesh_direct_parse;
 #[cfg(test)]
 mod mesh_direct_tests;
 #[cfg(test)]

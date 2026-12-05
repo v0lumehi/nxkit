@@ -101,9 +101,17 @@ fn classify(info: &StructInfo, i: usize) -> Option<RawKind> {
         }
         return None;
     }
-    if f.name == "LoadMultiRaw" && f.out_arguments.is_empty() {
+    if matches!(
+        f.name.as_str(),
+        "LoadMultiRaw"
+            | "LoadS8MultiRaw"
+            | "LoadU8MultiRaw"
+            | "LoadS16MultiRaw"
+            | "LoadU16MultiRaw"
+    ) && f.out_arguments.is_empty()
+    {
         return match f.in_arguments.len() {
-            5 => Some(RawKind::FastScalar(find_slow_scalar(info)?)),
+            5 if f.name == "LoadMultiRaw" => Some(RawKind::FastScalar(find_slow_scalar(info)?)),
             2 => Some(RawKind::SlowScalar),
             _ => None,
         };
@@ -172,8 +180,31 @@ pub(super) fn is_always_inline(em: &Em<'_>, i: usize) -> bool {
     ) && !heavy_raw_calls(em)
 }
 
+fn uses_gmem_cache(em: &Em<'_>, i: usize) -> bool {
+    super::gmem_cache::gmem_map_info(em.res).is_some()
+        && matches!(
+            classify(em.info, i),
+            Some(RawKind::Range | RawKind::SlowScalar)
+        )
+        && super::gmem_cache::find_cache_lm(em, i).is_some()
+}
+
+/// Emits shared `dm_gmem_slot` + `dm_gmem_lookup` once when any cached `Range`, 2-arg `Load*`, or `Vec*` helper runs.
+pub(super) fn lookup_helper_def(em: &Em<'_>, order: &[usize]) -> Option<String> {
+    let (_, qual) = super::gmem_cache::gmem_map_info(em.res)?;
+    order
+        .iter()
+        .any(|&i| uses_gmem_cache(em, i) || matches!(classify(em.info, i), Some(RawKind::Vec(..))))
+        .then(|| super::gmem_cache::emit_lookup_helper(qual))
+}
+
 /// Returns the 2-arg `LoadMultiRaw` callee index needed before helper `i` in topological order.
 pub(super) fn slow_callee(em: &Em<'_>, i: usize) -> Option<usize> {
+    if super::gmem_cache::gmem_map_info(em.res).is_some()
+        && matches!(classify(em.info, i), Some(RawKind::Vec(..)))
+    {
+        return None;
+    }
     match classify(em.info, i) {
         Some(RawKind::Vec(_, slow) | RawKind::FastScalar(slow)) => Some(slow),
         _ => None,
@@ -182,6 +213,9 @@ pub(super) fn slow_callee(em: &Em<'_>, i: usize) -> Option<usize> {
 
 /// Splits a helper with a `dm_gmem_flat` fast prefix into a `noinline` cold `dm_slow_fn{i}` plus an inline fast wrapper.
 pub(super) fn split_flat_helper(em: &Em<'_>, i: usize, body: &str) -> R<Option<String>> {
+    if uses_gmem_cache(em, i) {
+        return Ok(None);
+    }
     let Some(flat) = flat_prefix(em, i) else {
         return Ok(None);
     };
@@ -227,41 +261,21 @@ pub(super) fn slow_fallback_def(em: &Em<'_>, i: usize) -> Option<String> {
     let Some(RawKind::Vec(len, slow_idx)) = classify(em.info, i) else {
         return None;
     };
-    let (shared_decls, shared_args) = shared_decls_and_args(em);
     let prefix = if heavy_raw_calls(em) || has_gmem_map(em.res) {
         "__attribute__((noinline)) "
     } else {
         ""
     };
+    if let Some((_, qual)) = super::gmem_cache::gmem_map_info(em.res) {
+        return Some(super::gmem_cache::vec_slow_def(i, len, prefix, qual));
+    }
+    let (shared_decls, shared_args) = shared_decls_and_args(em);
     let mut s = String::new();
     let _ = writeln!(
         s,
         "{prefix}static uint{len} dm_lraw_slow{i}(ulong dm_a{shared_decls})"
     );
     let _ = writeln!(s, "{{");
-    if let Some(map) = gmem_map_member(em.res) {
-        let (lo, hi, d) = (
-            map_u64_expr(map, 8),
-            map_u64_expr(map, 10),
-            map_u64_expr(map, 12),
-        );
-        let _ = writeln!(s, "    if (dm_gmem_flat)");
-        let _ = writeln!(s, "    {{");
-        let _ = writeln!(s, "        ulong dm_lo = {lo};");
-        let _ = writeln!(s, "        ulong dm_hi = {hi};");
-        let _ = writeln!(s, "        ulong dm_d = {d};");
-        let _ = writeln!(s, "        uint{len} dm_out;");
-        let _ = writeln!(s, "        for (uint dm_i = 0u; dm_i < {len}u; ++dm_i)");
-        let _ = writeln!(s, "        {{");
-        let _ = writeln!(s, "            ulong dm_ai = dm_a + ulong(dm_i * 4u);");
-        let _ = writeln!(
-            s,
-            "            dm_out[dm_i] = (dm_ai >= dm_lo && dm_ai < dm_hi) ? *reinterpret_cast<const device uint*>(dm_ai + dm_d) : 0u;"
-        );
-        let _ = writeln!(s, "        }}");
-        let _ = writeln!(s, "        return dm_out;");
-        let _ = writeln!(s, "    }}");
-    }
     let mut rets = Vec::with_capacity(len);
     for lane in 0..len {
         if lane == 0 {
@@ -325,10 +339,12 @@ pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
             }
             let _ = writeln!(s, "        return;");
             let _ = writeln!(s, "    }}");
-            let _ = writeln!(
-                s,
-                "    uint{len} dm_s = dm_lraw_slow{i}(dm_a{shared_args});"
-            );
+            let call = if let Some((map, _)) = super::gmem_cache::gmem_map_info(em.res) {
+                format!("dm_lraw_slow{i}(dm_a, (*{SET_NAME}.{map})._m0)")
+            } else {
+                format!("dm_lraw_slow{i}(dm_a{shared_args})")
+            };
+            let _ = writeln!(s, "    uint{len} dm_s = {call};");
             for (lane, comp) in lanes.iter().enumerate().take(len) {
                 let _ = writeln!(s, "    a{} = as_type<int>(dm_s.{comp});", 5 + lane);
             }
@@ -351,6 +367,22 @@ pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
             let _ = writeln!(s, "    }}");
             let _ = writeln!(s, "    return fn{slow_idx}(a0, a1{shared_args});");
             Ok(Some(s))
+        }
+        Some(RawKind::Range) => {
+            if let Some((map, _)) = super::gmem_cache::gmem_map_info(em.res)
+                && let Some(lm) = super::gmem_cache::find_cache_lm(em, i)
+            {
+                return Ok(Some(super::gmem_cache::range_body(map, &lm)));
+            }
+            Ok(None)
+        }
+        Some(RawKind::SlowScalar) => {
+            if let Some((map, _)) = super::gmem_cache::gmem_map_info(em.res)
+                && let Some(lm) = super::gmem_cache::find_cache_lm(em, i)
+            {
+                return Ok(Some(super::gmem_cache::load2_body(&f.name, map, &lm)));
+            }
+            Ok(None)
         }
         _ => Ok(None),
     }

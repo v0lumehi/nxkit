@@ -243,7 +243,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         &entries.text,
     )?;
     let msl = if let Some(m) = &job.mesh_stage
-        && !m.task
+        && m.kind == "ms"
         && let Some(direct) = super::mesh_direct::try_direct_mesh(&msl, m, ctx.partners.is_empty())
     {
         direct
@@ -427,6 +427,9 @@ pub(crate) fn helper_functions(em: &Em<'_>, bodies: &[String]) -> R<String> {
         }
     }
     let order = order.unwrap_or_else(|| (1..bodies.len()).collect());
+    if let Some(lookup_def) = super::gmem_raw::lookup_helper_def(em, &order) {
+        t.push_str(&lookup_def);
+    }
     for i in order {
         let b = bodies.get(i).ok_or("unknown function")?;
         if let Some(slow_def) = super::gmem_raw::slow_fallback_def(em, i) {

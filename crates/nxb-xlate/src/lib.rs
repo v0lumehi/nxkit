@@ -26,6 +26,7 @@ pub mod job;
 pub mod msl;
 pub mod opt;
 pub mod props;
+pub mod spirv;
 pub mod structured;
 pub mod translation;
 pub mod types;

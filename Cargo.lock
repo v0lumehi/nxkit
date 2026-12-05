@@ -616,6 +616,7 @@ dependencies = [
 name = "nxb-xlate"
 version = "0.17.1"
 dependencies = [
+ "naga",
  "nxb-maxwell",
  "nxb-model",
  "nxb-pyjson",

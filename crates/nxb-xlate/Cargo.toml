@@ -16,5 +16,8 @@ nxb-model.workspace = true
 nxb-pyjson.workspace = true
 nxb-maxwell.workspace = true
 
+[dev-dependencies]
+naga.workspace = true
+
 [lints]
 workspace = true

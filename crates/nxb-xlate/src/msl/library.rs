@@ -428,6 +428,10 @@ pub(crate) fn helper_functions(em: &Em<'_>, bodies: &[String]) -> R<String> {
         if let Some(slow_def) = super::gmem_raw::slow_fallback_def(em, i) {
             t.push_str(&slow_def);
         }
+        if let Some(split) = super::gmem_raw::split_flat_helper(em, i, b)? {
+            t.push_str(&split);
+            continue;
+        }
         let _ = write!(t, "{}\n{{\n{b}}}\n", em.signature(i)?);
     }
     Ok(t)

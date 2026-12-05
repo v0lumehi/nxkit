@@ -160,6 +160,12 @@ fn heavy_raw_calls(em: &Em<'_>) -> bool {
 
 /// True when function `i` should carry `inline __attribute__((always_inline))`.
 pub(super) fn is_always_inline(em: &Em<'_>, i: usize) -> bool {
+    if has_gmem_map(em.res) {
+        return matches!(
+            classify(em.info, i),
+            Some(RawKind::Vec(..) | RawKind::FastScalar(..) | RawKind::Range | RawKind::SlowScalar)
+        ) || flat_prefix(em, i).is_some();
+    }
     matches!(
         classify(em.info, i),
         Some(RawKind::Vec(..) | RawKind::FastScalar(..))
@@ -174,13 +180,55 @@ pub(super) fn slow_callee(em: &Em<'_>, i: usize) -> Option<usize> {
     }
 }
 
+/// Splits a helper with a `dm_gmem_flat` fast prefix into a `noinline` cold `dm_slow_fn{i}` plus an inline fast wrapper.
+pub(super) fn split_flat_helper(em: &Em<'_>, i: usize, body: &str) -> R<Option<String>> {
+    let Some(flat) = flat_prefix(em, i) else {
+        return Ok(None);
+    };
+    let Some(slow_body) = body.strip_prefix(&flat) else {
+        return Ok(None);
+    };
+    let f = em.info.functions.get(i).ok_or("unknown function")?;
+    let by_val = by_value_inputs(em.info, i);
+    let mut params = Vec::with_capacity(f.in_arguments.len() + em.shared.params.len());
+    let mut args = Vec::with_capacity(f.in_arguments.len() + em.shared.params.len());
+    for (n, t) in f.in_arguments.iter().enumerate() {
+        let ty = super::types::msl_type(*t)?;
+        params.push(if by_val {
+            format!("{ty} a{n}")
+        } else {
+            format!("thread {ty}& a{n}")
+        });
+        args.push(format!("a{n}"));
+    }
+    for (decl, name) in &em.shared.params {
+        params.push(decl.clone());
+        args.push(name.clone());
+    }
+    let ret = super::types::msl_type(f.return_type)?;
+    let ret_kw = if f.return_type == crate::ir::agg::AggType::VOID {
+        ""
+    } else {
+        "return "
+    };
+    let sig = em.signature(i)?;
+    let mut out = String::with_capacity(body.len() + 256);
+    let _ = write!(
+        out,
+        "__attribute__((noinline)) static {ret} dm_slow_fn{i}({})\n{{\n{slow_body}}}\n{sig}\n{{\n{flat}    {ret_kw}dm_slow_fn{i}({});\n}}\n",
+        params.join(", "),
+        args.join(", "),
+    );
+    Ok(Some(out))
+}
+
 /// Emits the slow fallback helper for `LoadMultiRawVec{2,3,4}` helper `i`.
 pub(super) fn slow_fallback_def(em: &Em<'_>, i: usize) -> Option<String> {
     let Some(RawKind::Vec(len, slow_idx)) = classify(em.info, i) else {
         return None;
     };
     let (shared_decls, shared_args) = shared_decls_and_args(em);
-    let prefix = if heavy_raw_calls(em) {
+    let prefix = if heavy_raw_calls(em) || has_gmem_map(em.res) {
         "__attribute__((noinline)) "
     } else {
         ""

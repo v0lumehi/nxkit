@@ -65,7 +65,7 @@ fn helpers(m: &str) -> Vec<(String, usize, String)> {
             let body_start = head_end + 2;
             let body = &def[body_start..def.find("\n}\n").expect("end")];
             let id = &name[2..];
-            let miss_head = format!("dm_gmem_miss{id}(");
+            let miss_head = format!("dm_slow_fn{id}(");
             let full_body = if let Some(mat) = m.find(&miss_head) {
                 let mdef = &m[mat..];
                 let mend = mdef.find("\n}\n").expect("miss end");
@@ -350,11 +350,26 @@ fn heavy_raw_calls_drop_always_inline_and_mark_slow_noinline_with_constant_map()
         "expected constant address space on read-only gmem_map\n{m}"
     );
     assert!(
-        !m.contains("inline __attribute__((always_inline)) void fn"),
-        "expected >=16 calls to omit always_inline on LoadMultiRawVec4\n{m}"
+        m.contains("inline __attribute__((always_inline)) void fn"),
+        "expected gmem_map callers to keep always_inline on LoadMultiRawVec4\n{m}"
     );
     assert!(
         m.contains("__attribute__((noinline)) static uint4 dm_lraw_slow"),
         "expected >=16 calls to mark slow fallback noinline\n{m}"
+    );
+    assert!(
+        m.contains("__attribute__((noinline)) static int dm_slow_fn")
+            && m.contains("inline __attribute__((always_inline)) int fn"),
+        "expected flat gmem range/slow helpers split to noinline slow + always_inline wrapper\n{m}"
+    );
+}
+
+#[test]
+fn single_load_multi_raw_splits_slow_path_and_inlines_wrapper() {
+    let m = msl(&[0]);
+    assert!(
+        m.contains("__attribute__((noinline)) static int dm_slow_fn")
+            && m.contains("inline __attribute__((always_inline)) int fn"),
+        "expected 2-arg LoadMultiRaw with gmem_map to split cold slow path and inline fast wrapper\n{m}"
     );
 }

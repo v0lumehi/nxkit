@@ -11,7 +11,7 @@
 /// choice, a new helper, a new reflection field or a changed ABI constant. A change that keeps the output equal needs no bump.
 /// A change that alters the output only of the shaders that use one feature of [`revision::FEATURES`] bumps that
 /// feature's revision instead, so the other shaders keep their translations (`docs/early-cutoff.md`).
-pub const TRANSLATOR_ID: &str = "msl-2.24";
+pub const TRANSLATOR_ID: &str = "msl-2.25";
 
 pub mod abi;
 #[cfg(test)]
@@ -31,6 +31,11 @@ pub mod facts_vs;
 pub mod facts_vs_screen;
 pub mod facts_vs_sym;
 pub mod first_store;
+pub mod frag_fp16;
+mod frag_fp16_rewrite;
+mod frag_fp16_scan;
+#[cfg(test)]
+mod frag_fp16_tests;
 #[cfg(test)]
 mod gaps_tests;
 pub mod geom;

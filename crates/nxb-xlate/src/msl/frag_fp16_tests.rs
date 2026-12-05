@@ -1,0 +1,125 @@
+//! Unit tests for fragment shader FP16 lowering ([`super::frag_fp16`]).
+
+use std::fmt::Write as _;
+
+use super::frag_fp16::try_lower_frag_fp16;
+
+fn make_shader(extra_decls: &str, body_stmts: &str, tail_stmts: &str, count: usize) -> String {
+    let mut s = String::from(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct main0_in { float4 locn0 [[user(locn0)]]; float4 position [[position]]; };\n\
+         struct main0_out { float4 out0 [[color(0)]]; };\n\
+         void dm_body_main0(thread main0_out& out, main0_in in, texture2d<float> t0_tex, sampler s0, float4 fb0) {\n",
+    );
+    for i in 0..count {
+        let _ = writeln!(s, "    float v{i};");
+    }
+    s.push_str(extra_decls);
+    for i in 0..count {
+        let _ = writeln!(s, "    v{i} = {i}.0f;");
+    }
+    s.push_str("    for (int i = 0; i < 4; i++) {\n");
+    s.push_str(body_stmts);
+    s.push_str("    }\n");
+    s.push_str(tail_stmts);
+    s.push_str(
+        "}\nfragment main0_out main0_f(main0_in in [[stage_in]]) { main0_out o; return o; }\n",
+    );
+    s
+}
+
+#[test]
+fn skips_gmem_and_no_loop_and_small_shaders() {
+    let gmem = make_shader("", "        v10 = v0 * 0.5f;\n", "    v1 = v10;\n", 520)
+        .replace("dm_body_main0(", "dm_gmem_helper();\nvoid dm_body_main0(");
+    assert!(try_lower_frag_fp16(&gmem).is_none());
+
+    let no_loop = "void dm_body_main0() {\n    float v0;\n    v0 = 1.0f;\n}\n";
+    assert!(try_lower_frag_fp16(no_loop).is_none());
+
+    let small = make_shader("", "        v10 = v0 * 0.5f;\n", "    v1 = v10;\n", 100);
+    assert!(try_lower_frag_fp16(&small).is_none());
+}
+
+#[test]
+fn lowers_eligible_loop_body_and_pins_epilogue_and_coords() {
+    // v600=vpos, v601=vc0, v602=vc1, v603=vr, v604=floor_arg
+    let extra = "    float v600, v601, v602, v604;\n    float4 v603;\n";
+    let body = concat!(
+        "        v600 = in.position.x;\n",
+        "        v601 = v600 * 0.5f;\n",
+        "        v602 = dfdx(v601);\n",
+        "        float2 t0 = float2(v601, v602);\n",
+        "        v603 = t0_tex.sample(s0, t0);\n",
+        "        v200 = v603.x * in.locn0.x + (*spvDescriptorSet0.u0)._m0[0];\n",
+        "        v201 = v200 * 1e-6f + -2e-6f;\n",
+        "        v202 = float(floor(v604));\n",
+        "        v206 = fb0.x * 0.5f;\n",
+    );
+    let tail = "    v204 = v201 + 1.0f;\n";
+    let src = make_shader(extra, body, tail, 520);
+    let out = try_lower_frag_fp16(&src).expect("should lower eligible shader");
+
+    // Loop ALU lowers to half, clamping tiny literals.
+    assert!(out.contains("half v200;"), "{out}");
+    assert!(out.contains("half v201;"), "{out}");
+    assert!(out.contains("6.1035e-5h"), "{out}");
+    assert!(out.contains("-6.1035e-5h"), "{out}");
+    assert!(out.contains("half(in.locn0.x)"), "{out}");
+    assert!(
+        out.contains("half((*spvDescriptorSet0.u0)._m0[0])"),
+        "{out}"
+    );
+    assert!(out.contains("half4(fb0).x"), "{out}");
+
+    // Sample coord chain, floor() arg, and post-loop epilogue stay float.
+    assert!(out.contains("float v600, v601, v602, v604;"), "{out}");
+    assert!(out.contains("v204 = float(v201) + 1.0f;"), "{out}");
+}
+
+#[test]
+fn handles_bitcasts_subscripts_and_huge_literals() {
+    // v600=vec, v601=dw, v602=bitcast, v603=huge, v604=huge_res, v610..v612=ints
+    let extra = "    float4 v600;\n    float v601, v602, v603, v604;\n    int v610, v611, v612;\n";
+    let body = concat!(
+        "        v601 = as_type<float>(dw0.x);\n",
+        "        v200 = v601 * 0.25f + v600[1];\n",
+        "        v602 = as_type<float>(dw1.y);\n",
+        "        v610 = as_type<int>(v602);\n",
+        "        v611 = v610;\n",
+        "        v612 = v611 & 255;\n",
+        "        v603 = v0 * 75000.0f;\n",
+        "        v604 = v603 + 1.0f;\n",
+        "        v600[0] = v200;\n",
+    );
+    let tail = "    v205 = v604;\n";
+    let src = make_shader(extra, body, tail, 520);
+    let out = try_lower_frag_fp16(&src).expect("should lower");
+
+    // Non-bitwise dw load lowers to half and wraps as_type<float> in half(...).
+    assert!(out.contains("half v601;"), "{out}");
+    assert!(out.contains("v601 = half(as_type<float>(dw0.x));"), "{out}");
+    // Vector stays half4 and subscript writes stay half cleanly.
+    assert!(out.contains("half4 v600;"), "{out}");
+    assert!(out.contains("v600[0] = v200;"), "{out}");
+    // True bitcast feeding bitwise op stays float.
+    assert!(out.contains("v602 = as_type<float>(dw1.y);"), "{out}");
+    // Huge literal seeds fwd taint -> v603 & v604 stay float.
+    assert!(out.contains("v603 = float(v0) * 75000.0f;"), "{out}");
+    assert!(out.contains("v604 = v603 + 1.0f;"), "{out}");
+}
+
+#[test]
+fn wraps_subscript_inside_half_cast_when_vec_is_fp32() {
+    let extra = "    float4 v600;\n";
+    let body = concat!(
+        "        v600 = float4(0.5f, 0.25f, 0.1f, 1.0f);\n",
+        "        v200 = v600[2] * 0.5f;\n",
+        "        float2 t0 = float2(v600.x, v600.y);\n",
+        "        v202 = t0_tex.sample(s0, t0).x;\n",
+    );
+    let src = make_shader(extra, body, "    v201 = v200;\n", 520);
+    let out = try_lower_frag_fp16(&src).expect("should lower");
+    assert!(out.contains("float4 v600;"), "{out}");
+    assert!(out.contains("v200 = half(v600[2]) * 0.5h;"), "{out}");
+}

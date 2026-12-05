@@ -247,6 +247,10 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         && let Some(direct) = super::mesh_direct::try_direct_mesh(&msl, m, ctx.partners.is_empty())
     {
         direct
+    } else if shader == Shader::Fragment
+        && let Some(fp16) = super::frag_fp16::try_lower_frag_fp16(&msl)
+    {
+        fp16
     } else {
         msl
     };
@@ -278,6 +282,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         }
     }
     if let Some(msl) = fetch {
+        let msl = super::frag_fp16::try_lower_frag_fp16(&msl).unwrap_or(msl);
         libraries.push(Library {
             suffix: "_bf".into(),
             msl,

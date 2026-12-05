@@ -305,3 +305,56 @@ fn gmem_flat_function_constant_and_reflection_are_emitted_only_with_gmem_map() {
             .any(|(k, _)| k == "gmem_flat_fc")
     );
 }
+
+#[test]
+fn heavy_raw_calls_drop_always_inline_and_mark_slow_noinline_with_constant_map() {
+    let job = parse_jobs(
+        r#"[{"key": "rh", "stage": "cs", "arch": "sm86", "local": [1, 1, 1], "shared": 4096}]"#,
+    )
+    .expect("job")
+    .remove(0);
+    let ldg128 = (
+        (LDG.0 & !(0xff << 16)) | (10 << 16),
+        (LDG.1 & !(0x7 << 9)) | (6 << 9),
+    );
+    let sts_rs = |rs: u64, off: u64| {
+        (
+            (STORE.0 & !(0xff << 32) & !(0xff << 40)) | (rs << 32) | (off << 40),
+            STORE.1,
+        )
+    };
+    let mut ops = vec![s2r_tid(9), s2r_tid(5)];
+    for k in 0..16u64 {
+        let base = k * 16;
+        let ldg_k = ((ldg128.0 & !(0xff << 40)) | (base << 40), ldg128.1);
+        ops.extend([
+            ldg_k,
+            sts_rs(10, base),
+            sts_rs(11, base + 4),
+            sts_rs(12, base + 8),
+            sts_rs(13, base + 12),
+        ]);
+    }
+    let mut code = Vec::new();
+    for (lo, hi) in ops.into_iter().map(waiting).chain([AEXIT]) {
+        code.extend(lo.to_le_bytes());
+        code.extend(hi.to_le_bytes());
+    }
+    let m = translate(&job, &code, &Context::default())
+        .expect("translate")
+        .libraries[0]
+        .msl
+        .clone();
+    assert!(
+        m.contains("constant cp_s0_block* cp_s0"),
+        "expected constant address space on read-only gmem_map\n{m}"
+    );
+    assert!(
+        !m.contains("inline __attribute__((always_inline)) void fn"),
+        "expected >=16 calls to omit always_inline on LoadMultiRawVec4\n{m}"
+    );
+    assert!(
+        m.contains("__attribute__((noinline)) static uint4 dm_lraw_slow"),
+        "expected >=16 calls to mark slow fallback noinline\n{m}"
+    );
+}

@@ -165,11 +165,21 @@ impl Em<'_> {
                 } else {
                     ty
                 };
+                let const_map = !cb
+                    && self.res.bindings.iter().any(|b| {
+                        b.msl_name == buf.name
+                            && b.kind == super::abi::Kind::GmemMap
+                            && b.rw == Some(false)
+                    });
                 Ok(Place {
                     s,
                     ty,
                     mem,
-                    space: if cb { Space::Constant } else { Space::Device },
+                    space: if cb || const_map {
+                        Space::Constant
+                    } else {
+                        Space::Device
+                    },
                     skip: false,
                     mask: false,
                 })
@@ -308,8 +318,13 @@ impl Em<'_> {
                 return Ok(None);
             };
             let p = self.place(Inst::Load, &o)?;
+            let qual = if matches!(p.space, Space::Constant) {
+                "constant"
+            } else {
+                "const device"
+            };
             self.pre.push(format!(
-                "packed_uint{n} dw{r} = *(const device packed_uint{n}*)&{};",
+                "packed_uint{n} dw{r} = *({qual} packed_uint{n}*)&{};",
                 p.s,
                 n = l.len,
                 r = l.run

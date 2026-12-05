@@ -59,6 +59,9 @@ pub mod library;
 #[cfg(test)]
 mod loop_tests;
 pub mod mesh;
+mod mesh_direct;
+#[cfg(test)]
+mod mesh_direct_tests;
 #[cfg(test)]
 mod mesh_pad_tests;
 mod mesh_tests;

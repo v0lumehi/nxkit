@@ -211,29 +211,25 @@ impl Builder<'_> {
             let ty = geom::helper_type(&name, rw);
             let b = self.member(&ty, &name, 1, Kind::Geometry);
             b.reg = Some(slot);
-            self.res.sbs.insert(
-                d.binding,
-                Buf {
-                    name,
-                    def: d.clone(),
-                    write: rw,
-                },
-            );
+            self.res.insert_sb(d, name, rw);
             return Ok(());
         }
-        let ty = format!("{}device {name}_block*", if rw { "" } else { "const " });
+        let gmem_slot = info.is_some() && cb_slot == i64::from(abi::GMEM_MAP_CB_SLOT);
+        let is_log = gmem_slot && cb_off == i64::from(abi::GMEM_LOG_CB_OFFSET);
+        let map_rw = rw || self.notes.iter().any(|n| untraced_write(n));
+        let qual = match (gmem_slot && !is_log && !map_rw, rw) {
+            (true, _) => "constant",
+            (false, true) => "device",
+            (false, false) => "const device",
+        };
+        let ty = format!("{qual} {name}_block*");
         let off = info.filter(|_| cb_slot == 0).map(|_| cb_off * 4);
         let stage = self.stage;
-        let notes = self.notes;
         let b = self.member(&ty, &name, 1, Kind::Sbuf);
-        if info.is_some() && cb_slot == i64::from(abi::GMEM_MAP_CB_SLOT) {
-            if cb_off == i64::from(abi::GMEM_LOG_CB_OFFSET) {
-                b.kind = Kind::GmemLog;
-                b.rw = Some(true);
-            } else {
-                b.kind = Kind::GmemMap;
-                b.rw = Some(rw || notes.iter().any(|n| untraced_write(n)));
-            }
+        if is_log {
+            (b.kind, b.rw) = (Kind::GmemLog, Some(true));
+        } else if gmem_slot {
+            (b.kind, b.rw) = (Kind::GmemMap, Some(map_rw));
         } else {
             let ubo = off.filter(|o| {
                 stage == "cs"
@@ -241,16 +237,13 @@ impl Builder<'_> {
                     && (o - i64::from(abi::C0_CS_UBO)) % 16 == 0
             });
             if let Some(o) = ubo {
-                b.kind = Kind::UboPtr;
-                b.reg = Some((o - i64::from(abi::C0_CS_UBO)) / 16);
+                (b.kind, b.reg) = (Kind::UboPtr, Some((o - i64::from(abi::C0_CS_UBO)) / 16));
             } else if info.is_some() && cb_slot >= 3 {
-                b.kind = Kind::SbufUbo;
-                b.reg = Some(cb_slot - 3);
-                b.off = Some((cb_off * 4) as u32);
+                (b.kind, b.reg, b.off) =
+                    (Kind::SbufUbo, Some(cb_slot - 3), Some((cb_off * 4) as u32));
             } else {
                 b.reg = off.and_then(|o| {
-                    let base = abi::c0_ssbo(stage).map(i64::from)?;
-                    let d = o - base;
+                    let d = o - abi::c0_ssbo(stage).map(i64::from)?;
                     ((0..256).contains(&d) && d % 16 == 0).then_some(d / 16)
                 });
             }
@@ -259,14 +252,7 @@ impl Builder<'_> {
         if rw && self.usage.interlock {
             self.ordered();
         }
-        self.res.sbs.insert(
-            d.binding,
-            Buf {
-                name,
-                def: d.clone(),
-                write: rw,
-            },
-        );
+        self.res.insert_sb(d, name, rw);
         Ok(())
     }
 
@@ -565,6 +551,17 @@ impl Res {
     /// The expression of a buffer member.
     pub fn deref(&self, b: &Buf) -> String {
         format!("{SET_NAME}.{}", b.name)
+    }
+
+    fn insert_sb(&mut self, d: &BufferDef, name: String, write: bool) {
+        self.sbs.insert(
+            d.binding,
+            Buf {
+                name,
+                def: d.clone(),
+                write,
+            },
+        );
     }
 }
 

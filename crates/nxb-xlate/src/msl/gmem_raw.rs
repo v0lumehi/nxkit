@@ -132,12 +132,38 @@ pub(super) fn by_value_inputs(info: &StructInfo, i: usize) -> bool {
     classify(info, i).is_some()
 }
 
+const HEAVY_CALL_THRESHOLD: usize = 16;
+
+/// True when the program calls `LoadMultiRawVec*` / fast scalar helpers at least [`HEAVY_CALL_THRESHOLD`] times.
+fn heavy_raw_calls(em: &Em<'_>) -> bool {
+    let mut calls = 0usize;
+    crate::structured::walk::for_each_node(em.info, &mut |_, k| {
+        if let crate::structured::ast::Kind::Operation(o) = k
+            && o.inst == crate::ir::Inst::Call
+            && let Some(crate::structured::ast::Kind::Operand {
+                ty: crate::ir::OperandType::Constant,
+                value,
+                ..
+            }) = o.sources.first().map(|&a| em.info.ast.kind(a))
+            && usize::try_from(*value).ok().is_some_and(|id| {
+                matches!(
+                    classify(em.info, id),
+                    Some(RawKind::Vec(..) | RawKind::FastScalar(..))
+                )
+            })
+        {
+            calls += 1;
+        }
+    });
+    calls >= HEAVY_CALL_THRESHOLD
+}
+
 /// True when function `i` should carry `inline __attribute__((always_inline))`.
 pub(super) fn is_always_inline(em: &Em<'_>, i: usize) -> bool {
     matches!(
         classify(em.info, i),
         Some(RawKind::Vec(..) | RawKind::FastScalar(..))
-    )
+    ) && !heavy_raw_calls(em)
 }
 
 /// Returns the 2-arg `LoadMultiRaw` callee index needed before helper `i` in topological order.
@@ -154,10 +180,15 @@ pub(super) fn slow_fallback_def(em: &Em<'_>, i: usize) -> Option<String> {
         return None;
     };
     let (shared_decls, shared_args) = shared_decls_and_args(em);
+    let prefix = if heavy_raw_calls(em) {
+        "__attribute__((noinline)) "
+    } else {
+        ""
+    };
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "static uint{len} dm_lraw_slow{i}(ulong dm_a{shared_decls})"
+        "{prefix}static uint{len} dm_lraw_slow{i}(ulong dm_a{shared_decls})"
     );
     let _ = writeln!(s, "{{");
     if let Some(map) = gmem_map_member(em.res) {

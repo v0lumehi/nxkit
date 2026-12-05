@@ -242,6 +242,14 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         &lib,
         &entries.text,
     )?;
+    let msl = if let Some(m) = &job.mesh_stage
+        && !m.task
+        && let Some(direct) = super::mesh_direct::try_direct_mesh(&msl, m, ctx.partners.is_empty())
+    {
+        direct
+    } else {
+        msl
+    };
     libraries.push(Library {
         suffix: "_b".into(),
         msl,

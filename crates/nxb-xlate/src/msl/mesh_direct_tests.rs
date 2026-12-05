@@ -1,0 +1,151 @@
+//! Tests for direct mesh output transformation (`mesh_direct`).
+#![cfg(test)]
+
+use super::mesh_direct::try_direct_mesh;
+use crate::job::MeshStage;
+
+fn mesh_stage() -> MeshStage {
+    MeshStage {
+        kind: "ms".into(),
+        threads: 32,
+        max_v: 64,
+        max_p: 32,
+        ..MeshStage::default()
+    }
+}
+
+fn sample_msl(split_vertex: bool, extra_sm0_read: bool, incomplete: bool) -> String {
+    let split_block = if split_vertex {
+        "        v100 = (as_type<int>(v11) * 256);\n\
+         \x20       v101 = (124 & v13);\n\
+         \x20       v102 = (v100 + v101);\n\
+         \x20       v103 = (v102 + 36);\n\
+         \x20       v104 = as_type<uint>(as_type<int>(as_type<uint>(v103) >> 2u));\n\
+         \x20       sm0[as_type<int>(v104)] = as_type<uint>(v20);\n\
+         \x20       v105 = (v102 + 164);\n\
+         \x20       v106 = as_type<uint>(as_type<int>(as_type<uint>(v105) >> 2u));\n\
+         \x20       sm0[as_type<int>(v106)] = as_type<uint>(v21);\n"
+    } else {
+        "        v103 = (v15 + 36);\n\
+         \x20       v104 = as_type<uint>(as_type<int>(as_type<uint>(v103) >> 2u));\n\
+         \x20       sm0[as_type<int>(v104)] = as_type<uint>(v20);\n\
+         \x20       v105 = (v15 + 164);\n\
+         \x20       v106 = as_type<uint>(as_type<int>(as_type<uint>(v105) >> 2u));\n\
+         \x20       sm0[as_type<int>(v106)] = as_type<uint>(v21);\n"
+    };
+    let extra_read = if extra_sm0_read {
+        "        v99 = sm0[5];\n"
+    } else {
+        ""
+    };
+    let a0_write = if incomplete {
+        ""
+    } else {
+        "        v200 = (v15 + 548);\n\
+         \x20       v201 = as_type<uint>(as_type<int>(as_type<uint>(v200) >> 2u));\n\
+         \x20       sm0[as_type<int>(v201)] = as_type<uint>(v24);\n"
+    };
+    let tail_fn = |name: &str, remap: &str| {
+        format!(
+            "[[mesh]] void {name}(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], \
+             uint dm_lid [[thread_position_in_threadgroup]], uint3 dm_tg [[threadgroup_position_in_grid]], \
+             dm_mesh_t dm_out, constant uint* dm_first [[buffer(29)]])\n{{\n\
+             \x20   uint dm_gid = dm_tg.y * 1024u + dm_tg.x;\n\
+             \x20   if (dm_gid >= dm_first[1]) {{ if (dm_lid == 0u) dm_out.set_primitive_count(0u); return; }}\n\
+             \x20   threadgroup uint dm_mem[200];\n\
+             \x20   if (dm_lid == 0u) {{ dm_mem[0] = dm_first[0] + dm_gid; dm_mem[100] = 0u; }}\n\
+             \x20   simdgroup_barrier(mem_flags::mem_threadgroup);\n\
+             \x20   dm_body_main0(spvDescriptorSet0, dm_mem);\n\
+             \x20   simdgroup_barrier(mem_flags::mem_threadgroup);\n\
+             \x20   uint np = min(dm_mem[100] >> 24, 32u);\n\
+             \x20   if (dm_lid == 0u) dm_out.set_primitive_count(np);\n\
+             \x20   if (np == 0u) return;\n\
+             \x20   for (uint n = dm_lid; n < 64u; n += 32u)\n    {{\n\
+             \x20       uint b = 9u + (n / 32u) * 64u + n % 32u;\n\
+             \x20       dm_vertex_t v;\n\
+             \x20       v.position = float4(as_type<float>(dm_mem[b + 0u]), as_type<float>(dm_mem[b + 32u]), \
+             as_type<float>(dm_mem[b + 64u]), as_type<float>(dm_mem[b + 96u]));\n\
+             \x20       v.a0 = float4(as_type<float>(dm_mem[b + 128u]), 0.0, 0.0, 1.0);\n\
+             {remap}        dm_out.set_vertex(n, v);\n    }}\n\
+             \x20   for (uint n = dm_lid; n < np * 3u; n += 32u)\n    {{\n\
+             \x20       uint at = 404u + n;\n\
+             \x20       dm_out.set_index(n, (dm_mem[at >> 2] >> ((at & 3u) * 8u)) & 0xffu);\n    }}\n}}\n"
+        )
+    };
+    let remap = "        v.position.z = fma(v.position.z, 0.5, v.position.w * 0.5);\n";
+    let t0 = tail_fn("main0", remap);
+    let t1 = tail_fn("main0_z", "");
+    format!(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct spvDescriptorSetBuffer0 {{ constant uint* p [[id(0)]]; }};\n\
+         void fn6(thread int& a0, thread int& a1, constant spvDescriptorSetBuffer0& spvDescriptorSet0, threadgroup uint (&sm0)[200])\n\
+         {{\n    ((threadgroup uchar*)&sm0[0])[uint(a0)] = uchar(uint(a1));\n}}\n\
+         static inline __attribute__((always_inline)) void dm_body_main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0, threadgroup uint (&sm0)[200])\n{{\n\
+         \x20   uint v1 = as_type<uint>(sm0[0]);\n{extra_read}\
+         \x20   if (v2) {{\n\
+         \x20       v10 = v1;\n\
+         \x20       v11 = as_type<uint>(as_type<int>(as_type<uint>(v10) >> 5u));\n\
+         \x20       v12 = (as_type<int>(v11) * 256);\n\
+         \x20       v13 = (v10 << 2);\n\
+         \x20       v14 = (124 & v13);\n\
+         \x20       v15 = (v12 + v14);\n\
+         {split_block}\
+         \x20       v107 = (v15 + 292);\n\
+         \x20       v108 = as_type<uint>(as_type<int>(as_type<uint>(v107) >> 2u));\n\
+         \x20       sm0[as_type<int>(v108)] = as_type<uint>(v22);\n\
+         \x20       v109 = (v15 + 420);\n\
+         \x20       v110 = as_type<uint>(as_type<int>(as_type<uint>(v109) >> 2u));\n\
+         \x20       sm0[as_type<int>(v110)] = as_type<uint>(v23);\n\
+         {a0_write}\
+         \x20       v300 = 800; v301 = 0;\n\
+         \x20       fn6(v300, v301, spvDescriptorSet0, sm0);\n\
+         \x20   }}\n}}\n\
+         struct dm_payload_t {{ uint w[1]; }};\n\
+         struct dm_vertex_t {{\n\
+         \x20   float4 position [[position, invariant]];\n\
+         \x20   float4 a0 [[user(locn0)]];\n\
+         }};\n\
+         using dm_mesh_t = metal::mesh<dm_vertex_t, void, 64, 32, metal::topology::triangle>;\n\n{t0}{t1}"
+    )
+}
+
+#[test]
+fn rewrites_single_base_and_narrows_vertex_fields() {
+    let msl = sample_msl(false, false, false);
+    let out = try_direct_mesh(&msl, &mesh_stage(), true).expect("rewritten");
+    assert!(!out.contains("dm_mem["), "{out}");
+    assert!(out.contains("threadgroup uint dm_np;"), "{out}");
+    assert!(out.contains("    float a0 [[user(locn0)]];"), "{out}");
+    assert!(
+        out.contains("dm_out.set_vertex(uint(v10), dv_v10);"),
+        "{out}"
+    );
+    assert!(out.contains("dm_out.set_index(dm_u - 404u"), "{out}");
+    assert!(out.contains("else if (dm_u == 403u) dm_np = "), "{out}");
+    assert!(
+        out.contains(
+            "dm_body_main0<true>(spvDescriptorSet0, dm_out, dm_np, dm_first[0] + dm_gid);"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "dm_body_main0<false>(spvDescriptorSet0, dm_out, dm_np, dm_first[0] + dm_gid);"
+        ),
+        "{out}"
+    );
+}
+
+#[test]
+fn merges_split_vertex_bases_sharing_ssa_index() {
+    let msl = sample_msl(true, false, false);
+    let out = try_direct_mesh(&msl, &mesh_stage(), false).expect("rewritten");
+    assert_eq!(out.matches("dm_out.set_vertex(").count(), 1, "{out}");
+    assert!(out.contains("    float4 a0 [[user(locn0)]];"), "{out}");
+}
+
+#[test]
+fn rejects_extra_sm0_read_or_incomplete_coverage() {
+    assert!(try_direct_mesh(&sample_msl(false, true, false), &mesh_stage(), true).is_none());
+    assert!(try_direct_mesh(&sample_msl(false, false, true), &mesh_stage(), true).is_none());
+}

@@ -170,6 +170,8 @@ pub(crate) struct StageProgram {
     pub(crate) gmem_flat_fc: bool,
     /// True when the shader declares `dm_pool_nomark [[function_constant(241)]]`.
     pub(crate) pool_nomark_fc: bool,
+    /// True when the shader declares `dm_no_border [[function_constant(242)]]`.
+    pub(crate) no_border_fc: bool,
     /// The colour outputs that a fragment shader writes. `None` means that the reflection does not say.
     pub(crate) colors: Option<Vec<u8>>,
     /// The threadgroup size of a compute shader.
@@ -570,6 +572,7 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
         pull: false,
         gmem_flat_fc: decl::gmem_flat_fc(json),
         pool_nomark_fc: decl::pool_nomark_fc(json),
+        no_border_fc: decl::no_border_fc(json),
         colors: facts.colors,
         threadgroup,
         c1,

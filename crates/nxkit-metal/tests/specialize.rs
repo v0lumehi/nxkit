@@ -308,17 +308,36 @@ fn compute_specialized_sets_gmem_flat_function_constant() {
 using namespace metal;
 constant bool dm_gmem_flat [[function_constant(240)]];
 constant bool dm_pool_nomark [[function_constant(241)]];
+constant bool dm_no_border [[function_constant(242)]];
 kernel void k(device uint* out [[buffer(0)]]) {
-    out[0] = (dm_gmem_flat ? 42u : 7u) + (dm_pool_nomark ? 100u : 0u);
+    out[0] = (dm_gmem_flat ? 42u : 7u) + (dm_pool_nomark ? 100u : 0u) + (dm_no_border ? 1000u : 0u);
 }
 "#;
     let lib = ShaderLibrary::from_source(&ctx, "fc_gmem", msl).unwrap();
     let cache = PipelineCache::new(&ctx, &ArchiveConfig::default()).unwrap();
     let p_flat = cache
-        .compute_specialized(1, &lib, "k", Some(true), Some(true))
+        .compute_specialized(
+            1,
+            &lib,
+            "k",
+            nxkit_metal::StageConsts {
+                gmem_flat: Some(true),
+                pool_nomark: Some(true),
+                no_border: Some(true),
+            },
+        )
         .unwrap();
     let p_pool = cache
-        .compute_specialized(2, &lib, "k", Some(false), Some(false))
+        .compute_specialized(
+            2,
+            &lib,
+            "k",
+            nxkit_metal::StageConsts {
+                gmem_flat: Some(false),
+                pool_nomark: Some(false),
+                no_border: Some(false),
+            },
+        )
         .unwrap();
     let run = |pipe| -> u32 {
         let out = nxkit_metal::DataBuffer::new(&ctx, 4).unwrap();
@@ -348,6 +367,6 @@ kernel void k(device uint* out [[buffer(0)]]) {
         out.read(0, &mut bytes).unwrap();
         u32::from_le_bytes(bytes)
     };
-    assert_eq!(run(p_flat), 142);
+    assert_eq!(run(p_flat), 1142);
     assert_eq!(run(p_pool), 7);
 }

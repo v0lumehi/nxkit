@@ -195,6 +195,8 @@ pub const LOGIC_FC: u32 = 200;
 pub const GMEM_FLAT_FC: u32 = 240;
 /// The function constant index that bypasses `dm_pool_mark` atomic tracking (`dm_pool_nomark`).
 pub const POOL_NOMARK_FC: u32 = 241;
+/// The function constant index that bypasses `dm_bs` software border emulation (`dm_no_border`).
+pub const NO_BORDER_FC: u32 = 242;
 /// The vertex buffer index of transform feedback buffer 0. Buffers 1 to 3 follow it.
 pub const TF_SLOT: u32 = 8;
 /// The buffer index of the transform feedback capture state (`dm_tf_capture`).

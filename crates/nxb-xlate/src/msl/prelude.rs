@@ -22,11 +22,12 @@ fn border() -> String {
     format!(
         "
 struct dm_border_t {{ uint mask; float4 k[{}]; }};
+constant bool dm_no_border [[function_constant(242)]];
 static inline __attribute__((always_inline)) float4 dm_bmix(float4 r, float4 w, float4 k) {{ return r + (w - r) * k; }}
 static inline __attribute__((always_inline)) float dm_bmix(float r, float w, float4 k) {{ return r + (w - r) * k.x; }}
 template<typename V, typename T, typename... A> static inline __attribute__((always_inline)) V dm_bs(V r, constant dm_border_t* b, uint i, T t, sampler w, A... a)
 {{
-    if (b->mask >> i & 1u) r = dm_bmix(r, t.sample(w, a...), b->k[i]);
+    if (!dm_no_border && (b->mask >> i & 1u)) r = dm_bmix(r, t.sample(w, a...), b->k[i]);
     return r;
 }}
 ",
@@ -61,7 +62,10 @@ mod tests {
         let mut u = BTreeSet::new();
         assert_eq!(helpers(&u, false), "");
         u.insert("findmsb");
-        assert!(helpers(&u, true).contains("dm_bs"));
+        let with_border = helpers(&u, true);
+        assert!(with_border.contains("dm_bs"));
+        assert!(with_border.contains("constant bool dm_no_border [[function_constant(242)]];"));
+        assert!(with_border.contains("if (!dm_no_border && (b->mask >> i & 1u))"));
         assert!(helpers(&u, false).contains("dm_find_smsb"));
     }
 }

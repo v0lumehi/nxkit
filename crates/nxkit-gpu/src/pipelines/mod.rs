@@ -234,6 +234,11 @@ impl Pipelines {
             .then(|| self.pool_nomark.load(Ordering::Relaxed))
     }
 
+    /// Specialization value of `dm_no_border` for `p`: `Some(true)` when `p` declares it, else `None`.
+    pub(super) fn stage_no_border(&self, p: &StageProgram) -> Option<bool> {
+        p.no_border_fc.then_some(true)
+    }
+
     /// Sets the depth mode of the device (`nvnDeviceSetDepthMode`): `true` for 0 to 1. The draws after it take the
     /// vertex and mesh functions of that mode.
     pub(crate) fn set_depth_zero_to_one(&self, on: bool) {
@@ -329,20 +334,28 @@ impl Pipelines {
 
     /// The compute pipeline of a program.
     pub(crate) fn compute(&self, key: &str, p: &StageProgram) -> Result<ComputePipeline, Skip> {
-        let flat = self.stage_gmem_flat(p);
-        let nomark = self.stage_pool_nomark(p);
-        let pipe_key = compute_key_with(key, flat == Some(true), nomark == Some(true));
+        let consts = nxkit_metal::StageConsts {
+            gmem_flat: self.stage_gmem_flat(p),
+            pool_nomark: self.stage_pool_nomark(p),
+            no_border: self.stage_no_border(p),
+        };
+        let pipe_key = compute_key_with(
+            key,
+            consts.gmem_flat == Some(true),
+            consts.pool_nomark == Some(true),
+            consts.no_border == Some(true),
+        );
         if p.swap != 0 {
             // A swapped library: a pipeline of its own, never kept (W37).
             let pipe_key = swapped_key(pipe_key, p.swap, 0);
             return self
                 .cache
-                .compute_scratch_specialized(pipe_key, &p.lib, &p.entry, flat, nomark)
+                .compute_scratch_specialized(pipe_key, &p.lib, &p.entry, consts)
                 .map_err(|e| pipe_failed(format_args!("compute {} (swapped): {e}", p.entry)));
         }
         let made = self
             .cache
-            .compute_specialized(pipe_key, &p.lib, &p.entry, flat, nomark);
+            .compute_specialized(pipe_key, &p.lib, &p.entry, consts);
         if made.is_ok() {
             record::compute(pipe_key, &p.lib, &p.entry);
         }

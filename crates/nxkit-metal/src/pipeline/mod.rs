@@ -108,15 +108,18 @@ impl ShaderLibrary {
     fn function_with(
         &self,
         name: &str,
-        gmem_flat: Option<bool>,
-        pool_nomark: Option<bool>,
+        consts: StageConsts,
     ) -> Result<Retained<MTL4FunctionDescriptor>> {
         let base = self.function(name)?;
-        if gmem_flat.is_none() && pool_nomark.is_none() {
+        if consts.is_empty() {
             return Ok(Retained::into_super(base));
         }
         let cv = MTLFunctionConstantValues::new();
-        for (idx, flag) in [(GMEM_FLAT_FC, gmem_flat), (POOL_NOMARK_FC, pool_nomark)] {
+        for (idx, flag) in [
+            (GMEM_FLAT_FC, consts.gmem_flat),
+            (POOL_NOMARK_FC, consts.pool_nomark),
+            (NO_BORDER_FC, consts.no_border),
+        ] {
             let Some(flag) = flag else { continue };
             let val = u8::from(flag);
             // SAFETY: `val` is a stack `u8` matching `MTLDataType::Bool` (1 byte) valid for the call duration.
@@ -139,6 +142,26 @@ impl ShaderLibrary {
 pub const GMEM_FLAT_FC: usize = 240;
 /// Function constant index that bypasses `dm_pool_mark` atomic tracking (`dm_pool_nomark` in `nxb-xlate` `msl/pool.rs`).
 pub const POOL_NOMARK_FC: usize = 241;
+/// Function constant index that bypasses `dm_bs` software border emulation (`dm_no_border` in `nxb-xlate` `msl/prelude.rs`).
+pub const NO_BORDER_FC: usize = 242;
+
+/// Optional host-controlled boolean function-constant specializations for one shader stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StageConsts {
+    /// Specialization value for [`GMEM_FLAT_FC`].
+    pub gmem_flat: Option<bool>,
+    /// Specialization value for [`POOL_NOMARK_FC`].
+    pub pool_nomark: Option<bool>,
+    /// Specialization value for [`NO_BORDER_FC`].
+    pub no_border: Option<bool>,
+}
+
+impl StageConsts {
+    /// True when no function constant is overridden.
+    pub fn is_empty(self) -> bool {
+        self.gmem_flat.is_none() && self.pool_nomark.is_none() && self.no_border.is_none()
+    }
+}
 
 /// A compute pipeline state.
 #[derive(Clone)]
@@ -204,6 +227,8 @@ pub struct RenderPipelineDesc<'a> {
     pub gmem_flat: [Option<bool>; 2],
     /// Optional value of function constant [`POOL_NOMARK_FC`] per stage (`[vertex, fragment]`).
     pub pool_nomark: [Option<bool>; 2],
+    /// Optional value of function constant [`NO_BORDER_FC`] per stage (`[vertex, fragment]`).
+    pub no_border: [Option<bool>; 2],
 }
 
 impl<'a> RenderPipelineDesc<'a> {
@@ -229,6 +254,7 @@ impl<'a> RenderPipelineDesc<'a> {
             persist: false,
             gmem_flat: [None, None],
             pool_nomark: [None, None],
+            no_border: [None, None],
         }
     }
 }
@@ -259,6 +285,8 @@ pub struct MeshPipelineDesc<'a> {
     pub gmem_flat: [Option<bool>; 3],
     /// Optional value of function constant [`POOL_NOMARK_FC`] per stage (`[object, mesh, fragment]`).
     pub pool_nomark: [Option<bool>; 3],
+    /// Optional value of function constant [`NO_BORDER_FC`] per stage (`[object, mesh, fragment]`).
+    pub no_border: [Option<bool>; 3],
 }
 
 pub use cache::{ArchiveConfig, BaseStats, MissWhy, PipelineCache, Source};

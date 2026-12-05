@@ -185,8 +185,13 @@ impl Pipelines {
             self.stage_pool_nomark(vs),
             fs.and_then(|f| self.stage_pool_nomark(f)),
         ];
+        let noborder_fc = [
+            self.stage_no_border(vs),
+            fs.and_then(|f| self.stage_no_border(f)),
+        ];
         desc.gmem_flat = flat_fc;
         desc.pool_nomark = nomark_fc;
+        desc.no_border = noborder_fc;
         // The layer entry and the entries that keep the depth are other vertex functions: their pipelines have keys
         // of their own.
         let other_key;
@@ -211,6 +216,7 @@ impl Pipelines {
             paint_dir,
             gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
             pool_nomark: nomark_fc.into_iter().flatten().any(|v| v),
+            no_border: noborder_fc.into_iter().flatten().any(|v| v),
         });
         let vertex = point_size_key(&d.program.vertex, desc.vertex.1);
         if vs.swap != 0 || fs.is_some_and(|f| f.swap != 0) {
@@ -262,6 +268,7 @@ impl Pipelines {
                     rasterize: desc.rasterize,
                     gmem_flat: desc.gmem_flat,
                     pool_nomark: desc.pool_nomark,
+                    no_border: desc.no_border,
                 }),
             };
             self.builds.start(
@@ -371,6 +378,11 @@ impl Pipelines {
             self.stage_pool_nomark(ms),
             fs.and_then(|f| self.stage_pool_nomark(f)),
         ];
+        let noborder_fc = [
+            ts.and_then(|t| self.stage_no_border(t)),
+            self.stage_no_border(ms),
+            fs.and_then(|f| self.stage_no_border(f)),
+        ];
         let key = mesh_key(&MeshKey {
             task: d.program.task.as_deref(),
             mesh: d.program.mesh.as_deref(),
@@ -382,6 +394,7 @@ impl Pipelines {
             keeps_depth: mesh_fn != ms.entry,
             gmem_flat: flat_fc.into_iter().flatten().any(|v| v),
             pool_nomark: nomark_fc.into_iter().flatten().any(|v| v),
+            no_border: noborder_fc.into_iter().flatten().any(|v| v),
         });
         if let Some(p) = self.cache.cached_render(key) {
             return Ok((p, key));
@@ -407,6 +420,7 @@ impl Pipelines {
             payload_bytes: ti.map_or(0, |t| t.payload),
             gmem_flat: flat_fc,
             pool_nomark: nomark_fc,
+            no_border: noborder_fc,
         };
         let what = || {
             format!(

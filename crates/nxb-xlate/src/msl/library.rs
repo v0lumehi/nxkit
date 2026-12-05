@@ -341,6 +341,9 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
     if res.text.contains("dm_pool_mark(") {
         r.set_extra("pool_nomark_fc", Value::Bool(true));
     }
+    if res.border {
+        r.set_extra("no_border_fc", Value::Bool(true));
+    }
     r.raster = if shader == Shader::Vertex {
         super::facts_vs::raster(&s.info, props, &plan, &res)
     } else {

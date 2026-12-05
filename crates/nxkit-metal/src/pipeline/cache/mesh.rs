@@ -36,8 +36,13 @@ impl PipelineCache {
             return Ok((p, Source::Cached));
         }
         let d = MTL4MeshRenderPipelineDescriptor::new();
+        let stage_consts = |i: usize| crate::pipeline::StageConsts {
+            gmem_flat: desc.gmem_flat[i],
+            pool_nomark: desc.pool_nomark[i],
+            no_border: desc.no_border[i],
+        };
         if let Some((lib, name)) = desc.object {
-            let of = lib.function_with(name, desc.gmem_flat[0], desc.pool_nomark[0])?;
+            let of = lib.function_with(name, stage_consts(0))?;
             d.setObjectFunctionDescriptor(Some(&of));
             d.setPayloadMemoryLength(desc.payload_bytes.max(16).next_multiple_of(16) as usize);
             if desc.object_threads != 0 {
@@ -47,10 +52,7 @@ impl PipelineCache {
                 }
             }
         }
-        let mf = desc
-            .mesh
-            .0
-            .function_with(desc.mesh.1, desc.gmem_flat[1], desc.pool_nomark[1])?;
+        let mf = desc.mesh.0.function_with(desc.mesh.1, stage_consts(1))?;
         d.setMeshFunctionDescriptor(Some(&mf));
         if desc.mesh_threads != 0 {
             d.setMaxTotalThreadsPerMeshThreadgroup(desc.mesh_threads as usize);
@@ -59,14 +61,18 @@ impl PipelineCache {
             }
         }
         let nop;
-        let (flib, fname, flat, nomark) = match desc.fragment {
-            Some(f) => (f.0, f.1, desc.gmem_flat[2], desc.pool_nomark[2]),
+        let (flib, fname, fconsts) = match desc.fragment {
+            Some(f) => (f.0, f.1, stage_consts(2)),
             None => {
                 nop = self.nop_fragment()?;
-                (&nop, NOP_FRAGMENT_NAME, None, None)
+                (
+                    &nop,
+                    NOP_FRAGMENT_NAME,
+                    crate::pipeline::StageConsts::default(),
+                )
             }
         };
-        let ff = flib.function_with(fname, flat, nomark)?;
+        let ff = flib.function_with(fname, fconsts)?;
         d.setFragmentFunctionDescriptor(Some(&ff));
         check_sample_count(desc.sample_count)?;
         // SAFETY: the count was checked above and is a supported value.

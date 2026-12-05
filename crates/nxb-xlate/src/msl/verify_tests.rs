@@ -66,10 +66,19 @@ fn a_plain_sample_has_a_twin_sampler_and_a_border_bit() {
     assert!(blk.arg_id > twin.arg_id);
     for want in [
         "struct dm_border_t",
+        "constant bool dm_no_border [[function_constant(242)]];",
+        "if (!dm_no_border && (b->mask >> i & 1u))",
         "dm_bs(",
         "spvDescriptorSet0.dm_border, 0u",
         "constant dm_border_t* dm_border [[id(",
     ] {
         assert!(l.msl.contains(want), "missing {want}\n{}", l.msl);
     }
+    assert_eq!(
+        r.extra
+            .iter()
+            .find(|(k, _)| k == "no_border_fc")
+            .map(|(_, v)| v),
+        Some(&nxb_pyjson::Value::Bool(true))
+    );
 }

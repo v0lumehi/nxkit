@@ -287,20 +287,19 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
     ) -> Result<ComputePipeline> {
-        self.compute_with(key, lib, function, false, None, None)
+        self.compute_with(key, lib, function, false, super::StageConsts::default())
             .map(|r| r.0)
     }
 
-    /// Like [`PipelineCache::compute`], setting [`super::GMEM_FLAT_FC`] and [`super::POOL_NOMARK_FC`] when `Some`.
+    /// Like [`PipelineCache::compute`], setting host function constants when specified in `consts`.
     pub fn compute_specialized(
         &self,
         key: u64,
         lib: &ShaderLibrary,
         function: &str,
-        gmem_flat: Option<bool>,
-        pool_nomark: Option<bool>,
+        consts: super::StageConsts,
     ) -> Result<ComputePipeline> {
-        self.compute_with(key, lib, function, false, gmem_flat, pool_nomark)
+        self.compute_with(key, lib, function, false, consts)
             .map(|r| r.0)
     }
 
@@ -312,7 +311,7 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
     ) -> Result<(ComputePipeline, Source)> {
-        self.compute_with(key, lib, function, false, None, None)
+        self.compute_with(key, lib, function, false, super::StageConsts::default())
     }
 
     /// Like [`PipelineCache::compute`], for a pipeline that a compute indirect command buffer may use.
@@ -322,7 +321,7 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
     ) -> Result<ComputePipeline> {
-        self.compute_with(key, lib, function, true, None, None)
+        self.compute_with(key, lib, function, true, super::StageConsts::default())
             .map(|r| r.0)
     }
 
@@ -332,15 +331,14 @@ impl PipelineCache {
         lib: &ShaderLibrary,
         function: &str,
         support_icb: bool,
-        gmem_flat: Option<bool>,
-        pool_nomark: Option<bool>,
+        consts: super::StageConsts,
     ) -> Result<(ComputePipeline, Source)> {
         if let Some(Entry::Compute(p)) = self.lookup(key)? {
             return Ok((p, Source::Cached));
         }
         let t0 = Instant::now();
         let d = MTL4ComputePipelineDescriptor::new();
-        let f = lib.function_with(function, gmem_flat, pool_nomark)?;
+        let f = lib.function_with(function, consts)?;
         d.setComputeFunctionDescriptor(Some(&f));
         if support_icb {
             d.setSupportIndirectCommandBuffers(MTL4IndirectCommandBufferSupportState::Enabled);
@@ -477,13 +475,18 @@ impl PipelineCache {
         desc: &RenderPipelineDesc<'_>,
     ) -> Result<Retained<MTL4RenderPipelineDescriptor>> {
         let d = MTL4RenderPipelineDescriptor::new();
-        let vf =
-            desc.vertex
-                .0
-                .function_with(desc.vertex.1, desc.gmem_flat[0], desc.pool_nomark[0])?;
+        let stage_consts = |i: usize| super::StageConsts {
+            gmem_flat: desc.gmem_flat[i],
+            pool_nomark: desc.pool_nomark[i],
+            no_border: desc.no_border[i],
+        };
+        let vf = desc
+            .vertex
+            .0
+            .function_with(desc.vertex.1, stage_consts(0))?;
         d.setVertexFunctionDescriptor(Some(&vf));
         if let Some((lib, name)) = desc.fragment {
-            let ff = lib.function_with(name, desc.gmem_flat[1], desc.pool_nomark[1])?;
+            let ff = lib.function_with(name, stage_consts(1))?;
             d.setFragmentFunctionDescriptor(Some(&ff));
         }
         check_sample_count(desc.sample_count)?;

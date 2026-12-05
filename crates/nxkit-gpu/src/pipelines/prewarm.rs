@@ -195,6 +195,7 @@ impl Work {
             payload_bytes: m.payload,
             gmem_flat: [None, None, None],
             pool_nomark: [None, None, None],
+            no_border: [None, None, None],
         };
         Some(
             self.cache

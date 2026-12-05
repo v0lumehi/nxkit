@@ -200,10 +200,11 @@ pub(crate) fn render_pass_with_pre(
         });
         FOCUS_PASS.with(|c| c.set(focus));
     }
-    let lost = |stats: &mut EncodeStats, why: Skip| {
+    let lost = |cb: &mut CommandBuffer, stats: &mut EncodeStats, why: Skip| {
         for n in range.clone() {
             stats.skip_draw(sh.detail.draws.get(n as usize).map(|d| &d.args), why);
         }
+        crate::fence::signal_skipped(sh, cb, &tables.copy, index, stats);
     };
     pass_barr_diag(sh, index, pass, &range);
     // The transform feedback captures of the pass run before it: they draw nothing into its targets, and a draw of
@@ -227,13 +228,13 @@ pub(crate) fn render_pass_with_pre(
     pass_watch_diag(sh, index, pass, &range, s.as_ref().err());
     let mut s = match s {
         Ok(s) => s,
-        Err(why) => return lost(stats, why),
+        Err(why) => return lost(cb, stats, why),
     };
     // A patch module (W38) may skip the pass, change its loads, mark it for capture and ask for a full barrier.
     let patch = crate::patch::pass(sh, pass, index, &range, &s.desc);
     if let Some(a) = &patch {
         if a.flags & nxkit_patch_abi::PASS_SKIP != 0 {
-            return lost(stats, Skip::Listed);
+            return lost(cb, stats, Skip::Listed);
         }
         crate::patch::apply_load(&mut s.desc, a);
         if a.flags & nxkit_patch_abi::PASS_CAPTURE != 0 {
@@ -246,7 +247,7 @@ pub(crate) fn render_pass_with_pre(
         let loads: Vec<&BlockTarget> = s.blocks.iter().filter(|b| b.1).map(|b| &b.0).collect();
         has_block_loads = !loads.is_empty();
         if has_block_loads && !blocks::copy(sh.ctx, cb, &tables.vertex, &loads, blocks::Way::Load) {
-            return lost(stats, Skip::Copy);
+            return lost(cb, stats, Skip::Copy);
         }
     }
     let tails = sh.pass_merge.tails(index);
@@ -288,7 +289,7 @@ pub(crate) fn render_pass_with_pre(
     let Ok(mut rp) =
         cb.begin_render_pass_counted(&s.desc, &tables.vertex, &tables.fragment, visibility)
     else {
-        return lost(stats, Skip::Encode);
+        return lost(cb, stats, Skip::Encode);
     };
     stats.render_passes += 1;
     if crate::diag::gpu_labels() {
@@ -388,6 +389,7 @@ pub(crate) fn render_pass_with_pre(
             Err(_) => stats.skipped[Skip::Encode as usize] += 1,
         }
     }
+    crate::fence::render_wait(sh, &mut rp, index, stats);
     let mut tr = Tracker::new(s.pc.size);
     let off = disabled_draws(sh, pass, &range);
     let is_off = |n: u32| off.as_ref().is_some_and(|o| o[(n - range.start) as usize]);
@@ -468,6 +470,7 @@ pub(crate) fn render_pass_with_pre(
                         Skip::Encode,
                     );
                 }
+                crate::fence::signal_skipped(sh, cb, &tables.copy, index, stats);
                 return;
             };
             rp = next;
@@ -554,6 +557,7 @@ pub(crate) fn render_pass_with_pre(
     if let Some(p) = sh.prof {
         p.end_pass_render(&mut rp, index);
     }
+    crate::fence::render_signal(sh, &mut rp, index, stats);
     rp.end();
     // The barrier plan counts the blit stage as a writer of a compressed attachment (`BarrierState::plan`).
     if !s.blocks.is_empty() {

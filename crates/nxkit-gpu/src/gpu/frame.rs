@@ -303,6 +303,7 @@ impl Gpu {
             ordinals: &ords,
             run_at: &run_at,
             barriers: &empty_barriers,
+            fences: &[],
             transfer: None,
             first_write: &first_write,
             uploaded: &uploaded,
@@ -393,8 +394,14 @@ impl Gpu {
             &mut self.chunk_tables,
             &mut self.chunk_scratches,
         )?;
+        let need_fences = prefix_out.barrier_plan.fence_count as usize;
+        let pool = &mut self.fence_pools[region];
+        while pool.len() < need_fences {
+            pool.push(self.ctx.new_fence()?);
+        }
         let shared = Shared {
             barriers: &prefix_out.barrier_plan,
+            fences: &self.fence_pools[region],
             transfer: Some(&self.transfer),
             frag_mem_barrier: &prefix_out.frag_mem_barrier,
             pass_merge: &prefix_out.pass_merge,

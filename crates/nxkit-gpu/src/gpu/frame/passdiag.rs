@@ -192,8 +192,15 @@ pub(super) fn barr_diag(barrier_plan: &crate::barriers::BarrierPlan) {
     {
         let d = barrier_plan.distance;
         eprintln!(
-            "DIAG barr distance to the work waited for: earlier frame {} | 1 {} | 2 {} | 3-5 {} | more {} (of {} barriers)",
-            d[0], d[1], d[2], d[3], d[4], barrier_plan.emitted
+            "DIAG barr distance to the work waited for: earlier frame {} | 1 {} | 2 {} | 3-5 {} | more {} (of {} barriers, {} fence waits on {} fences)",
+            d[0],
+            d[1],
+            d[2],
+            d[3],
+            d[4],
+            barrier_plan.emitted,
+            barrier_plan.fences_waited,
+            barrier_plan.fence_count
         );
     }
 }

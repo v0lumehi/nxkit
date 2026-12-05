@@ -253,6 +253,7 @@ pub(crate) fn compute_run<'a>(
             if let Some(p) = sh.plan.passes.get(idx) {
                 stats.skipped[Skip::Encode as usize] += p.cmds.len() as u32;
             }
+            crate::fence::signal_skipped(sh, cb, &tables.copy, idx, stats);
         }
         return;
     };
@@ -261,6 +262,7 @@ pub(crate) fn compute_run<'a>(
         cp.set_label(&format!("c{run_start}..{run_end}"));
     }
     let mut barriers = ComputeBarriers::default();
+    let mut waited_fences: Vec<(u32, Stages)> = Vec::new();
     let mut last_program: Option<&'a str> = None;
     let mut native_here = None;
     let run_start_exec = sh.barriers.exec_pos.get(run_start).copied().flatten();
@@ -313,6 +315,17 @@ pub(crate) fn compute_run<'a>(
                 }
             }
         }
+        if let Some(within) = crate::fence::compute_wait(
+            sh,
+            &mut cp,
+            index,
+            run_start_exec,
+            barriers.has_dispatched && !barriers.just_within_device,
+            &mut waited_fences,
+            stats,
+        ) {
+            barriers.note_within(within);
+        }
         if let Some(n) = encode_pass_cmds(
             sh,
             &mut cp,
@@ -324,6 +337,8 @@ pub(crate) fn compute_run<'a>(
             &mut barriers,
         ) {
             native_here = Some((index, n));
+        } else if let Some(w) = crate::fence::compute_signal(sh, &mut cp, index, stats) {
+            barriers.note_within(w);
         }
         if let Some(p) = sh.prof {
             p.end_pass_compute(&mut cp, index);
@@ -331,7 +346,7 @@ pub(crate) fn compute_run<'a>(
     }
     cp.end();
     if let Some((index, p)) = native_here {
-        crate::native::encode(sh, cb, scratch, index, p, stats);
+        crate::native::encode(sh, cb, &tables.copy, scratch, index, p, stats);
     }
 }
 
@@ -357,6 +372,7 @@ pub(crate) fn compute_pass(
     };
     let Ok(mut cp) = cb.begin_compute_pass(table) else {
         stats.skipped[Skip::Encode as usize] += pass.cmds.len() as u32;
+        crate::fence::signal_skipped(sh, cb, &tables.copy, index, stats);
         return;
     };
     stats.compute_passes += 1;
@@ -371,6 +387,8 @@ pub(crate) fn compute_pass(
             barriers.note_earlier(dep);
         }
     }
+    let mut waited_fences = Vec::new();
+    let _ = crate::fence::compute_wait(sh, &mut cp, index, None, false, &mut waited_fences, stats);
     // The kernel of a buffer copy or fill reads what earlier dispatches, copies and draws wrote and writes what later
     // work reads. The barrier planner follows textures only, so the pass waits for all earlier work.
     if pass.kind == PassKind::Copy
@@ -409,12 +427,15 @@ pub(crate) fn compute_pass(
     if let Some(p) = sh.prof {
         p.end_pass_compute(&mut cp, index);
     }
+    if native_here.is_none() {
+        let _ = crate::fence::compute_signal(sh, &mut cp, index, stats);
+    }
     cp.end();
     if let Some(n) = nan {
         n.after(sh, cb);
     }
     if let Some(p) = native_here {
-        crate::native::encode(sh, cb, scratch, index, p, stats);
+        crate::native::encode(sh, cb, &tables.copy, scratch, index, p, stats);
     }
 }
 

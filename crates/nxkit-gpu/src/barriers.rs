@@ -18,10 +18,14 @@
 use crate::fastmap::{FastMap, FastSet};
 
 pub(crate) mod depth;
+mod fences;
 pub(crate) mod reads;
 mod subres;
 mod touch;
 mod trace;
+
+pub(crate) use fences::{FencePlanner, FenceSignal, FenceWait};
+use subres::WaitSink;
 
 use nxkit_metal::{Dependency, Scope, Stages, Visibility};
 use nxkit_nvn::frame::{Cmd, Frame};
@@ -78,6 +82,14 @@ pub(crate) struct BarrierPlan {
     /// (unknown or an earlier frame, 1, 2, 3 to 5, more). Only a barrier with independent passes in between could let
     /// them overlap with finer dependencies.
     pub(crate) distance: [u32; 5],
+    /// Pass-exact fence waits before pass `i`.
+    pub(crate) wait_fences: Vec<Vec<FenceWait>>,
+    /// Pass-exact fence signals after pass `i`.
+    pub(crate) signal_fences: Vec<Vec<FenceSignal>>,
+    /// Distinct [`nxkit_metal::Fence`] instances required by this frame (`0..fence_count`).
+    pub(crate) fence_count: u32,
+    /// Total pass-exact fence waits emitted across the frame.
+    pub(crate) fences_waited: u32,
 }
 
 impl BarrierState {
@@ -98,6 +110,7 @@ impl BarrierState {
     pub(crate) fn note_read(&mut self, tex: TexId, stages: Stages) {
         let h = &mut self.pending.entry(tex).or_default().whole;
         h.read = join(h.read, stages);
+        h.read_overflow = true;
     }
 
     /// Forgets a texture (the game finalized it).
@@ -159,9 +172,10 @@ impl BarrierState {
             nearest_exec: vec![None; plan.passes.len()],
             ..BarrierPlan::default()
         };
+        let mut planner = FencePlanner::new(plan.passes.len(), order.len());
+        let mut fence_edges: Vec<(usize, Stages, Stages)> = Vec::new();
         let mut t = std::mem::take(&mut self.scratch);
         let mut first = true;
-        let mut exec_pos = 0usize;
         for &index in order {
             let Some(p) = plan.passes.get(index) else {
                 continue;
@@ -252,105 +266,136 @@ impl BarrierState {
             let mut writes_involved = false;
             let mut alias_involved = false;
             let mut nearest: Option<usize> = None;
+            let has_blit_store = is_render
+                && t.writes
+                    .iter()
+                    .any(|(id, _)| blit_written.contains(aliases.get(id).unwrap_or(id)));
+            let exec_pos = planner.register_pass(index, p.kind, kp, has_blit_store);
+            fence_edges.clear();
 
             for &id in &t.pre_reads {
                 let id = aliases.get(&id).unwrap_or(&id);
-                if let Some(th) = self.pending.get(id)
-                    && if is_render {
-                        th.wait_read(
-                            None,
-                            &mut pre_after,
-                            &mut pre_writes,
-                            &mut pre_alias,
-                            &mut nearest,
-                        )
+                if let Some(th) = self.pending.get(id) {
+                    let cb = if is_render { Stages::VERTEX } else { mine };
+                    let mut sink = if is_render {
+                        WaitSink {
+                            queue_after: &mut pre_after,
+                            queue_writes: &mut pre_writes,
+                            queue_alias: &mut pre_alias,
+                            queue_hit: false,
+                            nearest: &mut nearest,
+                            fence_edges: &mut fence_edges,
+                            cons_before: cb,
+                        }
                     } else {
-                        th.wait_read(
-                            None,
-                            &mut after,
-                            &mut writes_involved,
-                            &mut alias_involved,
-                            &mut nearest,
-                        )
-                    }
-                {
-                    if is_render {
-                        pre_before = join(pre_before, Stages::VERTEX);
-                    } else {
-                        before = before | mine;
+                        WaitSink {
+                            queue_after: &mut after,
+                            queue_writes: &mut writes_involved,
+                            queue_alias: &mut alias_involved,
+                            queue_hit: false,
+                            nearest: &mut nearest,
+                            fence_edges: &mut fence_edges,
+                            cons_before: cb,
+                        }
+                    };
+                    if th.wait_read(None, &mut sink) {
+                        if is_render && sink.queue_hit {
+                            pre_before = join(pre_before, Stages::VERTEX);
+                        } else if !is_render && sink.queue_hit {
+                            before = before | mine;
+                        }
                     }
                 }
             }
             for &id in &t.mesh_reads {
                 let id = aliases.get(&id).unwrap_or(&id);
-                if let Some(th) = self.pending.get(id)
-                    && if is_render {
-                        th.wait_read(
-                            None,
-                            &mut pre_after,
-                            &mut pre_writes,
-                            &mut pre_alias,
-                            &mut nearest,
-                        )
+                if let Some(th) = self.pending.get(id) {
+                    let cb = if is_render {
+                        Stages::OBJECT | Stages::MESH
                     } else {
-                        th.wait_read(
-                            None,
-                            &mut after,
-                            &mut writes_involved,
-                            &mut alias_involved,
-                            &mut nearest,
-                        )
-                    }
-                {
-                    if is_render {
-                        pre_before = join(pre_before, Stages::OBJECT | Stages::MESH);
+                        mine
+                    };
+                    let mut sink = if is_render {
+                        WaitSink {
+                            queue_after: &mut pre_after,
+                            queue_writes: &mut pre_writes,
+                            queue_alias: &mut pre_alias,
+                            queue_hit: false,
+                            nearest: &mut nearest,
+                            fence_edges: &mut fence_edges,
+                            cons_before: cb,
+                        }
                     } else {
-                        before = before | mine;
+                        WaitSink {
+                            queue_after: &mut after,
+                            queue_writes: &mut writes_involved,
+                            queue_alias: &mut alias_involved,
+                            queue_hit: false,
+                            nearest: &mut nearest,
+                            fence_edges: &mut fence_edges,
+                            cons_before: cb,
+                        }
+                    };
+                    if th.wait_read(None, &mut sink) {
+                        if is_render && sink.queue_hit {
+                            pre_before = join(pre_before, Stages::OBJECT | Stages::MESH);
+                        } else if !is_render && sink.queue_hit {
+                            before = before | mine;
+                        }
                     }
                 }
             }
             for &id in &t.reads {
                 let id = aliases.get(&id).unwrap_or(&id);
-                if let Some(th) = self.pending.get(id)
-                    && th.wait_read(
-                        None,
-                        &mut after,
-                        &mut writes_involved,
-                        &mut alias_involved,
-                        &mut nearest,
-                    )
-                    && !is_render
-                {
-                    before = before | mine;
+                if let Some(th) = self.pending.get(id) {
+                    let cb = if is_render { Stages::FRAGMENT } else { mine };
+                    let mut sink = WaitSink {
+                        queue_after: &mut after,
+                        queue_writes: &mut writes_involved,
+                        queue_alias: &mut alias_involved,
+                        queue_hit: false,
+                        nearest: &mut nearest,
+                        fence_edges: &mut fence_edges,
+                        cons_before: cb,
+                    };
+                    if th.wait_read(None, &mut sink) && !is_render && sink.queue_hit {
+                        before = before | mine;
+                    }
                 }
             }
             for &(id, sub) in &t.att_loads {
                 let id = aliases.get(&id).unwrap_or(&id);
                 let sub = (!single_subres.contains(id)).then_some(sub);
-                if let Some(th) = self.pending.get(id)
-                    && th.wait_read(
-                        sub,
-                        &mut after,
-                        &mut writes_involved,
-                        &mut alias_involved,
-                        &mut nearest,
-                    )
-                    && !is_render
-                {
-                    before = before | mine;
+                if let Some(th) = self.pending.get(id) {
+                    let cb = if is_render { Stages::FRAGMENT } else { mine };
+                    let mut sink = WaitSink {
+                        queue_after: &mut after,
+                        queue_writes: &mut writes_involved,
+                        queue_alias: &mut alias_involved,
+                        queue_hit: false,
+                        nearest: &mut nearest,
+                        fence_edges: &mut fence_edges,
+                        cons_before: cb,
+                    };
+                    if th.wait_read(sub, &mut sink) && !is_render && sink.queue_hit {
+                        before = before | mine;
+                    }
                 }
             }
             for &(id, sub) in &t.writes {
                 let id = aliases.get(&id).unwrap_or(&id);
                 let sub = sub.filter(|_| !single_subres.contains(id));
                 if let Some(th) = self.pending.get(id) {
-                    th.wait_write(
-                        sub,
-                        &mut after,
-                        &mut writes_involved,
-                        &mut alias_involved,
-                        &mut nearest,
-                    );
+                    let mut sink = WaitSink {
+                        queue_after: &mut after,
+                        queue_writes: &mut writes_involved,
+                        queue_alias: &mut alias_involved,
+                        queue_hit: false,
+                        nearest: &mut nearest,
+                        fence_edges: &mut fence_edges,
+                        cons_before: if is_render { Stages::FRAGMENT } else { mine },
+                    };
+                    th.wait_write(sub, &mut sink);
                 }
             }
             // A buffer copy or fill of an earlier pass: this pass waits in every stage it can read a buffer in.
@@ -417,10 +462,19 @@ impl BarrierState {
                 pre_dep = None;
                 dep = None;
             }
+            let use_edges =
+                (k & (crate::diag::KnobBits::ALL_BAR | crate::diag::KnobBits::NO_BARRIER) == 0)
+                    && !crate::nobar(index);
+            planner.finish_pass(
+                exec_pos,
+                pre_dep,
+                dep,
+                if use_edges { &fence_edges } else { &[] },
+            );
             if Self::traced(index) {
                 self.trace_pass(frame, plan, aliases, images, index, p, &t, dep.as_ref());
             }
-            if dep.is_some() && crate::diag("barr") {
+            if (dep.is_some() || !planner.wait_fences[index].is_empty()) && crate::diag("barr") {
                 let d = nearest.map_or(0, |n| exec_pos.saturating_sub(n));
                 let bucket = match d {
                     0 => 0,
@@ -462,7 +516,8 @@ impl BarrierState {
                 } else {
                     mine
                 };
-                th.record_write(sub, stages, kp, exec_pos);
+                let fence_write = !kp && !(is_render && blit_written.contains(id));
+                th.record_write(sub, stages, kp, fence_write, exec_pos);
             }
             let vs_stages = if is_render { Stages::VERTEX } else { mine };
             for &id in &t.pre_reads {
@@ -504,8 +559,11 @@ impl BarrierState {
             out.before[index] = dep;
             out.exec_pos[index] = Some(exec_pos);
             out.nearest_exec[index] = nearest;
-            exec_pos += 1;
         }
+        out.fence_count = planner.fence_count();
+        out.fences_waited = planner.fences_waited;
+        out.wait_fences = planner.wait_fences;
+        out.signal_fences = planner.signal_fences;
         self.scratch = t;
         out
     }

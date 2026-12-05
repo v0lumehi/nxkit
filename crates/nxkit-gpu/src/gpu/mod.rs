@@ -270,6 +270,8 @@ pub struct Gpu {
     samplers_cache: Vec<(u32, nxkit_nvn::tic::Tsc)>,
     /// Per-batch-slot reusable argument table for merge pre/post compute passes.
     merge_tables: Vec<Option<nxkit_metal::ArgumentTable>>,
+    /// Per-batch-slot reusable GPU fence pool for pass-exact cross-encoder synchronization.
+    fence_pools: Vec<Vec<nxkit_metal::Fence>>,
     /// Per-chunk reusable argument tables (`Tables`) across frames.
     chunk_tables: Vec<crate::encode::Tables>,
     /// Per-chunk reusable encode scratch (`ArgsMemo` + `StageCache`) across frames.
@@ -360,6 +362,7 @@ impl Gpu {
             pool_mark_frames: 4,
             samplers_cache: Vec::new(),
             merge_tables: vec![None; nxkit_metal::BATCHES_IN_FLIGHT],
+            fence_pools: vec![Vec::new(); nxkit_metal::BATCHES_IN_FLIGHT],
             chunk_tables: Vec::new(),
             chunk_scratches: Vec::new(),
             preprep_scratches: Vec::new(),

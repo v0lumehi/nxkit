@@ -24,10 +24,27 @@ pub(super) struct Hazard {
     pub(super) read: Option<Stages>,
     /// True when the pending write went through a texture view alias (e.g. `kpass` `target_view`).
     pub(super) alias_write: bool,
+    /// True when a same-frame pending write completes inside its producer's primary encoder (fence-eligible).
+    pub(super) fence_write: bool,
     /// Execution-order position of the last write in this frame (`None` for pre-frame seeds).
     pub(super) last_write: Option<usize>,
     /// Execution-order position of the last read in this frame (`None` for pre-frame reads).
     pub(super) last_read: Option<usize>,
+    /// Same-frame read producers since `last_write` for pass-exact WAR fences.
+    pub(super) read_passes: [Option<(usize, Stages)>; 4],
+    /// Set on pre-frame `note_read` seeds or when more than 4 passes read since `last_write`.
+    pub(super) read_overflow: bool,
+}
+
+/// Collects queue-barrier fallback stages and pass-exact fence edges for a texture hazard query.
+pub(super) struct WaitSink<'a> {
+    pub(super) queue_after: &'a mut Option<Stages>,
+    pub(super) queue_writes: &'a mut bool,
+    pub(super) queue_alias: &'a mut bool,
+    pub(super) queue_hit: bool,
+    pub(super) nearest: &'a mut Option<usize>,
+    pub(super) fence_edges: &'a mut Vec<(usize, Stages, Stages)>,
+    pub(super) cons_before: Stages,
 }
 
 /// Per-`TexId` hazard state separating whole-texture accesses from single `(level, layer)` attachment accesses.
@@ -60,68 +77,68 @@ impl TexHazard {
         &mut self.rest[idx].1
     }
 
-    fn apply_read_wait(
-        h: &Hazard,
-        after: &mut Option<Stages>,
-        writes_involved: &mut bool,
-        alias_involved: &mut bool,
-        nearest: &mut Option<usize>,
-    ) -> bool {
+    fn apply_read_wait(h: &Hazard, sink: &mut WaitSink<'_>) -> bool {
         let Some(w) = h.write else {
             return false;
         };
-        *after = join(*after, w);
-        *writes_involved = true;
-        *alias_involved |= h.alias_write;
-        note_max(nearest, h.last_write);
+        note_max(sink.nearest, h.last_write);
+        if let Some(prod) = h.last_write
+            && h.fence_write
+            && !h.alias_write
+        {
+            sink.fence_edges.push((prod, w, sink.cons_before));
+        } else {
+            *sink.queue_after = join(*sink.queue_after, w);
+            *sink.queue_writes = true;
+            *sink.queue_alias |= h.alias_write;
+            sink.queue_hit = true;
+        }
         true
     }
 
-    fn apply_write_wait(
-        h: &Hazard,
-        after: &mut Option<Stages>,
-        writes_involved: &mut bool,
-        alias_involved: &mut bool,
-        nearest: &mut Option<usize>,
-    ) {
+    fn apply_write_wait(h: &Hazard, sink: &mut WaitSink<'_>) {
         if let Some(w) = h.write {
-            *after = join(*after, w);
-            *writes_involved = true;
-            *alias_involved |= h.alias_write;
-            note_max(nearest, h.last_write);
+            note_max(sink.nearest, h.last_write);
+            if let Some(prod) = h.last_write
+                && h.fence_write
+                && !h.alias_write
+            {
+                sink.fence_edges.push((prod, w, sink.cons_before));
+            } else {
+                *sink.queue_after = join(*sink.queue_after, w);
+                *sink.queue_writes = true;
+                *sink.queue_alias |= h.alias_write;
+                sink.queue_hit = true;
+            }
         }
         if let Some(r) = h.read {
-            *after = join(*after, r);
-            note_max(nearest, h.last_read);
+            note_max(sink.nearest, h.last_read);
+            if h.last_read.is_some() && !h.read_overflow {
+                for entry in h.read_passes.into_iter().flatten() {
+                    sink.fence_edges.push((entry.0, entry.1, sink.cons_before));
+                }
+            } else {
+                *sink.queue_after = join(*sink.queue_after, r);
+                sink.queue_hit = true;
+            }
         }
     }
 
     /// Accumulates RAW barriers required before reading `sub` (`None` = whole texture). Returns true if any write hazard matched.
-    pub(super) fn wait_read(
-        &self,
-        sub: Option<Subres>,
-        after: &mut Option<Stages>,
-        writes_involved: &mut bool,
-        alias_involved: &mut bool,
-        nearest: &mut Option<usize>,
-    ) -> bool {
-        let mut hit =
-            Self::apply_read_wait(&self.whole, after, writes_involved, alias_involved, nearest);
+    pub(super) fn wait_read(&self, sub: Option<Subres>, sink: &mut WaitSink<'_>) -> bool {
+        let mut hit = Self::apply_read_wait(&self.whole, sink);
         match sub {
             None => {
                 if let Some((_, h)) = &self.one {
-                    hit |=
-                        Self::apply_read_wait(h, after, writes_involved, alias_involved, nearest);
+                    hit |= Self::apply_read_wait(h, sink);
                 }
                 for (_, h) in &self.rest {
-                    hit |=
-                        Self::apply_read_wait(h, after, writes_involved, alias_involved, nearest);
+                    hit |= Self::apply_read_wait(h, sink);
                 }
             }
             Some(k) => {
                 if let Some(h) = self.find_slice(k) {
-                    hit |=
-                        Self::apply_read_wait(h, after, writes_involved, alias_involved, nearest);
+                    hit |= Self::apply_read_wait(h, sink);
                 }
             }
         }
@@ -129,27 +146,20 @@ impl TexHazard {
     }
 
     /// Accumulates WAW and WAR barriers required before writing `sub` (`None` = whole texture).
-    pub(super) fn wait_write(
-        &self,
-        sub: Option<Subres>,
-        after: &mut Option<Stages>,
-        writes_involved: &mut bool,
-        alias_involved: &mut bool,
-        nearest: &mut Option<usize>,
-    ) {
-        Self::apply_write_wait(&self.whole, after, writes_involved, alias_involved, nearest);
+    pub(super) fn wait_write(&self, sub: Option<Subres>, sink: &mut WaitSink<'_>) {
+        Self::apply_write_wait(&self.whole, sink);
         match sub {
             None => {
                 if let Some((_, h)) = &self.one {
-                    Self::apply_write_wait(h, after, writes_involved, alias_involved, nearest);
+                    Self::apply_write_wait(h, sink);
                 }
                 for (_, h) in &self.rest {
-                    Self::apply_write_wait(h, after, writes_involved, alias_involved, nearest);
+                    Self::apply_write_wait(h, sink);
                 }
             }
             Some(k) => {
                 if let Some(h) = self.find_slice(k) {
-                    Self::apply_write_wait(h, after, writes_involved, alias_involved, nearest);
+                    Self::apply_write_wait(h, sink);
                 }
             }
         }
@@ -161,14 +171,18 @@ impl TexHazard {
         sub: Option<Subres>,
         stages: Stages,
         alias_write: bool,
+        fence_write: bool,
         exec_pos: usize,
     ) {
         let h = Hazard {
             write: Some(stages),
             read: None,
             alias_write,
+            fence_write,
             last_write: Some(exec_pos),
             last_read: None,
+            read_passes: [None; 4],
+            read_overflow: false,
         };
         match sub {
             None => {
@@ -190,6 +204,23 @@ impl TexHazard {
         };
         h.read = join(h.read, stages);
         h.last_read = Some(exec_pos);
+        if h.read_overflow {
+            return;
+        }
+        for slot in &mut h.read_passes {
+            match slot {
+                Some((p, s)) if *p == exec_pos => {
+                    *s = *s | stages;
+                    return;
+                }
+                None => {
+                    *slot = Some((exec_pos, stages));
+                    return;
+                }
+                _ => {}
+            }
+        }
+        h.read_overflow = true;
     }
 }
 
@@ -254,11 +285,16 @@ mod tests {
             &[false; 3],
             &single,
         );
-        assert_eq!(barriers.before[1].unwrap().after, Stages::DISPATCH);
-        assert_eq!(
-            barriers.before[2].unwrap().after,
-            Stages::FRAGMENT,
+        assert!(barriers.before[1].is_none());
+        assert_eq!(barriers.wait_fences[1].len(), 1);
+        assert_eq!(barriers.wait_fences[1][0].prod_exec, 0);
+        assert_eq!(barriers.signal_fences[0][0].after, Stages::DISPATCH);
+        assert!(
+            barriers.before[2].is_none(),
             "second writer of single-subres RT must not re-wait on cleared DISPATCH read"
         );
+        assert_eq!(barriers.wait_fences[2].len(), 1);
+        assert_eq!(barriers.wait_fences[2][0].prod_exec, 1);
+        assert_eq!(barriers.signal_fences[1][0].after, Stages::FRAGMENT);
     }
 }

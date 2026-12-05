@@ -12,6 +12,7 @@ use super::*;
 pub(crate) fn encode(
     sh: &Shared<'_>,
     cb: &mut CommandBuffer,
+    copy_table: &ArgumentTable,
     scratch: &Scratch,
     pass_index: usize,
     p: &Prepared,
@@ -24,9 +25,10 @@ pub(crate) fn encode(
         .ane
         .as_ref()
         .and_then(|a| a.hold.lock().ok().and_then(|mut t| t.take()));
-    if let Err(why) = encode_pass(sh, cb, scratch, before, p) {
+    if let Err(why) = encode_pass(sh, cb, scratch, pass_index, before, p, stats) {
         count_fallback(p.name, "encode", &format!("pass {pass_index}: {why}"));
         stats.skip(Skip::Encode);
+        crate::fence::signal_skipped(sh, cb, copy_table, pass_index, stats);
     } else {
         stats.compute_passes += 1;
         if let Some(h) = hold {
@@ -43,8 +45,10 @@ fn encode_pass(
     sh: &Shared<'_>,
     cb: &mut CommandBuffer,
     scratch: &Scratch,
+    pass_index: usize,
     before: Option<Dependency>,
     p: &Prepared,
+    stats: &mut EncodeStats,
 ) -> Result<(), String> {
     let table = ArgumentTable::new(sh.ctx, 31, 16).map_err(ctx("argument table"))?;
     let mut push_addr: Vec<(GameResource, u64)> = Vec::with_capacity(p.pushes.len());
@@ -159,6 +163,7 @@ fn encode_pass(
     if let Some(c) = &p.compare {
         cp.retain(c.clone());
     }
+    let _ = crate::fence::compute_signal(sh, &mut cp, pass_index, stats);
     cp.end();
     Ok(())
 }

@@ -336,17 +336,26 @@ mod tests {
             &[false, true, true, false],
             &single,
         );
-        assert_eq!(barriers.before[1].unwrap().after, Stages::FRAGMENT);
-        assert_eq!(
-            barriers.before[2].unwrap().after,
-            Stages::FRAGMENT,
-            "second ro_depth reader still waits on Pass 0 depth write (not Pass 1)"
+        assert!(barriers.before[1].is_none());
+        assert_eq!(barriers.wait_fences[1].len(), 1);
+        assert_eq!(barriers.wait_fences[1][0].prod_exec, 0);
+        assert_eq!(barriers.signal_fences[0][0].after, Stages::FRAGMENT);
+        assert!(
+            barriers.before[2].is_none(),
+            "second ro_depth reader waits on Pass 0 fence (not Pass 1)"
         );
+        assert_eq!(barriers.wait_fences[2].len(), 1);
+        assert_eq!(barriers.wait_fences[2][0].prod_exec, 0);
         assert_eq!(barriers.nearest_exec[2], Some(0));
-        assert_eq!(
-            barriers.before[3].unwrap().after,
-            Stages::FRAGMENT,
-            "subsequent depth writer still inserts WAR against prior depth readers"
+        assert!(
+            barriers.before[3].is_none(),
+            "subsequent depth writer inserts WAR fences against prior depth readers"
         );
+        assert_eq!(barriers.wait_fences[3].len(), 2);
+        let prods: Vec<usize> = barriers.wait_fences[3]
+            .iter()
+            .map(|w| w.prod_exec)
+            .collect();
+        assert!(prods.contains(&1) && prods.contains(&2));
     }
 }

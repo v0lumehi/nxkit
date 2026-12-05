@@ -116,10 +116,13 @@ fn every_reader_after_a_write_waits_for_the_writer_itself() {
         &crate::clearfold::ClearFold::empty(),
     );
     assert!(barriers.before[computes[0]].is_none());
+    let writer_exec = barriers.exec_pos[computes[0]].unwrap();
     for &reader in &computes[1..] {
-        let dep = barriers.before[reader].expect("each reader waits for the write");
-        assert_eq!(dep.after, Stages::DISPATCH);
-        assert_eq!(dep.before, Stages::DISPATCH);
+        assert!(barriers.before[reader].is_none());
+        let waits = &barriers.wait_fences[reader];
+        assert_eq!(waits.len(), 1, "each reader waits for the write");
+        assert_eq!(waits[0].prod_exec, writer_exec);
+        assert_eq!(waits[0].before, Stages::DISPATCH);
     }
 }
 
@@ -341,10 +344,9 @@ fn clear_completed_drops_cross_frame_hazards_but_keeps_subsequent_seed() {
     let mut th = TexHazard::default();
     th.whole = Hazard {
         write: Some(Stages::FRAGMENT),
-        read: None,
         alias_write: false,
         last_write: Some(0),
-        last_read: None,
+        ..Hazard::default()
     };
     state.pending.insert(TexId(0), th);
     state.buffer_write = Some(Stages::DISPATCH);
@@ -484,15 +486,24 @@ fn disjoint_attachment_subresources_avoid_waw_while_whole_read_waits_for_all() {
     );
     assert!(barriers.before[0].is_none());
     assert!(
-        barriers.before[1].is_none(),
+        barriers.before[1].is_none() && barriers.wait_fences[1].is_empty(),
         "disjoint layer 1 write/load must not stall on layer 0"
     );
     assert!(
-        barriers.before[2].is_some(),
+        barriers.before[2].is_some() || !barriers.wait_fences[2].is_empty(),
         "same layer 0 access must still synchronize"
     );
-    let dep3 = barriers.before[3].expect("whole-texture read must wait for prior slice writes");
-    assert!(dep3.after.contains(Stages::FRAGMENT));
+    assert!(barriers.before[3].is_none());
+    let mut waited_prods: Vec<usize> = barriers.wait_fences[3]
+        .iter()
+        .map(|w| w.prod_exec)
+        .collect();
+    waited_prods.sort_unstable();
+    assert_eq!(
+        waited_prods,
+        vec![barriers.exec_pos[1].unwrap(), barriers.exec_pos[2].unwrap()],
+        "whole-texture read must wait for prior slice writes"
+    );
 }
 
 #[test]

@@ -45,6 +45,7 @@ pub(crate) struct Shared<'a> {
     /// The recording runs by the ordinal of their first draw.
     pub(crate) run_at: &'a FastMap<u32, RecordingRun>,
     pub(crate) barriers: &'a BarrierPlan,
+    pub(crate) fences: &'a [nxkit_metal::Fence],
     pub(crate) transfer: Option<&'a Transfer>,
     /// The index of the first pass of the frame that writes a texture.
     pub(crate) first_write: &'a FastMap<TexId, usize>,

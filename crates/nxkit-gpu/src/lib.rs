@@ -38,6 +38,7 @@ mod encode;
 mod encthread;
 mod fastmap;
 mod feedback;
+mod fence;
 mod format_map;
 pub mod framedump;
 mod gatediag;

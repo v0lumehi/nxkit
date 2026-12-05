@@ -383,6 +383,7 @@ pub(crate) fn encode_run(
                 }
                 if why == Skip::Pipeline {
                     stats.skip(why);
+                    crate::fence::signal_skipped(sh, cb, &tables.copy, idx, stats);
                 } else {
                     crate::encode::render_pass(sh, cb, tables, scratch, cs, idx, pass, stats);
                     // Bridge FRAGMENT -> DISPATCH so downstream passes waiting on DISPATCH wait for this fallback.
@@ -393,7 +394,17 @@ pub(crate) fn encode_run(
                             before: Stages::DISPATCH,
                             visibility: Visibility::DeviceAlias,
                         }));
+                        for s in sh.barriers.signal_fences.get(idx).into_iter().flatten() {
+                            if let Some(fence) = sh.fences.get(s.fence as usize) {
+                                let _ = bridge.encode(&ComputeCommand::UpdateFence {
+                                    fence: fence.clone(),
+                                    after: Stages::DISPATCH,
+                                });
+                            }
+                        }
                         bridge.end();
+                    } else {
+                        stats.skip(Skip::Encode);
                     }
                 }
             }
@@ -449,6 +460,30 @@ fn dispatch_batch(
             stats.barriers_avoided += 1;
         }
     }
+    let batch_first_exec = batch
+        .first()
+        .and_then(|it| sh.barriers.exec_pos.get(it.index).copied().flatten());
+    let mut waited_fences: Vec<u32> = Vec::new();
+    for item in batch {
+        for w in sh
+            .barriers
+            .wait_fences
+            .get(item.index)
+            .into_iter()
+            .flatten()
+        {
+            if batch_first_exec.is_none_or(|rs| w.prod_exec < rs)
+                && !waited_fences.contains(&w.fence)
+                && let Some(fence) = sh.fences.get(w.fence as usize)
+            {
+                enc.encode(&ComputeCommand::WaitFence {
+                    fence: fence.clone(),
+                    before: Stages::DISPATCH,
+                })?;
+                waited_fences.push(w.fence);
+            }
+        }
+    }
 
     let intradep = ComputeCommand::Depend(Dependency {
         scope: Scope::WithinPass,
@@ -475,6 +510,7 @@ fn dispatch_batch(
         stats.draws += 1;
         stats.kpass_passes += 1;
     }
+    let _ = crate::fence::compute_signal_many(sh, &mut enc, batch.iter().map(|it| it.index), stats);
     enc.end();
     Ok(())
 }

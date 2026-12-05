@@ -52,12 +52,13 @@ pub(super) fn try_direct_mesh(msl: &str, m: &MeshStage, narrow: bool) -> Option<
     }
 
     let assigns = count_assigns(&body_lines);
-    let (by_vidx, base_to_vidx) = group_by_vidx(
+    let (by_vidx, base_to_gid) = group_by_vidx(
         &body_lines,
         &depth_after,
         &assigns,
         &sm0_writes,
         info.stride_bytes,
+        info.byte_map.len(),
     )?;
     let (first_def_line, last_write_line) =
         validate_vidx_groups(&by_vidx, &sm0_writes, &depth_after, info.byte_map.len())?;
@@ -76,37 +77,37 @@ pub(super) fn try_direct_mesh(msl: &str, m: &MeshStage, narrow: bool) -> Option<
     let mut new_body = String::with_capacity(body_stmts.len());
     let mut uses_payload = false;
     for (i, &l) in body_lines.iter().enumerate() {
-        if let Some(&v_idx) = first_def_line.get(&i) {
-            emit_vertex_init(&mut new_body, leading_ws(l), v_idx, &defaults);
+        if let Some(&gid) = first_def_line.get(&i) {
+            emit_vertex_init(&mut new_body, leading_ws(l), gid, &defaults);
             new_body.push_str(l);
             new_body.push('\n');
             continue;
         }
         if let Some(&wi) = write_by_line.get(&i) {
             let w = &sm0_writes[wi];
-            let v_idx = base_to_vidx.get(w.base)?.as_str();
+            let gid = base_to_gid.get(w.base)?.as_str();
             let (member, comp) = &info.byte_map[&w.off];
             match (comp, narrowed.contains(member)) {
                 (Some(c), false) => {
                     let _ = writeln!(
                         new_body,
-                        "{}dv_{v_idx}.{member}.{c} = as_type<float>({});",
+                        "{}dv_{gid}.{member}.{c} = as_type<float>({});",
                         w.indent, w.rhs
                     );
                 }
                 _ => {
                     let _ = writeln!(
                         new_body,
-                        "{}dv_{v_idx}.{member} = as_type<float>({});",
+                        "{}dv_{gid}.{member} = as_type<float>({});",
                         w.indent, w.rhs
                     );
                 }
             }
-            if let Some(&end_vidx) = last_write_line.get(&i) {
+            if let Some(&(end_gid, end_vidx)) = last_write_line.get(&i) {
                 let _ = writeln!(
                     new_body,
-                    "{0}if (dm_remap_z) dv_{end_vidx}.position.z = fma(dv_{end_vidx}.position.z, 0.5, dv_{end_vidx}.position.w * 0.5);\n\
-                     {0}if (uint({end_vidx}) < {1}u) dm_out.set_vertex(uint({end_vidx}), dv_{end_vidx});",
+                    "{0}if (dm_remap_z) dv_{end_gid}.position.z = fma(dv_{end_gid}.position.z, 0.5, dv_{end_gid}.position.w * 0.5);\n\
+                     {0}if (uint({end_vidx}) < {1}u) dm_out.set_vertex(uint({end_vidx}), dv_{end_gid});",
                     w.indent, info.max_v
                 );
             }

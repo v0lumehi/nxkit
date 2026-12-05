@@ -299,3 +299,73 @@ fn rewrites_task_driven_mesh_shader_and_payload_reads() {
         "{outparam_out}"
     );
 }
+
+#[test]
+fn handles_disjoint_complete_groups_sharing_vidx_and_rejects_overlap() {
+    let branch_base = sample_msl(false, false, false).replace(
+        "        fn6(v300, v301, spvDescriptorSet0, sm0);",
+        "        v401 = as_type<uint>(as_type<int>(as_type<uint>(v10) >> 5u));\n\
+         \x20       v402 = (as_type<int>(v401) * 256);\n\
+         \x20       v403 = (v10 << 2);\n\
+         \x20       v404 = (124 & v403);\n\
+         \x20       v405 = (v402 + v404);\n\
+         \x20       v406 = (v405 + 36);\n\
+         \x20       v407 = as_type<uint>(as_type<int>(as_type<uint>(v406) >> 2u));\n\
+         \x20       sm0[as_type<int>(v407)] = as_type<uint>(v20);\n\
+         \x20       v408 = (v405 + 164);\n\
+         \x20       v409 = as_type<uint>(as_type<int>(as_type<uint>(v408) >> 2u));\n\
+         \x20       sm0[as_type<int>(v409)] = as_type<uint>(v21);\n\
+         \x20       v410 = (v405 + 292);\n\
+         \x20       v411 = as_type<uint>(as_type<int>(as_type<uint>(v410) >> 2u));\n\
+         \x20       sm0[as_type<int>(v411)] = as_type<uint>(v22);\n\
+         \x20       v412 = (v405 + 420);\n\
+         \x20       v413 = as_type<uint>(as_type<int>(as_type<uint>(v412) >> 2u));\n\
+         \x20       sm0[as_type<int>(v413)] = as_type<uint>(v23);\n\
+         \x20       v414 = (v405 + 548);\n\
+         \x20       v415 = as_type<uint>(as_type<int>(as_type<uint>(v414) >> 2u));\n\
+         \x20       sm0[as_type<int>(v415)] = as_type<uint>(v24);\n\
+         \x20       fn6(v300, v301, spvDescriptorSet0, sm0);",
+    );
+    let out = try_direct_mesh(&branch_base, &mesh_stage(), true).expect("disjoint multi-group");
+    assert!(!out.contains("dm_mem["), "{out}");
+    assert_eq!(
+        out.matches("dm_out.set_vertex(uint(v10), ").count(),
+        2,
+        "{out}"
+    );
+    assert!(
+        out.contains("dm_out.set_vertex(uint(v10), dv_v10);"),
+        "{out}"
+    );
+    assert!(
+        out.contains("dm_out.set_vertex(uint(v10), dv_v405);"),
+        "{out}"
+    );
+
+    // Overlapping complete groups for the same `v_idx` must be rejected.
+    let overlap = sample_msl(false, false, false).replace(
+        "        v107 = (v15 + 292);",
+        "        v401 = as_type<uint>(as_type<int>(as_type<uint>(v10) >> 5u));\n\
+         \x20       v402 = (as_type<int>(v401) * 256);\n\
+         \x20       v403 = (v10 << 2);\n\
+         \x20       v404 = (124 & v403);\n\
+         \x20       v405 = (v402 + v404);\n\
+         \x20       v406 = (v405 + 36);\n\
+         \x20       v407 = as_type<uint>(as_type<int>(as_type<uint>(v406) >> 2u));\n\
+         \x20       sm0[as_type<int>(v407)] = as_type<uint>(v20);\n\
+         \x20       v408 = (v405 + 164);\n\
+         \x20       v409 = as_type<uint>(as_type<int>(as_type<uint>(v408) >> 2u));\n\
+         \x20       sm0[as_type<int>(v409)] = as_type<uint>(v21);\n\
+         \x20       v410 = (v405 + 292);\n\
+         \x20       v411 = as_type<uint>(as_type<int>(as_type<uint>(v410) >> 2u));\n\
+         \x20       sm0[as_type<int>(v411)] = as_type<uint>(v22);\n\
+         \x20       v412 = (v405 + 420);\n\
+         \x20       v413 = as_type<uint>(as_type<int>(as_type<uint>(v412) >> 2u));\n\
+         \x20       sm0[as_type<int>(v413)] = as_type<uint>(v23);\n\
+         \x20       v414 = (v405 + 548);\n\
+         \x20       v415 = as_type<uint>(as_type<int>(as_type<uint>(v414) >> 2u));\n\
+         \x20       sm0[as_type<int>(v415)] = as_type<uint>(v24);\n\
+         \x20       v107 = (v15 + 292);",
+    );
+    assert!(try_direct_mesh(&overlap, &mesh_stage(), true).is_none());
+}

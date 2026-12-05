@@ -21,6 +21,7 @@ pub(super) struct WriteSite<'a> {
 }
 
 pub(super) struct VIdxGroup {
+    pub(super) v_idx: String,
     pub(super) defs: Vec<(usize, usize)>,
     pub(super) writes: Vec<usize>,
 }
@@ -277,13 +278,14 @@ pub(super) fn group_by_vidx(
     assigns: &HashMap<&str, usize>,
     writes: &[WriteSite<'_>],
     stride_bytes: usize,
+    attr_count: usize,
 ) -> Option<(BTreeMap<String, VIdxGroup>, HashMap<String, String>)> {
     let mut by_base: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (wi, w) in writes.iter().enumerate() {
         by_base.entry(w.base).or_default().push(wi);
     }
-    let mut by_vidx: BTreeMap<String, VIdxGroup> = BTreeMap::new();
-    let mut base_to_vidx = HashMap::new();
+    let mut groups: BTreeMap<String, VIdxGroup> = BTreeMap::new();
+    let mut base_to_gid = HashMap::new();
 
     for (v_base, w_indices) in by_base {
         if assigns.get(v_base).copied() != Some(1) {
@@ -342,31 +344,39 @@ pub(super) fn group_by_vidx(
         if shl_idx != Some(v_idx) || !is_stable_vidx(lines, assigns, v_idx, def_i) {
             return None;
         }
+        let uniq_offs: BTreeSet<usize> = w_indices.iter().map(|&wi| writes[wi].off).collect();
+        let complete = w_indices.len() == attr_count && uniq_offs.len() == attr_count;
+        let gid = if complete && groups.contains_key(v_idx) {
+            v_base.to_string()
+        } else {
+            v_idx.to_string()
+        };
         let dp = usize::try_from(depth_after[def_i]).ok()?;
-        base_to_vidx.insert(v_base.to_string(), v_idx.to_string());
-        let g = by_vidx
-            .entry(v_idx.to_string())
-            .or_insert_with(|| VIdxGroup {
-                defs: Vec::new(),
-                writes: Vec::new(),
-            });
+        base_to_gid.insert(v_base.to_string(), gid.clone());
+        let g = groups.entry(gid).or_insert_with(|| VIdxGroup {
+            v_idx: v_idx.to_string(),
+            defs: Vec::new(),
+            writes: Vec::new(),
+        });
         g.defs.push((def_i, dp));
         g.writes.extend(w_indices);
     }
-    Some((by_vidx, base_to_vidx))
+    Some((groups, base_to_gid))
 }
 
 pub(super) type LineVars<'a> = HashMap<usize, &'a str>;
+pub(super) type EndEmitVars<'a> = HashMap<usize, (&'a str, &'a str)>;
 
 pub(super) fn validate_vidx_groups<'a>(
     by_vidx: &'a BTreeMap<String, VIdxGroup>,
     sm0_writes: &[WriteSite<'_>],
     depth_after: &[isize],
     attr_count: usize,
-) -> Option<(LineVars<'a>, LineVars<'a>)> {
+) -> Option<(LineVars<'a>, EndEmitVars<'a>)> {
     let mut first_def_line = HashMap::new();
     let mut last_write_line = HashMap::new();
-    for (v_idx, grp) in by_vidx {
+    let mut spans_by_vidx: HashMap<&'a str, Vec<(usize, usize)>> = HashMap::new();
+    for (gid, grp) in by_vidx {
         let seen_offs: BTreeSet<usize> = grp.writes.iter().map(|&wi| sm0_writes[wi].off).collect();
         if seen_offs.len() != grp.writes.len() || seen_offs.len() != attr_count {
             return None;
@@ -381,8 +391,25 @@ pub(super) fn validate_vidx_groups<'a>(
         {
             return None;
         }
-        first_def_line.insert(first_i, v_idx.as_str());
-        last_write_line.insert(last_i, v_idx.as_str());
+        if first_def_line.insert(first_i, gid.as_str()).is_some()
+            || last_write_line
+                .insert(last_i, (gid.as_str(), grp.v_idx.as_str()))
+                .is_some()
+        {
+            return None;
+        }
+        spans_by_vidx
+            .entry(grp.v_idx.as_str())
+            .or_default()
+            .push((first_i, last_i));
+    }
+    for mut spans in spans_by_vidx.into_values() {
+        if spans.len() > 1 {
+            spans.sort_unstable();
+            if spans.windows(2).any(|w| w[0].1 >= w[1].0) {
+                return None;
+            }
+        }
     }
     Some((first_def_line, last_write_line))
 }

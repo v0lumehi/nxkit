@@ -4,7 +4,7 @@ use super::*;
 use crate::detail::FrameDetail;
 use crate::framedump::{FrameDump, GpuTexDump};
 use crate::snapshot::Snapshot;
-use nxkit_metal::{GuestSpace, Texture};
+use nxkit_metal::{DebugBlitter, Storage, Texture, TextureDesc};
 use nxkit_nvn::frame::Frame;
 use nxkit_nvn::passes::PassPlan;
 
@@ -75,6 +75,23 @@ pub(crate) fn diff_guest_chunks(space: &GuestSpace, chunks: &[(u64, Vec<u8>)]) -
     dirty
 }
 
+fn desc_matches(a: &TextureDesc, b: &TextureDesc, a_samples: u32, b_samples: u32) -> bool {
+    a.format == b.format
+        && a.kind == b.kind
+        && a.width == b.width
+        && a.height == b.height
+        && a.depth == b.depth
+        && a.mip_levels == b.mip_levels
+        && a.array_layers == b.array_layers
+        && a_samples == b_samples
+}
+
+/// Pre-staged immutable GPU copies of dumped seed textures overwritten during replay.
+pub(crate) struct ReplaySeedCache {
+    blitter: Option<DebugBlitter>,
+    backups: Vec<(TexId, Texture)>,
+}
+
 impl Gpu {
     /// Restores dumped guest memory chunks, resets mutable texture/copyback state, and seeds dumped GPU textures.
     ///
@@ -113,6 +130,157 @@ impl Gpu {
         );
         Ok(())
     }
+    /// Pre-staged immutable GPU backups of dumped seed textures touched by `dirty` writes for zero-CPU-upload resets.
+    pub(crate) fn prepare_replay_seed_cache(
+        &mut self,
+        pools: &Arc<GuestPools>,
+        dump: &FrameDump,
+        scale: f32,
+        dirty: &[TexId],
+        dirty_chunks: &[usize],
+    ) -> std::result::Result<ReplaySeedCache, String> {
+        let mut dirty_set: FastSet<TexId> = dirty.iter().copied().collect();
+        let mut dirty_bids = dirty_set.clone();
+        for &id in dirty {
+            if let Some(res) = self.store.get(id) {
+                dirty_bids.insert(res.barrier_id);
+            }
+        }
+        self.replay_reset(pools, dump, scale, Some(dirty), Some(dirty_chunks))?;
+        for &id in dirty {
+            dirty_set.insert(id);
+            if let Some(res) = self.store.get(id) {
+                dirty_bids.insert(res.barrier_id);
+            }
+        }
+        let blitter = DebugBlitter::new(&self.ctx);
+        let mut backups = Vec::new();
+        let mut pairs_tex: Vec<(TexId, Texture, Texture)> = Vec::new();
+        let mut backup_bytes = 0u64;
+        if blitter.is_some() {
+            for (gt, bytes) in dump.gpu_textures.iter().map(|gt| {
+                let b: u64 = gt.slices.iter().map(|(_, _, s)| s.len() as u64).sum();
+                (gt, b)
+            }) {
+                let Some(live) = self.store.get(gt.id) else {
+                    continue;
+                };
+                if !dirty_set.contains(&gt.id) && !dirty_bids.contains(&live.barrier_id) {
+                    continue;
+                }
+                let sd = live.tex.desc();
+                if sd.storage == Storage::Memoryless || sd.format.is_depth() {
+                    continue;
+                }
+                let backup_desc = TextureDesc {
+                    storage: Storage::Private,
+                    shader_read: true,
+                    shader_write: false,
+                    render_target: false,
+                    allow_views: false,
+                    shader_atomic: false,
+                    ..sd
+                };
+                let samples = live.tex.sample_count();
+                let backup = if samples > 1 {
+                    Texture::new_multisample(&self.ctx, backup_desc, samples)
+                } else {
+                    Texture::new(&self.ctx, backup_desc)
+                };
+                let Ok(backup) = backup else {
+                    continue;
+                };
+                backup_bytes += bytes;
+                pairs_tex.push((gt.id, live.tex.clone(), backup));
+            }
+        }
+        if let Some(ref b) = blitter
+            && !pairs_tex.is_empty()
+        {
+            let pairs: Vec<(&Texture, &Texture)> =
+                pairs_tex.iter().map(|(_, src, dst)| (src, dst)).collect();
+            let copied = b.copy_textures(&pairs);
+            debug_assert_eq!(copied, pairs.len());
+            backups = pairs_tex
+                .into_iter()
+                .map(|(id, _, dst)| (id, dst))
+                .collect();
+        }
+        if crate::diag("hitch") {
+            eprintln!(
+                "DIAG hitch replay seed_cache backups={}/{} ({:.2}MiB)",
+                backups.len(),
+                dump.gpu_textures.len(),
+                backup_bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+        Ok(ReplaySeedCache { blitter, backups })
+    }
+
+    /// Fast per-iteration replay reset that restores pre-staged GPU seed backups with a single GPU blit pass.
+    pub(crate) fn replay_reset_fast(
+        &mut self,
+        pools: &Arc<GuestPools>,
+        dump: &FrameDump,
+        scale: f32,
+        dirty: &[TexId],
+        dirty_chunks: &[usize],
+        cache: &ReplaySeedCache,
+    ) -> std::result::Result<(), String> {
+        write_guest_chunk_indices(&self.guest, &dump.chunks, Some(dirty_chunks))?;
+        let mut live_match: FastMap<TexId, bool> =
+            FastMap::with_capacity_and_hasher(cache.backups.len(), Default::default());
+        for (id, backup) in &cache.backups {
+            let matches = self.store.get(*id).is_some_and(|live| {
+                desc_matches(
+                    &backup.desc(),
+                    &live.tex.desc(),
+                    backup.sample_count(),
+                    live.tex.sample_count(),
+                )
+            });
+            live_match.insert(*id, matches);
+            if !matches {
+                self.store.invalidate(*id);
+            }
+        }
+        for &id in dirty {
+            let backed_match = live_match.get(&id).copied().unwrap_or(false)
+                || self
+                    .store
+                    .get(id)
+                    .is_some_and(|r| live_match.get(&r.barrier_id).copied().unwrap_or(false));
+            if backed_match {
+                continue;
+            }
+            self.store.invalidate(id);
+        }
+        if let Some(ref blitter) = cache.blitter
+            && !cache.backups.is_empty()
+        {
+            let pairs: Vec<(&Texture, &Texture)> = cache
+                .backups
+                .iter()
+                .filter(|(id, _)| live_match.get(id).copied().unwrap_or(false))
+                .filter_map(|(id, backup)| self.store.get(*id).map(|live| (backup, &live.tex)))
+                .collect();
+            let _ = blitter.copy_textures(&pairs);
+        }
+        self.copyback = crate::copyback::CopyBack::default();
+        self.pool_release();
+        self.replay_seed_textures(
+            pools,
+            &dump.frame,
+            &dump.plan,
+            &dump.snapshot,
+            &dump.detail,
+            scale,
+            &dump.gpu_textures,
+            true,
+        );
+        Ok(())
+    }
+
     /// Ensures all dumped GPU textures exist with the exact `Use` flags expected by `encode_frame`, uploads all slices
     /// in a single batched blit command buffer, and clears `fresh` so `encode_frame` keeps the seeded pixels.
     #[allow(clippy::too_many_arguments)]

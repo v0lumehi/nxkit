@@ -1,5 +1,7 @@
 //! Diagnostic image readback and replay seeding helpers for [`Texture`].
 
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLDevice, MTLOrigin, MTLResourceOptions, MTLSize,
@@ -168,5 +170,91 @@ impl Texture {
         cb.waitUntilCompleted();
         drop(staging);
         count
+    }
+}
+
+/// Reusable GPU blit helper for copying seeded replay textures without recreating a command queue per frame.
+pub struct DebugBlitter {
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+}
+
+impl DebugBlitter {
+    /// Creates a reusable blit queue on `ctx`.
+    pub fn new(ctx: &Context) -> Option<Self> {
+        let queue = ctx.device().newCommandQueue()?;
+        Some(Self { queue })
+    }
+
+    /// Copies all mip levels and slices from `src` to `dst` for every compatible pair in `pairs` inside one
+    /// committed command buffer, returning the number of texture pairs encoded.
+    pub fn copy_textures(&self, pairs: &[(&Texture, &Texture)]) -> usize {
+        if pairs.is_empty() {
+            return 0;
+        }
+        let Some(cb) = self.queue.commandBuffer() else {
+            return 0;
+        };
+        let Some(enc) = cb.blitCommandEncoder() else {
+            return 0;
+        };
+        let mut count = 0usize;
+        for &(src, dst) in pairs {
+            let sd = src.inner.desc;
+            let dd = dst.inner.desc;
+            if sd.format != dd.format
+                || sd.kind != dd.kind
+                || sd.width != dd.width
+                || sd.height != dd.height
+                || sd.depth != dd.depth
+                || sd.mip_levels != dd.mip_levels
+                || sd.array_layers != dd.array_layers
+                || src.inner.samples != dst.inner.samples
+                || sd.storage == Storage::Memoryless
+                || dd.storage == Storage::Memoryless
+            {
+                continue;
+            }
+            // SAFETY: Both textures have matching dimensions, formats, mip levels, array slices, sample counts, and
+            // non-memoryless backing storage (verified above), and `cb.waitUntilCompleted()` completes before return.
+            unsafe {
+                enc.copyFromTexture_toTexture(&src.inner.raw, &dst.inner.raw);
+            }
+            count += 1;
+        }
+        enc.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Format;
+    use crate::texture::TextureDesc;
+
+    #[test]
+    fn debug_blitter_copies_2d_texture() {
+        let Ok(ctx) = Context::system_default() else {
+            return;
+        };
+        let Some(blitter) = DebugBlitter::new(&ctx) else {
+            return;
+        };
+        let desc = TextureDesc {
+            shader_read: true,
+            shader_write: true,
+            render_target: true,
+            storage: Storage::Private,
+            ..TextureDesc::render_target_2d(4, 4, Format::Rgba8Unorm)
+        };
+        let src = Texture::new(&ctx, desc).unwrap();
+        let dst = Texture::new(&ctx, desc).unwrap();
+        let pixels: Vec<u8> = (0..4 * 4 * 4).map(|i| (i as u8).wrapping_mul(17)).collect();
+        src.debug_write_image(&ctx, 0, 0, &pixels).unwrap();
+        assert_eq!(blitter.copy_textures(&[(&src, &dst)]), 1);
+        let readback = dst.debug_read_image(&ctx, 0, 0).unwrap();
+        assert_eq!(readback, pixels);
     }
 }

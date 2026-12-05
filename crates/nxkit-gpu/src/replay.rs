@@ -287,6 +287,8 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
 
     let mut pipeline_builds = warm_report.stats.pipeline_builds;
     let mut dirty = warm_report.gpu_wrote;
+    let seed_cache = gpu.prepare_replay_seed_cache(&pools, &dump, scale, &dirty, &dirty_chunks)?;
+    let mut reset_ms = Vec::with_capacity(iters);
     let mut encode_ms = Vec::with_capacity(iters);
     let mut gpu_ms = Vec::with_capacity(iters);
     let mut upscale_ms = Vec::with_capacity(iters);
@@ -295,8 +297,12 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
     let mut last_deswizzled = 0usize;
     let mut last_kinds = crate::stats::KindStats::default();
 
-    for _ in 0..iters {
-        gpu.replay_reset(&pools, &dump, scale, Some(&dirty), Some(&dirty_chunks))?;
+    for iter in 0..iters {
+        if iter > 0 {
+            let t_reset = Instant::now();
+            gpu.replay_reset_fast(&pools, &dump, scale, &dirty, &dirty_chunks, &seed_cache)?;
+            reset_ms.push(t_reset.elapsed().as_secs_f64() * 1000.0);
+        }
         let t0 = Instant::now();
         let report = gpu
             .encode_frame(
@@ -325,6 +331,9 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         last_kinds = report.stats.kinds;
         pipeline_builds += report.stats.pipeline_builds;
         dirty = report.gpu_wrote;
+    }
+    if crate::diag("hitch") {
+        eprintln!("DIAG hitch replay reset_ms_median={:.2}", median(&reset_ms));
     }
     crate::passprof::flush();
     if crate::diag("mesh") && !last_kinds.is_empty() {

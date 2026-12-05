@@ -23,6 +23,7 @@ mod desc;
 mod io_surface;
 mod linear;
 
+pub use debug::DebugBlitter;
 pub use linear::InPlaceRefusal;
 
 struct Inner {

@@ -148,7 +148,8 @@ pub use stats::{
 pub use table::ArgumentTable;
 pub use temporal::{TemporalDesc, TemporalFrame, TemporalUpscaler};
 pub use texture::{
-    InPlaceRefusal, Storage, Texture, TextureDesc, TextureKind, TextureRegion, ViewDesc,
+    DebugBlitter, InPlaceRefusal, Storage, Texture, TextureDesc, TextureKind, TextureRegion,
+    ViewDesc,
 };
 pub use timestamp::TimestampHeap;
 pub use upscale::{SpatialUpscaler, UpscaleDesc};

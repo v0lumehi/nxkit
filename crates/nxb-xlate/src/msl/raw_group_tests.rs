@@ -50,7 +50,12 @@ fn msl(offsets: &[u64]) -> String {
 fn helpers(m: &str) -> Vec<(String, usize, String)> {
     let mut v = Vec::new();
     let mut rest = m;
-    for prefix in ["\ninline __attribute__((always_inline)) int fn", "\nint fn"] {
+    for prefix in [
+        "\nstatic inline __attribute__((always_inline)) int fn",
+        "\ninline __attribute__((always_inline)) int fn",
+        "\nstatic int fn",
+        "\nint fn",
+    ] {
         rest = m;
         while let Some(at) = rest.find(prefix) {
             let def = &rest[at + 1..];

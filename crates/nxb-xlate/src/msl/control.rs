@@ -10,6 +10,11 @@ use std::collections::BTreeSet;
 impl Em<'_> {
     /// The signature parameters of a helper function: its arguments and the shared parameters.
     pub fn signature(&self, i: usize) -> R<String> {
+        self.signature_inline(i, false)
+    }
+
+    /// Signature of helper function `i`, forcing `always_inline` when `force_inline` is set.
+    pub(super) fn signature_inline(&self, i: usize, force_inline: bool) -> R<String> {
         let f = self.info.functions.get(i).ok_or("unknown function")?;
         let by_val = super::gmem_raw::by_value_inputs(self.info, i);
         let in_len = f.in_arguments.len();
@@ -27,13 +32,13 @@ impl Em<'_> {
             }
         }
         let helper = super::hmma::is_helper(self, i);
-        let always_inline = helper || super::gmem_raw::is_always_inline(self, i);
+        let always_inline = helper || force_inline || super::gmem_raw::is_always_inline(self, i);
         if helper {
             ps.push(super::hmma::PARAMS.to_string());
         }
         ps.extend(self.shared.params.iter().map(|(d, _)| d.clone()));
         Ok(format!(
-            "{}{} fn{i}({})",
+            "static {}{} fn{i}({})",
             if always_inline {
                 "inline __attribute__((always_inline)) "
             } else {
@@ -227,5 +232,59 @@ impl Em<'_> {
         let v = self.get(var_type, src)?;
         self.line(&format!("{name} = {};", v.s));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::args::Res;
+    use super::super::emit::{Em, Options, Shader, Shared};
+    use super::super::io::Plan;
+    use super::super::library::helper_functions;
+    use crate::ir::agg::AggType;
+    use crate::props::Props;
+    use crate::structured::ast::{Ast, BlockType};
+    use crate::structured::{StructFunction, StructInfo};
+
+    #[test]
+    fn small_helpers_inline_and_all_helpers_are_static() {
+        let mut ast = Ast::default();
+        let b0 = ast.new_block(BlockType::Main, None);
+        let b1 = ast.new_block(BlockType::Main, None);
+        let b2 = ast.new_block(BlockType::Main, None);
+        let mk_fn = |name: &str, block| StructFunction {
+            main_block: block,
+            name: name.into(),
+            return_type: AggType::VOID,
+            in_arguments: Vec::new(),
+            out_arguments: Vec::new(),
+            locals: Vec::new(),
+        };
+        let info = StructInfo {
+            ast,
+            functions: vec![mk_fn("main0", b0), mk_fn("fn1", b1), mk_fn("fn2", b2)],
+            helper_functions_mask: 0,
+            io_definitions: Vec::new(),
+        };
+        let (props, res, opt, shared, plan) = (
+            Props::default(),
+            Res::default(),
+            Options::default(),
+            Shared::default(),
+            Plan::default(),
+        );
+        let em = Em::new(&info, &props, &res, &opt, &shared, &plan, Shader::Compute);
+        let small = "    return;\n".to_string();
+        let large = "    return;\n".repeat(40);
+        let msl = helper_functions(&em, &[String::new(), small, large]).expect("helpers");
+        assert!(
+            msl.contains("static inline __attribute__((always_inline)) void fn1("),
+            "{msl}"
+        );
+        assert!(msl.contains("static void fn2("), "{msl}");
+        assert!(
+            !msl.contains("inline __attribute__((always_inline)) void fn2("),
+            "{msl}"
+        );
     }
 }

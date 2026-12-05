@@ -412,12 +412,16 @@ fn assemble(
     Ok(msl)
 }
 
+/// Maximum newline count in a helper body for automatic `always_inline` when acyclic.
+const SMALL_HELPER_LINES: usize = 35;
+
 /// The helper functions `fn1` and up, each one after the functions it calls. The own front end rejects
 /// prototypes, so they are written only when the calls form a cycle, and then for every helper in index order.
 pub(crate) fn helper_functions(em: &Em<'_>, bodies: &[String]) -> R<String> {
     let mut t = String::new();
     let order = callee_order_with(bodies, |i| super::gmem_raw::slow_callee(em, i));
-    if order.is_none() {
+    let acyclic = order.is_some();
+    if !acyclic {
         for i in 1..bodies.len() {
             let _ = writeln!(t, "{};", em.signature(i)?);
         }
@@ -432,7 +436,8 @@ pub(crate) fn helper_functions(em: &Em<'_>, bodies: &[String]) -> R<String> {
             t.push_str(&split);
             continue;
         }
-        let _ = write!(t, "{}\n{{\n{b}}}\n", em.signature(i)?);
+        let small = acyclic && b.bytes().filter(|&c| c == b'\n').count() <= SMALL_HELPER_LINES;
+        let _ = write!(t, "{}\n{{\n{b}}}\n", em.signature_inline(i, small)?);
     }
     Ok(t)
 }

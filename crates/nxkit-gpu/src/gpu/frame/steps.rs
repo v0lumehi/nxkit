@@ -405,6 +405,7 @@ impl Gpu {
         pools: &Arc<GuestPools>,
         textures: &FastMap<TexId, Res>,
         any_upload: bool,
+        skip_cleared: FastSet<TexId>,
         stats: &mut EncodeStats,
     ) -> Vec<TexId> {
         transfer.begin_frame();
@@ -416,8 +417,10 @@ impl Gpu {
             return Vec::new();
         }
         let mut deswizzled = Vec::new();
-        let mut zeroer =
-            freshzero::Zeroer::new(crate::diag::knob_on(crate::diag::KnobBits::FRESH_ZERO));
+        let mut zeroer = freshzero::Zeroer::with_skip(
+            crate::diag::knob_on(crate::diag::KnobBits::FRESH_ZERO),
+            skip_cleared,
+        );
         let mut scaled_queued = Vec::new();
         for (id, res) in textures {
             let Ok(rec) = view.record(*id) else { continue };

@@ -10,14 +10,96 @@
 //! memoryless is skipped and counted.
 
 use super::*;
+use crate::clearfold::ClearFold;
+use crate::fastmap::{FastMap, FastSet};
+use crate::images::PassImages;
 use nxkit_metal::{
     ArgumentTable, ColorAttachment, DepthAttachment, FormatClass, LoadAction, RenderPassDesc,
     StencilAttachment, Storage, StoreAction, TextureKind, ViewDesc,
 };
+use nxkit_nvn::frame::{Cmd, Frame};
+use nxkit_nvn::passes::{LoadAction as NvnLoad, PassKind, PassPlan, Slot};
+
+/// Barrier IDs whose first touch in the frame is a full colour clear with no prior read, write, copy, or alias.
+pub(super) fn first_use_clears(
+    frame: &Frame,
+    plan: &PassPlan,
+    textures: &FastMap<TexId, Res>,
+    pass_images: &[PassImages],
+    clear_fold: &ClearFold,
+) -> FastSet<TexId> {
+    if !textures
+        .values()
+        .any(|r| r.fresh && TextureStore::is_float_color(r.desc.format))
+    {
+        return FastSet::default();
+    }
+    let bid_of = |id: TexId| textures.get(&id).map_or(id, |r| r.barrier_id);
+    let mut seen: FastSet<TexId> = FastSet::default();
+    let mut cleared: FastSet<TexId> = FastSet::default();
+    for (p_idx, p) in plan.passes.iter().enumerate() {
+        if p.kind == PassKind::Sync || clear_fold.skips(p_idx) {
+            continue;
+        }
+        for &t in plan.reads_of(p) {
+            seen.insert(bid_of(t));
+        }
+        for &t in &plan.all_writes()[p.write_range()] {
+            seen.insert(bid_of(t));
+        }
+        if let Some(imgs) = pass_images.get(p_idx) {
+            for &t in imgs.reads.iter().chain(&imgs.writes) {
+                seen.insert(bid_of(t));
+            }
+        }
+        for cmd_idx in p.cmds.clone() {
+            match frame.cmds.get(cmd_idx as usize) {
+                Some(Cmd::Copy { src, dst }) => {
+                    if let Some(t) = src {
+                        seen.insert(bid_of(*t));
+                    }
+                    if let Some(t) = dst {
+                        seen.insert(bid_of(*t));
+                    }
+                }
+                Some(Cmd::Downsample { src, dst }) => {
+                    seen.insert(bid_of(*src));
+                    seen.insert(bid_of(*dst));
+                }
+                Some(Cmd::Present(t) | Cmd::CpuRead(t)) => {
+                    seen.insert(bid_of(*t));
+                }
+                _ => {}
+            }
+        }
+        if p.kind != PassKind::Render {
+            continue;
+        }
+        for a in plan.attachments_of(p) {
+            let bid = bid_of(a.tex);
+            if !seen.insert(bid) {
+                continue;
+            }
+            if !matches!(a.slot, Slot::Color(_))
+                || (a.load != NvnLoad::Clear && clear_fold.folded_clear(p_idx, a.slot).is_none())
+            {
+                continue;
+            }
+            let single_whole = textures.get(&a.tex).is_some_and(|r| {
+                r.desc.mip_levels <= 1 && r.desc.slice_count() == 1 && r.desc.depth <= 1
+            }) && textures.values().filter(|r| r.barrier_id == bid).count() == 1;
+            if single_whole {
+                cleared.insert(bid);
+            }
+        }
+    }
+    cleared
+}
 
 /// The textures that the zeroer cleared and skipped in one frame.
 pub(super) struct Zeroer {
     all_fresh: bool,
+    skip_cleared: FastSet<TexId>,
     table: Option<ArgumentTable>,
     cleared: u32,
     skipped: u32,
@@ -26,8 +108,14 @@ pub(super) struct Zeroer {
 impl Zeroer {
     /// Zeroes fresh float colour targets by default, or all fresh non-compressed targets when `all_fresh` (`freshzero`).
     pub(super) fn new(all_fresh: bool) -> Self {
+        Self::with_skip(all_fresh, FastSet::default())
+    }
+
+    /// Like [`Zeroer::new`], omitting pre-frame clears for barrier IDs in `skip_cleared` when `!all_fresh`.
+    pub(super) fn with_skip(all_fresh: bool, skip_cleared: FastSet<TexId>) -> Self {
         Self {
             all_fresh,
+            skip_cleared,
             table: None,
             cleared: 0,
             skipped: 0,
@@ -39,6 +127,9 @@ impl Zeroer {
     pub(super) fn zero(&mut self, ctx: &Context, cb: &mut CommandBuffer, res: &Res) -> bool {
         // A texture over guest memory holds the game's bytes: clearing it would clear guest memory.
         if !res.fresh || res.in_place.is_some() {
+            return false;
+        }
+        if !self.all_fresh && self.skip_cleared.contains(&res.barrier_id) {
             return false;
         }
         let d = res.desc;
@@ -254,5 +345,114 @@ mod tests {
             &make_res(Format::Rg11B10Float, true, Storage::Memoryless, true),
             rec
         ));
+    }
+
+    fn make_res_with_mips(id: TexId, mip_levels: u32) -> Res {
+        let mut r = make_res(Format::Rg11B10Float, true, Storage::Private, true);
+        r.barrier_id = id;
+        r.desc.mip_levels = mip_levels;
+        r
+    }
+
+    #[test]
+    fn first_use_clears_skips_clear_first_and_respects_guards() {
+        if Context::system_default().is_err() {
+            return;
+        }
+        use nxkit_nvn::analyse::Analyser;
+        use nxkit_nvn::frame::{DrawState, RtSet, Span};
+
+        let ctx = Context::system_default().unwrap();
+        let nvn_desc = NvnDesc {
+            target: Target::D2,
+            format: 0x25,
+            flags: 0,
+            samples: 0,
+            width: 32,
+            height: 32,
+            depth: 1,
+            levels: 1,
+            stride: 0,
+            packaged_block: None,
+        };
+        let mut table = ResourceTable::new();
+        let t_clear = table
+            .create(nvn_desc, GpuAddr::new(0x1000).unwrap())
+            .unwrap();
+        let t_read_first = table
+            .create(nvn_desc, GpuAddr::new(0x4000).unwrap())
+            .unwrap();
+        let t_mips = table
+            .create(nvn_desc, GpuAddr::new(0x8000).unwrap())
+            .unwrap();
+
+        let rt = |t: TexId| RtSet {
+            color: [Some(t), None, None, None, None, None, None, None],
+            ..RtSet::default()
+        };
+        let draw_plain = Cmd::Draw {
+            state: DrawState {
+                color_write: 1,
+                ..DrawState::default()
+            },
+            reads: Span::default(),
+        };
+        let frame = Frame {
+            cmds: vec![
+                // Pass 0 reads t_read_first before it is cleared in pass 2.
+                Cmd::Dispatch {
+                    reads: Span { start: 0, len: 1 },
+                    writes: Span::default(),
+                },
+                // Pass 1 clears t_clear first.
+                Cmd::SetRenderTargets(rt(t_clear)),
+                Cmd::ClearColor {
+                    slot: 0,
+                    full: true,
+                },
+                draw_plain,
+                // Pass 2 clears t_read_first, but dispatch already touched it.
+                Cmd::SetRenderTargets(rt(t_read_first)),
+                Cmd::ClearColor {
+                    slot: 0,
+                    full: true,
+                },
+                draw_plain,
+                // Pass 3 clears multi-mip t_mips first.
+                Cmd::SetRenderTargets(rt(t_mips)),
+                Cmd::ClearColor {
+                    slot: 0,
+                    full: true,
+                },
+                draw_plain,
+            ],
+            lists: vec![t_read_first],
+            disabled: Vec::new(),
+            counters: Default::default(),
+            gates: Vec::new(),
+            gpu_conds: Vec::new(),
+        };
+        let mut plan = PassPlan::default();
+        Analyser::new().analyse(&frame, &table, &mut plan).unwrap();
+        let mut textures = FastMap::default();
+        textures.insert(t_clear, make_res_with_mips(t_clear, 1));
+        textures.insert(t_read_first, make_res_with_mips(t_read_first, 1));
+        textures.insert(t_mips, make_res_with_mips(t_mips, 4));
+
+        let skip = first_use_clears(&frame, &plan, &textures, &[], &ClearFold::empty());
+        assert!(skip.contains(&t_clear));
+        assert!(!skip.contains(&t_read_first));
+        assert!(!skip.contains(&t_mips));
+
+        let mut ring = nxkit_metal::BatchRing::new(&ctx, 1).unwrap();
+        let mut batch = ring.begin(1).unwrap();
+        let cb = &mut batch.buffers()[0];
+        let mut z = Zeroer::with_skip(false, skip.clone());
+        assert!(!z.zero(&ctx, cb, &textures[&t_clear]));
+        assert!(z.zero(&ctx, cb, &textures[&t_read_first]));
+
+        // `all_fresh` ignores `skip_cleared`.
+        let mut z_all = Zeroer::with_skip(true, skip);
+        assert!(z_all.zero(&ctx, cb, &textures[&t_clear]));
     }
 }

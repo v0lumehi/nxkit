@@ -360,8 +360,9 @@ fn heavy_raw_calls_drop_always_inline_and_mark_slow_noinline_with_constant_map()
         "expected constant address space on read-only gmem_map\n{m}"
     );
     assert!(
-        m.contains("inline __attribute__((always_inline)) void fn"),
-        "expected gmem_map callers to keep always_inline on LoadMultiRawVec4\n{m}"
+        m.contains("static void fn")
+            && !m.contains("inline __attribute__((always_inline)) void fn"),
+        "expected >=16 calls to drop always_inline on LoadMultiRawVec4\n{m}"
     );
     assert!(
         m.contains("__attribute__((noinline)) static uint4 dm_lraw_slow"),
@@ -369,8 +370,9 @@ fn heavy_raw_calls_drop_always_inline_and_mark_slow_noinline_with_constant_map()
     );
     assert!(
         m.contains("__attribute__((noinline)) static dm_gmem_slot dm_gmem_lookup")
-            && m.contains("inline __attribute__((always_inline)) int fn"),
-        "expected shared noinline dm_gmem_lookup + always_inline cached gmem helpers\n{m}"
+            && m.contains("static int fn")
+            && !m.contains("inline __attribute__((always_inline)) int fn"),
+        "expected shared noinline dm_gmem_lookup and static cached gmem helpers under heavy calls\n{m}"
     );
 }
 

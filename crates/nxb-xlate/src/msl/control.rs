@@ -32,7 +32,8 @@ impl Em<'_> {
             }
         }
         let helper = super::hmma::is_helper(self, i);
-        let always_inline = helper || force_inline || super::gmem_raw::is_always_inline(self, i);
+        let always_inline =
+            helper || super::gmem_raw::inline_policy(self, i).unwrap_or(force_inline);
         if helper {
             ps.push(super::hmma::PARAMS.to_string());
         }

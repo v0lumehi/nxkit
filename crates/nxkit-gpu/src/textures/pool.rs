@@ -11,8 +11,8 @@ use nxkit_metal::{Storage, Texture, TextureDesc};
 
 /// Maximum number of idle textures retained in the free pool.
 pub(super) const MAX_FREE_TEXTURES: usize = 256;
-/// Maximum total `allocatedSize` retained in the free pool (512 MiB).
-pub(super) const MAX_FREE_BYTES: u64 = 512 << 20;
+/// Maximum total `allocatedSize` retained in the free pool (1 GiB).
+pub(super) const MAX_FREE_BYTES: u64 = 1024 << 20;
 /// Idle frames before an unused recycled texture is released to reclaim VRAM.
 pub(super) const MAX_IDLE_FRAMES: u64 = 120;
 /// Maximum frames a texture stays in `pending` before giving up and dropping it.

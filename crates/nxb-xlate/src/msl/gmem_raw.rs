@@ -166,18 +166,22 @@ fn heavy_raw_calls(em: &Em<'_>) -> bool {
     calls >= HEAVY_CALL_THRESHOLD
 }
 
-/// True when function `i` should carry `inline __attribute__((always_inline))`.
-pub(super) fn is_always_inline(em: &Em<'_>, i: usize) -> bool {
+/// Explicit inlining policy for raw gmem helpers (`Some(true)` forces `always_inline`, `Some(false)` suppresses it, `None` defers).
+pub(super) fn inline_policy(em: &Em<'_>, i: usize) -> Option<bool> {
+    let kind = classify(em.info, i);
     if has_gmem_map(em.res) {
-        return matches!(
-            classify(em.info, i),
-            Some(RawKind::Vec(..) | RawKind::FastScalar(..) | RawKind::Range | RawKind::SlowScalar)
-        ) || flat_prefix(em, i).is_some();
+        if heavy_raw_calls(em) {
+            return kind.map(|k| matches!(k, RawKind::FastScalar(..)));
+        }
+        if kind.is_some() || flat_prefix(em, i).is_some() {
+            return Some(true);
+        }
+        return None;
     }
-    matches!(
-        classify(em.info, i),
-        Some(RawKind::Vec(..) | RawKind::FastScalar(..))
-    ) && !heavy_raw_calls(em)
+    match kind {
+        Some(RawKind::Vec(..) | RawKind::FastScalar(..)) => Some(!heavy_raw_calls(em)),
+        _ => None,
+    }
 }
 
 fn uses_gmem_cache(em: &Em<'_>, i: usize) -> bool {

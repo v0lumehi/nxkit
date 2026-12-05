@@ -51,6 +51,13 @@ pub(super) fn run_prefix(
     if inp.last_done {
         barriers.clear_completed();
     }
+    let skip_cleared = super::freshzero::first_use_clears(
+        inp.frame,
+        inp.plan,
+        inp.textures,
+        inp.pass_images,
+        inp.clear_fold,
+    );
     let deswizzled = Gpu::upload_textures_with(
         inp.ctx,
         inp.guest,
@@ -64,6 +71,7 @@ pub(super) fn run_prefix(
         inp.pools,
         inp.textures,
         inp.any_upload,
+        skip_cleared,
         stats,
     );
     let mut aliases: FastMap<TexId, TexId> = FastMap::default();

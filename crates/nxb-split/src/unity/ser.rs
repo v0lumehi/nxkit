@@ -201,10 +201,11 @@ fn read(r: &mut Rd<'_>, n: &Node) -> R<Val> {
     Ok(v)
 }
 
-/// A serialized file's tables: (little-endian, data offset, [(class, type hash, tree)], [(path ID, start, size, type index)]).
+/// A serialized file's tables: (little-endian, data offset, Unity version, [(class, type hash, tree)], [(path ID, start, size, type index)]).
 type Tables = (
     bool,
     usize,
+    String,
     Vec<(i32, [u8; 16], Option<Arc<Node>>)>,
     Vec<(i64, usize, usize, usize)>,
 );
@@ -258,7 +259,7 @@ fn tables(
         p += 28;
     }
     let mut r = Rd { d, p, le };
-    let (_, np) = cstr(d, r.p)?;
+    let (unity_ver, np) = cstr(d, r.p)?;
     r.p = np;
     r.i32()?;
     let tt = r.n(1)? != 0;
@@ -352,7 +353,7 @@ fn tables(
         let (size, ti) = (r.n(4)? as usize, r.i32()?);
         objs.push((pid, start, size, ti.max(0) as usize));
     }
-    Ok((le, doff, tlist, objs))
+    Ok((le, doff, unity_ver, tlist, objs))
 }
 
 /// `serialized_objects`: (class ID, path ID, object) of the wanted classes.`NoTree` (a `Red` naming it) when a class has no tree.
@@ -362,7 +363,7 @@ pub fn objects(
     want: &[i32],
     trees: Option<&mut Trees>,
 ) -> R<Vec<(i32, i64, Val)>> {
-    let (le, doff, tlist, objs) = tables(d, common, Some(want), trees)?;
+    let (le, doff, unity_ver, tlist, objs) = tables(d, common, Some(want), trees)?;
     let mut out = Vec::new();
     for (pid, start, size, ti) in objs {
         let (cid, h, root) = tlist
@@ -372,7 +373,7 @@ pub fn objects(
             continue;
         }
         let Some(root) = root else {
-            return Err(no_tree(*cid, h));
+            return Err(no_tree(*cid, h, &unity_ver));
         };
         let mut o = Rd {
             d: sl(d, doff + start, doff + start + size),
@@ -388,10 +389,15 @@ pub fn objects(
 pub const NO_TREE: &str = "NoTree: ";
 
 /// `NoTree`: the class has no type tree and none to borrow.
-pub fn no_tree(cid: i32, h: &[u8; 16]) -> SplitError {
+pub fn no_tree(cid: i32, h: &[u8; 16], unity_ver: &str) -> SplitError {
     let hx: String = h.iter().map(|b| format!("{b:02x}")).collect();
+    let ver = if unity_ver.is_empty() {
+        String::new()
+    } else {
+        format!(", Unity {unity_ver}")
+    };
     SplitError::Red(format!(
-        "{NO_TREE}class {cid} (type hash {hx}) has no type tree available"
+        "{NO_TREE}class {cid} (type hash {hx}{ver}) has no type tree available"
     ))
 }
 
@@ -402,7 +408,7 @@ pub fn is_no_tree(e: &SplitError) -> bool {
 
 /// `text_assets`: (name, script bytes) of the TextAsset objects, read without a type tree.
 pub fn text_assets(d: &[u8], common: &HashMap<u32, String>) -> R<Vec<(String, Vec<u8>)>> {
-    let (le, doff, tlist, objs) = tables(d, common, Some(&[49]), None)?;
+    let (le, doff, _, tlist, objs) = tables(d, common, Some(&[49]), None)?;
     let mut out = Vec::new();
     for (_pid, start, size, ti) in objs {
         if tlist

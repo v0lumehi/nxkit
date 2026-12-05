@@ -278,6 +278,7 @@ fn scan_whole(
         ) {
             Err(e) if crate::unity::ser::is_no_tree(&e) => Ok(Some(FileResult {
                 defer: true,
+                defer_reason: Some(e.to_string()),
                 ..FileResult::default()
             })),
             Err(e) => Err(e),

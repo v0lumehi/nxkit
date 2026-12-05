@@ -138,3 +138,65 @@ fn unity_files_match_the_reference() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+#[test]
+fn missing_unity_type_tree_reports_version_class_and_hash() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/");
+    let main = std::fs::read(format!("{dir}un_main.bin")).unwrap();
+    let common = nxb_split::unity::bundle::common_strings(&main).unwrap();
+
+    // Minimal serialized file (v19, little-endian, tt=false) with one class 48 object and no type tree.
+    let mut ser = Vec::new();
+    ser.extend_from_slice(&0u32.to_be_bytes()); // metadata size
+    ser.extend_from_slice(&0u32.to_be_bytes()); // file size
+    ser.extend_from_slice(&19u32.to_be_bytes()); // format version 19
+    ser.extend_from_slice(&0u32.to_be_bytes()); // data offset (patched below)
+    ser.extend_from_slice(&[0u8, 0, 0, 0]); // little endian
+    ser.extend_from_slice(b"2017.4.40f1\0"); // unity version
+    ser.extend_from_slice(&0i32.to_le_bytes()); // target platform
+    ser.push(0); // tt = false
+    ser.extend_from_slice(&1i32.to_le_bytes()); // 1 type
+    ser.extend_from_slice(&48i32.to_le_bytes()); // class ID 48 (Shader)
+    ser.push(0); // stripped
+    ser.extend_from_slice(&(-1i16).to_le_bytes()); // script type index
+    let hash = [
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc,
+        0xfe,
+    ];
+    ser.extend_from_slice(&hash);
+    ser.extend_from_slice(&1i32.to_le_bytes()); // 1 object
+    while ser.len() % 4 != 0 {
+        ser.push(0);
+    }
+    ser.extend_from_slice(&1i64.to_le_bytes()); // path ID
+    ser.extend_from_slice(&0u32.to_le_bytes()); // start
+    ser.extend_from_slice(&0u32.to_le_bytes()); // size
+    ser.extend_from_slice(&0i32.to_le_bytes()); // type index 0
+    let doff = ser.len() as u32;
+    let msz = doff - 20;
+    let fsz = ser.len() as u32;
+    ser[0..4].copy_from_slice(&msz.to_be_bytes());
+    ser[4..8].copy_from_slice(&fsz.to_be_bytes());
+    ser[12..16].copy_from_slice(&doff.to_be_bytes());
+
+    let env = nxb_split::scanfile::Env {
+        dicts: &nxb_split::zstd::Dicts::new(),
+        common: Some(&common),
+        trees: None,
+    };
+    let res = nxb_split::scanfile::scan_file(
+        &nxb_split::shaders::Profile::default(),
+        &nxb_split::src::Mem(&ser),
+        "/Data/Resources/unity default resources",
+        "Data/Resources/unity default resources",
+        &env,
+        &mut Vec::new(),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(res.defer);
+    let reason = res.defer_reason.unwrap();
+    assert!(reason.contains("class 48"));
+    assert!(reason.contains("0123456789abcdef1032547698badcfe"));
+    assert!(reason.contains("Unity 2017.4.40f1"));
+}

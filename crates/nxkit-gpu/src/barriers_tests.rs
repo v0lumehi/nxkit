@@ -226,6 +226,7 @@ fn a_render_pass_holds_its_vertex_stage_only_when_a_vertex_shader_samples() {
         pre_frag_fallback: false,
         mesh_fallback: false,
         mesh_samples: false,
+        ..Default::default()
     };
     let barriers = state.plan(
         &frame,
@@ -288,6 +289,7 @@ fn a_render_pass_holds_its_vertex_stage_only_when_a_vertex_shader_samples() {
         pre_frag_fallback: false,
         mesh_fallback: false,
         mesh_samples: false,
+        ..Default::default()
     };
     let barriers = state.plan(
         &frame,
@@ -555,6 +557,7 @@ fn mesh_reads_do_not_stall_on_vertex_pool_fallback() {
         pre_frag_fallback: true,
         mesh_fallback: false,
         mesh_samples: true,
+        ..Default::default()
     };
     let barriers = state.plan(
         &frame,

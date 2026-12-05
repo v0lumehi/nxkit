@@ -450,6 +450,7 @@ impl Gpu {
                         reads_scratch,
                         |ord| native_range.is_some_and(|(lo, hi)| (lo..=hi).contains(&ord)),
                     );
+                    reads_scratch.set_tex_kinds(textures);
                     nanos(t, Instant::now())
                 },
             );

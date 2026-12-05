@@ -335,3 +335,101 @@ fn render_pass_splits_pre_frag_and_frag_reads_and_ignores_sticky_unbound() {
     assert!(!m.pre_frag_fallback);
     assert!(!m.mesh_samples);
 }
+
+#[test]
+fn d2array_tex_pool_excludes_d2_rts_and_includes_d2array_and_unknown_in_pre_reads() {
+    use nxkit_metal::TextureKind;
+    use nxkit_nvn::passes::{Boundary, Pass};
+
+    let mut rec = nxkit_nvn::frame::CmdStream::new();
+    let reads_span = rec.push_list(&[TexId(0), TexId(1), TexId(2)]);
+    rec.cmds.push(Cmd::Draw {
+        state: nxkit_nvn::frame::DrawState::default(),
+        reads: reads_span,
+    });
+    let mut frame = Frame::default();
+    frame.append(&rec);
+    // TexId(0) = D2 RT, TexId(1) = D2Array, TexId(2) = unrealized (unknown)
+    let plan = PassPlan::from_parts(
+        vec![Pass::from_parts(
+            PassKind::Render,
+            Boundary::Start,
+            0..1,
+            0..0,
+            0..3,
+            0..0,
+        )],
+        Vec::new(),
+        vec![TexId(0), TexId(1), TexId(2)],
+        Vec::new(),
+        Default::default(),
+    );
+
+    let mut scratch = ReadsScratch::default();
+    scratch
+        .tex_kinds
+        .insert(TexId(0), texture_kind_bit(TextureKind::D2));
+    scratch
+        .tex_kinds
+        .insert(TexId(1), texture_kind_bit(TextureKind::D2Array));
+
+    // VS has D2Array-only tex_pool; FS has explicit Tex slot (no pool); Cube/Unknown also tested below.
+    let vs_pool = Bind {
+        dim: Some(TextureKind::D2Array),
+        ..tex_bind(0, BindKind::TexPool)
+    };
+    let vs_decl = StageTexDecl::from_binds(&[vs_pool], true, true);
+    assert_eq!(vs_decl.pool_kinds, texture_kind_bit(TextureKind::D2Array));
+
+    scratch.passes.push(PassReadMeta {
+        pre_frag_fallback: true,
+        pre_frag_pool_kinds: vs_decl.pool_kinds,
+        ..Default::default()
+    });
+    let mut state = crate::barriers::BarrierState::default();
+    state.seed(TexId(0), nxkit_metal::Stages::FRAGMENT);
+    state.seed(TexId(1), nxkit_metal::Stages::FRAGMENT);
+    state.seed(TexId(2), nxkit_metal::Stages::FRAGMENT);
+    let mut t = crate::barriers::Touch::default();
+    crate::barriers::touch::touch_into_seen(
+        &mut t,
+        None,
+        None,
+        None,
+        &frame,
+        &plan,
+        &plan.passes[0],
+        &crate::clearfold::ClearFold::empty(),
+        0,
+        Some(&scratch),
+        &[],
+        &[],
+    );
+    assert!(
+        !t.pre_reads.contains(&TexId(0)),
+        "D2 RT must be filtered out of D2Array VS tex_pool pre_reads"
+    );
+    assert!(
+        t.pre_reads.contains(&TexId(1)),
+        "D2Array texture must remain in D2Array VS tex_pool pre_reads"
+    );
+    assert!(
+        t.pre_reads.contains(&TexId(2)),
+        "unrealized texture must conservatively stay in pre_reads"
+    );
+    // Cube tex_pool includes D2Array backing (`describe.rs:83`), and Failed/unknown uses POOL_KIND_ALL.
+    let cube_decl = StageTexDecl::from_binds(
+        &[Bind {
+            dim: Some(TextureKind::Cube),
+            ..tex_bind(0, BindKind::TexPool)
+        }],
+        true,
+        true,
+    );
+    assert_ne!(
+        cube_decl.pool_kinds & texture_kind_bit(TextureKind::D2Array),
+        0
+    );
+    let unk_decl = StageTexDecl::from_binds(&[tex_bind(0, BindKind::TexPool)], true, true);
+    assert_eq!(unk_decl.pool_kinds, POOL_KIND_ALL);
+}

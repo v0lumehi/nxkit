@@ -24,8 +24,8 @@ use crate::programs::BindKind;
 use crate::programs::Programs;
 #[cfg(test)]
 pub(crate) use decls::StageTexDecl;
-pub(crate) use decls::TexDecls;
-use decls::{ComboTexInfo, StageSlot};
+use decls::{ComboTexInfo, StageSlot, build_combo};
+pub(crate) use decls::{POOL_KIND_ALL, TexDecls, texture_kind_bit};
 
 const SEEN_DRAWS_LEN: usize = 1024;
 const FRAG_SLOTS: usize = 512;
@@ -52,6 +52,12 @@ pub(crate) struct PassReadMeta {
     pub(crate) pre_frag_fallback: bool,
     /// True when `barriers.rs` must also treat `PassPlan::reads_of(p)` as task/mesh-stage reads.
     pub(crate) mesh_fallback: bool,
+    /// Backing [`nxkit_metal::TextureKind`] bitmask for fragment/compute `tex_pool` fallback (`0` = none or `ALL`).
+    pub(crate) frag_pool_kinds: u8,
+    /// Backing [`nxkit_metal::TextureKind`] bitmask for vertex `tex_pool` fallback (`0` = none or `ALL`).
+    pub(crate) pre_frag_pool_kinds: u8,
+    /// Backing [`nxkit_metal::TextureKind`] bitmask for task/mesh `tex_pool` fallback (`0` = none or `ALL`).
+    pub(crate) mesh_pool_kinds: u8,
     /// True when a `Task` or `Mesh` stage declares any texture/image/pool access or falls back.
     pub(crate) mesh_samples: bool,
 }
@@ -62,6 +68,8 @@ pub(crate) struct ReadsScratch {
     pub(crate) passes: Vec<PassReadMeta>,
     /// Flat backing storage for all per-pass fragment/compute, vertex, and task/mesh `TexId` slices.
     pub(crate) flat_reads: Vec<TexId>,
+    /// Backing [`nxkit_metal::TextureKind`] bit per `TexId` for filtering `tex_pool` fallbacks in `touch.rs`.
+    pub(crate) tex_kinds: FastMap<TexId, u8>,
     pre_buf: Vec<TexId>,
     mesh_buf: Vec<TexId>,
     idx_map: FastMap<(usize, bool), StageSlot>,
@@ -81,6 +89,7 @@ impl Default for ReadsScratch {
         Self {
             passes: Vec::new(),
             flat_reads: Vec::new(),
+            tex_kinds: FastMap::default(),
             pre_buf: Vec::new(),
             mesh_buf: Vec::new(),
             idx_map: FastMap::default(),
@@ -105,6 +114,21 @@ enum ReadBucket {
 }
 
 impl ReadsScratch {
+    /// Populates `tex_kinds` from the realized frame texture map for `TextureKind`-filtered `tex_pool` fallbacks.
+    pub(crate) fn set_tex_kinds(&mut self, textures: &FastMap<TexId, crate::textures::Res>) {
+        self.tex_kinds.clear();
+        self.tex_kinds.reserve(textures.len());
+        for (&id, res) in textures {
+            self.tex_kinds.insert(id, texture_kind_bit(res.desc.kind));
+        }
+    }
+
+    /// Returns whether `id` matches `mask` (returns `true` conservatively when `mask == 0` or `id` is unrealized).
+    #[inline]
+    pub(crate) fn matches_pool_kind(&self, id: TexId, mask: u8) -> bool {
+        mask == 0 || self.tex_kinds.get(&id).is_none_or(|&b| (b & mask) != 0)
+    }
+
     /// Returns metadata for pass `idx` when populated.
     #[inline]
     pub(crate) fn pass(&self, idx: usize) -> Option<&PassReadMeta> {
@@ -245,66 +269,6 @@ fn resolve_binds(
     }
 }
 
-fn build_combo(
-    cache: &mut TexDecls,
-    programs: &Programs,
-    scratch: &mut ReadsScratch,
-    prg: &crate::detail::ProgramRef,
-) -> ComboTexInfo {
-    let stages = [
-        scratch.decl_slot(cache, programs, Some(&prg.vertex), true),
-        scratch.decl_slot(cache, programs, prg.fragment.as_deref(), false),
-        scratch.decl_slot(cache, programs, prg.task.as_deref(), false),
-        scratch.decl_slot(cache, programs, prg.mesh.as_deref(), false),
-    ];
-    let mut info = ComboTexInfo {
-        stages,
-        stage_mask: [0; 4],
-        has_high_mask: 0,
-        use_plan_fallback: false,
-        pre_frag_fallback: false,
-        mesh_fallback: false,
-        mesh_samples: false,
-        any_frag_slots: false,
-        any_pre_slots: false,
-    };
-    for (si, s) in stages.iter().enumerate() {
-        let (is_vs, is_mesh) = (si == 0, si >= 2);
-        let is_pre = is_vs || is_mesh;
-        match *s {
-            StageSlot::Absent => {}
-            StageSlot::Failed => {
-                info.use_plan_fallback = true;
-                info.pre_frag_fallback |= is_vs;
-                info.mesh_fallback |= is_mesh;
-                info.mesh_samples |= is_mesh;
-            }
-            StageSlot::Decl(i) => {
-                let decl = &cache.arena[i];
-                info.stage_mask[si] = decl.slots_mask;
-                if !decl.high_slots.is_empty() {
-                    info.has_high_mask |= 1u8 << si;
-                }
-                if decl.binds_pool {
-                    info.use_plan_fallback = true;
-                    info.pre_frag_fallback |= is_vs;
-                    info.mesh_fallback |= is_mesh;
-                    info.mesh_samples |= is_mesh;
-                }
-                info.mesh_samples |= is_mesh && decl.samples_textures;
-                if decl.slots_mask != 0 || !decl.high_slots.is_empty() {
-                    if is_pre {
-                        info.any_pre_slots = true;
-                    } else {
-                        info.any_frag_slots = true;
-                    }
-                }
-            }
-        }
-    }
-    info
-}
-
 fn collect_render_pass(
     p: &Pass,
     detail: &FrameDetail,
@@ -331,6 +295,9 @@ fn collect_render_pass(
             use_plan_fallback: true,
             pre_frag_fallback: true,
             mesh_fallback: true,
+            frag_pool_kinds: POOL_KIND_ALL,
+            pre_frag_pool_kinds: POOL_KIND_ALL,
+            mesh_pool_kinds: POOL_KIND_ALL,
             mesh_samples: true,
         };
     };
@@ -346,6 +313,7 @@ fn collect_render_pass(
     let mut last_combo: Option<((usize, usize, usize, usize), ComboTexInfo)> = None;
     let (mut use_plan_fallback, mut pre_frag_fallback, mut mesh_fallback, mut mesh_samples) =
         (false, false, false, false);
+    let (mut frag_pool_kinds, mut pre_frag_pool_kinds, mut mesh_pool_kinds) = (0u8, 0u8, 0u8);
 
     for d in draws {
         let ptr = Arc::as_ptr(d) as usize;
@@ -373,7 +341,7 @@ fn collect_render_pass(
             last_combo = Some((combo, cached));
             cached
         } else {
-            let computed = build_combo(cache, programs, scratch, prg);
+            let computed = build_combo(cache, programs, &mut scratch.idx_map, prg);
             scratch.combo_cache.insert(combo, computed);
             last_combo = Some((combo, computed));
             computed
@@ -382,6 +350,9 @@ fn collect_render_pass(
         use_plan_fallback |= info.use_plan_fallback;
         pre_frag_fallback |= info.pre_frag_fallback;
         mesh_fallback |= info.mesh_fallback;
+        frag_pool_kinds |= info.frag_pool_kinds;
+        pre_frag_pool_kinds |= info.pre_frag_pool_kinds;
+        mesh_pool_kinds |= info.mesh_pool_kinds;
         mesh_samples |= info.mesh_samples;
         if d.textures.is_empty() || (!info.any_frag_slots && !info.any_pre_slots) {
             continue;
@@ -392,7 +363,7 @@ fn collect_render_pass(
         }
         prev_tex = tex_slice;
 
-        let filter_frag = !info.use_plan_fallback;
+        let filter_frag = info.frag_pool_kinds == 0;
         let filter_vs = !info.pre_frag_fallback;
         let filter_mesh = !info.mesh_fallback;
         let any_pre = info.any_pre_slots;
@@ -444,6 +415,9 @@ fn collect_render_pass(
         use_plan_fallback,
         pre_frag_fallback,
         mesh_fallback,
+        frag_pool_kinds,
+        pre_frag_pool_kinds,
+        mesh_pool_kinds,
         mesh_samples,
     }
 }
@@ -463,24 +437,29 @@ fn collect_compute_pass(
     let frag_start = scratch.flat_reads.len() as u32;
     let epoch = scratch.next_epoch();
     let mut use_plan_fallback = false;
+    let mut frag_pool_kinds = 0u8;
     for cmd_idx in p.cmds.clone() {
         if !matches!(frame.cmds.get(cmd_idx as usize), Some(Cmd::Dispatch { .. })) {
             continue;
         }
         let Some(ord) = ords.get(cmd_idx as usize).map(|o| o.dispatch) else {
             use_plan_fallback = true;
+            frag_pool_kinds |= POOL_KIND_ALL;
             continue;
         };
         if is_native(ord) {
             use_plan_fallback = true;
+            frag_pool_kinds |= POOL_KIND_ALL;
             continue;
         }
         let Some(dd) = detail.dispatches.get(ord as usize) else {
             use_plan_fallback = true;
+            frag_pool_kinds |= POOL_KIND_ALL;
             continue;
         };
         if dd.program.is_empty() {
             use_plan_fallback = true;
+            frag_pool_kinds |= POOL_KIND_ALL;
             continue;
         }
         let slot = scratch.decl_slot(cache, programs, Some(dd.program.as_str()), false);
@@ -492,8 +471,19 @@ fn collect_compute_pass(
                     }
                 }
             }
+            StageSlot::Decl(i) => {
+                use_plan_fallback = true;
+                let pk = cache.arena[i].pool_kinds;
+                frag_pool_kinds |= if pk == 0 { POOL_KIND_ALL } else { pk };
+                for t in &dd.textures {
+                    if t.stage == Stage::Compute && t.slot >= crate::ubotex::SLOT_BASE {
+                        scratch.resolve(t.handle, handles, ReadBucket::Frag, epoch);
+                    }
+                }
+            }
             _ => {
                 use_plan_fallback = true;
+                frag_pool_kinds |= POOL_KIND_ALL;
                 for t in &dd.textures {
                     if t.stage == Stage::Compute && t.slot >= crate::ubotex::SLOT_BASE {
                         scratch.resolve(t.handle, handles, ReadBucket::Frag, epoch);
@@ -513,6 +503,9 @@ fn collect_compute_pass(
         use_plan_fallback,
         pre_frag_fallback: false,
         mesh_fallback: false,
+        frag_pool_kinds,
+        pre_frag_pool_kinds: 0,
+        mesh_pool_kinds: 0,
         mesh_samples: false,
     }
 }

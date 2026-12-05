@@ -67,8 +67,10 @@ pub(super) fn declared_dim(msl_type: &str) -> Option<nxkit_metal::TextureKind> {
     use nxkit_metal::TextureKind as K;
     let base = msl_type.split('<').next()?.trim();
     Some(match base {
-        "texture2d" | "depth2d" | "texture1d" => K::D2,
-        "texture2d_array" | "depth2d_array" | "texture1d_array" => K::D2Array,
+        "texture2d" | "depth2d" | "texture1d" | "texture2d_ms" => K::D2,
+        "texture2d_array" | "depth2d_array" | "texture1d_array" | "texture2d_ms_array" => {
+            K::D2Array
+        }
         "texturecube" | "depthcube" => K::Cube,
         "texturecube_array" | "depthcube_array" => K::CubeArray,
         "texture3d" => K::D3,

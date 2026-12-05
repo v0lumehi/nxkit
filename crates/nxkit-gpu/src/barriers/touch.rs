@@ -82,6 +82,33 @@ pub(super) fn extend_unique(seen: Option<&mut SeenIds>, dst: &mut Vec<TexId>, sr
 }
 
 #[inline]
+fn extend_pool_unique(
+    seen: Option<&mut SeenIds>,
+    dst: &mut Vec<TexId>,
+    src: &[TexId],
+    pr: &reads::ReadsScratch,
+    pool_kinds: u8,
+) {
+    if pool_kinds == 0 || pool_kinds == reads::POOL_KIND_ALL {
+        extend_unique(seen, dst, src);
+        return;
+    }
+    if let Some(s) = seen {
+        for &id in src {
+            if pr.matches_pool_kind(id, pool_kinds) && s.insert(id, dst) {
+                dst.push(id);
+            }
+        }
+    } else {
+        for &id in src {
+            if pr.matches_pool_kind(id, pool_kinds) && !dst.contains(&id) {
+                dst.push(id);
+            }
+        }
+    }
+}
+
+#[inline]
 fn push_unique(seen: Option<&mut SeenIds>, dst: &mut Vec<TexId>, id: TexId) {
     let add = match seen {
         Some(s) => s.insert(id, dst),
@@ -126,7 +153,20 @@ pub(super) fn touch_into_seen(
     if let Some(pr) = pass_reads
         && let Some(meta) = pr.pass(pass_idx)
     {
-        if meta.pre_frag_fallback || vs_bar {
+        if meta.pre_frag_fallback {
+            extend_pool_unique(
+                seen_pre.as_deref_mut(),
+                &mut out.pre_reads,
+                plan.reads_of(p),
+                pr,
+                if vs_bar { 0 } else { meta.pre_frag_pool_kinds },
+            );
+            extend_unique(
+                seen_pre.as_deref_mut(),
+                &mut out.pre_reads,
+                pr.pre_frag_reads(meta),
+            );
+        } else if vs_bar {
             extend_unique(
                 seen_pre.as_deref_mut(),
                 &mut out.pre_reads,
@@ -137,20 +177,6 @@ pub(super) fn touch_into_seen(
                 &mut out.pre_reads,
                 pr.pre_frag_reads(meta),
             );
-            if vs_bar {
-                extend_unique(
-                    seen_pre.as_deref_mut(),
-                    &mut out.pre_reads,
-                    pr.frag_reads(meta),
-                );
-                if meta.mesh_samples {
-                    extend_unique(
-                        seen_mesh.as_deref_mut(),
-                        &mut out.mesh_reads,
-                        plan.reads_of(p),
-                    );
-                }
-            }
         } else {
             extend_unique(
                 seen_pre.as_deref_mut(),
@@ -158,17 +184,41 @@ pub(super) fn touch_into_seen(
                 pr.pre_frag_reads(meta),
             );
         }
-        if meta.mesh_fallback {
+        if vs_bar {
             extend_unique(
+                seen_pre.as_deref_mut(),
+                &mut out.pre_reads,
+                pr.frag_reads(meta),
+            );
+            if meta.mesh_samples {
+                extend_unique(
+                    seen_mesh.as_deref_mut(),
+                    &mut out.mesh_reads,
+                    plan.reads_of(p),
+                );
+            }
+        }
+        if meta.mesh_fallback {
+            extend_pool_unique(
                 seen_mesh.as_deref_mut(),
                 &mut out.mesh_reads,
                 plan.reads_of(p),
+                pr,
+                meta.mesh_pool_kinds,
             );
         }
         extend_unique(seen_mesh, &mut out.mesh_reads, pr.mesh_reads(meta));
         if !vs_bar {
-            if meta.use_plan_fallback && !meta.pre_frag_fallback && !meta.mesh_fallback {
-                extend_unique(seen_reads.as_deref_mut(), &mut out.reads, plan.reads_of(p));
+            let frag_fb = meta.use_plan_fallback
+                && (meta.frag_pool_kinds != 0 || (!meta.pre_frag_fallback && !meta.mesh_fallback));
+            if frag_fb {
+                extend_pool_unique(
+                    seen_reads.as_deref_mut(),
+                    &mut out.reads,
+                    plan.reads_of(p),
+                    pr,
+                    meta.frag_pool_kinds,
+                );
             }
             extend_unique(
                 seen_reads.as_deref_mut(),

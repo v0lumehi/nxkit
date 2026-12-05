@@ -506,12 +506,13 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
                 .ok_or(Skip::Program)?
                 .saturating_mul(8),
         );
-        let dim = if matches!(kind, BindKind::Tex | BindKind::Img) {
-            b.get("msl_type")
+        let dim = match kind {
+            BindKind::Tex | BindKind::Img => b
+                .get("msl_type")
                 .and_then(Json::as_str)
-                .and_then(declared_dim)
-        } else {
-            None
+                .and_then(declared_dim),
+            BindKind::TexPool => b.get("elem").and_then(Json::as_str).and_then(declared_dim),
+            _ => None,
         };
         let rw = b.get("rw").and_then(Json::as_bool).unwrap_or(true);
         let rscale = match kind {

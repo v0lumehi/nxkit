@@ -1,5 +1,5 @@
 //! Unreal Engine 3 shader caches and packages (`ue3_package`, `ue3_body`, `ue3_shaders` of `shader_split.py`).
-//! Chunk blocks that are not zlib need the game's own Oodle decoder: `Unsupported`.
+//! Compressed chunk blocks support Zlib, LZO1X, LZ4, and the game's own Oodle decoder (`Unsupported` without one).
 
 use crate::SplitError;
 use crate::shaders::{
@@ -61,6 +61,15 @@ pub fn body(d: &[u8], label: &str) -> Result<Vec<u8>, SplitError> {
                     ))
                 })?;
                 out.extend(z);
+            } else if blk.len() >= 3
+                && blk.ends_with(&[0x11, 0x00, 0x00])
+                && let Ok(lzo) = crate::lzo1x::decompress_exact(blk, u)
+            {
+                out.extend(lzo);
+            } else if !matches!(blk.first(), Some(&b) if (b & 0x80) != 0 && (b & 0x3f) == 0x0c)
+                && let Ok(lz4) = crate::lz4::block(blk, u)
+            {
+                out.extend(lz4);
             } else {
                 out.extend(crate::oodle::decode(
                     blk,

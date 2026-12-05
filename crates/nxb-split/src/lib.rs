@@ -16,6 +16,7 @@ pub mod glslc;
 pub mod inflate;
 pub mod jobs;
 pub mod lz4;
+pub mod lzo1x;
 pub mod mgfx;
 pub mod misc;
 pub mod monolith;

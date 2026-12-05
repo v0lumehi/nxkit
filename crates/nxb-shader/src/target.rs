@@ -32,6 +32,18 @@ pub const MAC: TargetConv = TargetConv {
     ],
 };
 
+/// The Mac convention for fragment shaders: fast math without `-fpreserve-invariance`.
+pub const MAC_FRAG: TargetConv = TargetConv {
+    target: Target::Mac,
+    compile_flags: &[
+        "-c",
+        "-O2",
+        "-fmetal-math-mode=fast",
+        "-fwrapv",
+        BRACKET_DEPTH,
+    ],
+};
+
 /// The iOS convention (`dm/ios/tools/ios_metal.py`): iOS 18, relaxed math (NaN and Inf kept), invariance, `-O2`.
 pub const IOS: TargetConv = TargetConv {
     target: Target::Ios,
@@ -46,7 +58,33 @@ pub const IOS: TargetConv = TargetConv {
     ],
 };
 
+/// The iOS convention for fragment shaders: fast math without `-fpreserve-invariance`.
+pub const IOS_FRAG: TargetConv = TargetConv {
+    target: Target::Ios,
+    compile_flags: &[
+        "-c",
+        "-O2",
+        "-mios-version-min=18.0",
+        "-fmetal-math-mode=fast",
+        "-fwrapv",
+        BRACKET_DEPTH,
+    ],
+};
+
 impl TargetConv {
+    /// Returns the stage-specific compile convention (`MAC_FRAG`/`IOS_FRAG` for `"ps"`, `*self` otherwise).
+    pub fn for_stage(&self, stage: &str) -> TargetConv {
+        if stage == "ps" {
+            match self.target {
+                Target::Mac => MAC_FRAG,
+                Target::Ios => IOS_FRAG,
+                _ => *self,
+            }
+        } else {
+            *self
+        }
+    }
+
     /// The record string, byte-equal to Python's `MAC_RECORD` (`dmsh_build.py`): it is part of the reflection
     /// JSON (`chain_metal`) and of the Metal cache identity. It does not name `BRACKET_DEPTH`.
     pub fn record(&self) -> String {
@@ -113,6 +151,20 @@ mod tests {
             assert!(conv.compile_flags.contains(&"-fwrapv"));
             assert!(conv.pch_flags().contains(&"-fwrapv"));
             assert!(conv.record().split([' ', ';']).any(|f| f == "-fwrapv"));
+        }
+    }
+
+    #[test]
+    fn fragment_stage_uses_fast_math_without_invariance() {
+        let ps = MAC.for_stage("ps");
+        assert!(ps.compile_flags.contains(&"-fmetal-math-mode=fast"));
+        assert!(!ps.compile_flags.contains(&"-fpreserve-invariance"));
+        assert!(ps.compile_flags.contains(&"-fwrapv"));
+        for st in ["vs", "cs", "ms"] {
+            let conv = MAC.for_stage(st);
+            assert_eq!(conv, MAC);
+            assert!(conv.compile_flags.contains(&"-fmetal-math-mode=relaxed"));
+            assert!(conv.compile_flags.contains(&"-fpreserve-invariance"));
         }
     }
 }

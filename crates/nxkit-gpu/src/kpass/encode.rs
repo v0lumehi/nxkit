@@ -111,8 +111,8 @@ fn prepare_one(
     let fs = sh.programs.stage(fs_key, false)?;
     let vs_kp = vs.kpass.as_ref().ok_or(Skip::Program)?;
     let fs_kp = fs.kpass.as_ref().ok_or(Skip::Program)?;
-    let vs_pipe = sh.pipelines.kpass_compute(&d.program.vertex, vs_kp)?;
-    let fs_pipe = sh.pipelines.kpass_compute(fs_key, fs_kp)?;
+    let vs_pipe = sh.pipelines.kpass_compute(&d.program.vertex, &vs, vs_kp)?;
+    let fs_pipe = sh.pipelines.kpass_compute(fs_key, &fs, fs_kp)?;
 
     let (vert_count, first_or_base, base_instance, index_type, idx_gpu) = match d.args {
         DrawArgs::Arrays {

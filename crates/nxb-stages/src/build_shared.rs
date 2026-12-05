@@ -35,6 +35,7 @@ pub(crate) struct Shared {
     pub(crate) tools: Arc<MetalTools>,
     pub(crate) own: Option<crate::own_front::OwnFront>,
     pub(crate) pch: Option<PathBuf>,
+    pub(crate) pch_frag: Option<PathBuf>,
     pub(crate) io: Io,
     pub(crate) store: Store,
     pub(crate) xlate: Xlate,
@@ -80,14 +81,25 @@ impl Shared {
     }
 
     /// A source's library, through single-flight and the store.
-    pub(crate) fn library(&self, src: &str) -> Result<Libs, String> {
-        let mac = self.lib_one(src)?;
+    pub(crate) fn library(&self, stage: &str, src: &str) -> Result<Libs, String> {
+        let mac = self.lib_one(stage, src)?;
         Ok(Libs { mac })
     }
 
-    fn lib_one(&self, src: &str) -> Result<FileDigest, String> {
-        let (conv, cid, tools, pch) = (MAC, &self.compiler_id, &self.tools, self.pch.as_deref());
-        let own = self.own.as_ref();
+    fn lib_one(&self, stage: &str, src: &str) -> Result<FileDigest, String> {
+        let conv = MAC.for_stage(stage);
+        let cid = &self.compiler_id;
+        let tools = &self.tools;
+        let pch = if stage == "ps" {
+            self.pch_frag.as_deref()
+        } else {
+            self.pch.as_deref()
+        };
+        let own = if stage == "ps" {
+            None
+        } else {
+            self.own.as_ref()
+        };
         let mut kb = ContentKey::builder("nxb.metallib.v2")
             .field_str("record", &conv.record())
             .field_str("compiler", cid)
@@ -154,6 +166,7 @@ impl Shared {
     pub(crate) fn side(
         &self,
         key: &str,
+        stage: &str,
         src: &str,
         names: &[String],
     ) -> Result<(), (String, String)> {
@@ -163,7 +176,7 @@ impl Shared {
             let b = self.lib_bytes(d).map_err(metal)?;
             side::cut(&b, names).map_err(|e| metal(e.to_string()))
         };
-        let l = self.library(src).map_err(metal)?;
+        let l = self.library(stage, src).map_err(metal)?;
         let mac = cut(&l.mac)?;
         self.write(key, "_b.metallib", &mac.0).map_err(internal)?;
         self.write(key, "_bx.metallib", &mac.1).map_err(internal)?;

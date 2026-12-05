@@ -323,12 +323,28 @@ impl Pipelines {
     pub(crate) fn kpass_compute(
         &self,
         key: &str,
+        p: &StageProgram,
         kp: &crate::programs::KpassProgram,
     ) -> Result<ComputePipeline, Skip> {
+        let consts = nxkit_metal::StageConsts {
+            gmem_flat: self.stage_gmem_flat(p),
+            pool_nomark: self.stage_pool_nomark(p),
+            no_border: self.stage_no_border(p),
+        };
         let mut h = DefaultHasher::new();
-        ("kpass", key, &kp.entry).hash(&mut h);
+        (
+            "kpass",
+            key,
+            &kp.entry,
+            consts.gmem_flat == Some(true),
+            consts.pool_nomark == Some(true),
+            consts.no_border == Some(true),
+        )
+            .hash(&mut h);
         let pipe_key = h.finish();
-        let made = self.cache.compute(pipe_key, &kp.lib, &kp.entry);
+        let made = self
+            .cache
+            .compute_specialized(pipe_key, &kp.lib, &kp.entry, consts);
         made.map_err(|e| pipe_failed(format_args!("kpass {key} {}: {e}", kp.entry)))
     }
 

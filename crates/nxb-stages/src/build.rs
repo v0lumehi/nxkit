@@ -8,7 +8,10 @@ use crate::inputs::ShaderInputs;
 use nxb_error::Fatal;
 use nxb_pyjson::{Value, dumps};
 use nxb_sched::{Budget, Executor, Report, SingleFlight, Task};
-use nxb_shader::{pch, target::MAC};
+use nxb_shader::{
+    pch,
+    target::{MAC, MAC_FRAG},
+};
 use nxb_store::{Durability, Store};
 use nxb_tool::{Io, MetalTools, ProcessRegistry, Resolver};
 use std::collections::{BTreeMap, BTreeSet};
@@ -105,7 +108,12 @@ pub fn build(mut cfg: BuildConfig) -> Result<BuildReport, Fatal> {
     let t0 = Instant::now();
     let out = cfg.out.join(format!("b-{}", cfg.chain));
     let tmp = cfg.scratch.join("tmp");
-    for d in [&out, &tmp, &cfg.work.join("pch")] {
+    for d in [
+        &out,
+        &tmp,
+        &cfg.work.join("pch"),
+        &cfg.work.join("pch_frag"),
+    ] {
         fs::create_dir_all(d).map_err(|e| fatal("create folder", e))?;
     }
     if cfg.keys.is_empty() {
@@ -187,6 +195,15 @@ pub fn build(mut cfg: BuildConfig) -> Result<BuildReport, Fatal> {
             &cfg.work.join("pch"),
         )
         .map_err(|e| fatal("header", e))?;
+    let pch_frag = tools
+        .build_pch(
+            &MAC_FRAG.pch_flags(),
+            MAC_FRAG.compile_flags,
+            &pch::header(),
+            pch::PROBE,
+            &cfg.work.join("pch_frag"),
+        )
+        .map_err(|e| fatal("fragment header", e))?;
     let mut store = Store::open(&cfg.store).map_err(|e| fatal("store", e))?;
     store.set_durability(Durability::Relaxed);
     let xlate = crate::xlate_cache::Xlate::open(&cfg.store, &cfg.chain)
@@ -199,6 +216,7 @@ pub fn build(mut cfg: BuildConfig) -> Result<BuildReport, Fatal> {
         tools,
         own,
         pch: pchp,
+        pch_frag,
         io: Io::Pipes,
         store,
         xlate,

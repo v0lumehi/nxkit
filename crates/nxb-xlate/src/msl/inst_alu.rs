@@ -287,15 +287,30 @@ impl Em<'_> {
             }
             Inst::Clamp => {
                 let t = flags(o)?;
-                self.call3(t, if t == F { "precise::clamp" } else { "clamp" }, o)?
+                let name = if t == F && self.shader != super::emit::Shader::Fragment {
+                    "precise::clamp"
+                } else {
+                    "clamp"
+                };
+                self.call3(t, name, o)?
             }
             Inst::Minimum => {
                 let t = flags(o)?;
-                self.call2(t, if t == F { "precise::min" } else { "min" }, o)?
+                let name = if t == F && self.shader != super::emit::Shader::Fragment {
+                    "precise::min"
+                } else {
+                    "min"
+                };
+                self.call2(t, name, o)?
             }
             Inst::Maximum => {
                 let t = flags(o)?;
-                self.call2(t, if t == F { "precise::max" } else { "max" }, o)?
+                let name = if t == F && self.shader != super::emit::Shader::Fragment {
+                    "precise::max"
+                } else {
+                    "max"
+                };
+                self.call2(t, name, o)?
             }
             Inst::ClampU32 => self.call3(U, "clamp", o)?,
             Inst::MinimumU32 => self.call2(U, "min", o)?,

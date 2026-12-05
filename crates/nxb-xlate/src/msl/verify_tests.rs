@@ -82,3 +82,27 @@ fn a_plain_sample_has_a_twin_sampler_and_a_border_bit() {
         Some(&nxb_pyjson::Value::Bool(true))
     );
 }
+
+#[test]
+fn fragment_float_min_max_and_clamp_omit_precise_qualifier() {
+    let mut b = fragment();
+    b.io(StorageKind::Input, IoVariable::UserDefined, 0);
+    let f = b.load_io(
+        StorageKind::Input,
+        IoVariable::UserDefined,
+        Some(0),
+        0,
+        AggType::FP32,
+    );
+    for i in [Inst::Minimum, Inst::Maximum] {
+        let o = b.op(fp(i), StorageKind::None, 0, vec![f, f]);
+        let _ = b.def(AggType::FP32, o);
+    }
+    let o = b.op(fp(Inst::Clamp), StorageKind::None, 0, vec![f, f, f]);
+    let _ = b.def(AggType::FP32, o);
+    let m = msl(&b);
+    assert!(!m.contains("precise::"), "unexpected precise::\n{m}");
+    for want in [" min(", " max(", " clamp("] {
+        assert!(m.contains(want), "missing {want}\n{m}");
+    }
+}

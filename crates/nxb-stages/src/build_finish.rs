@@ -177,9 +177,9 @@ fn outputs(s: &Shared, key: &str, tr: Translation) -> Result<(), (String, String
             && let Some(sd) = cut_b
         {
             let names: Vec<String> = sd.alpha.iter().chain(&sd.logic).cloned().collect();
-            s.side(key, &src, &names)?;
+            s.side(key, &tr.stage, &src, &names)?;
         } else {
-            match s.library(&src) {
+            match s.library(&tr.stage, &src) {
                 Ok(libs) => s
                     .place(key, &format!("{}.metallib", l.suffix), &libs)
                     .map_err(internal)?,

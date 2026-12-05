@@ -1,6 +1,7 @@
 //! The tests of the render pass encoding.
 
 use super::*;
+use crate::detail::DrawArgs;
 use nxkit_metal::{
     ArchiveConfig, Format, FrameRing, PipelineCache, Primitive, RenderPipelineDesc, ShaderLibrary,
     Texture, TextureDesc,

@@ -65,121 +65,10 @@ pub(super) fn clear_of(sh: &EncodeCtx<'_>, pass: &Pass, slot: Slot) -> ClearDeta
     ClearDetail::default()
 }
 
-/// True when draw `d` covers every texel of colour slot `slot` of size `size` (at `scale`) with its raster and
-/// geometry state: a full-screen triangle or quad with no vertex inputs/streams, unmasked/unblended opaque colour
-/// writes, no depth/stencil/alpha-to-coverage tests, fill polygon mode, and neither rasterizer discard nor
-/// front-and-back culling.
+pub(super) use super::cover::first_draw_covers;
 #[cfg(test)]
-pub(super) fn draw_covers_target(
-    d: &crate::detail::DrawDetail,
-    slot: u8,
-    size: [u32; 2],
-    scale: f32,
-) -> bool {
-    draw_covers_target_mask(d, slot, size, scale, 0xf)
-}
-
+pub(super) use super::cover::{draw_covers_target, holds_target};
 pub(super) use crate::drawctx::target_write_mask;
-
-fn draw_covers_target_mask(
-    d: &crate::detail::DrawDetail,
-    slot: u8,
-    size: [u32; 2],
-    scale: f32,
-    required_mask: u8,
-) -> bool {
-    let vertices_ok = matches!(
-        (d.topology, d.args),
-        (
-            4,
-            DrawArgs::Arrays {
-                count: 3 | 6,
-                instances: 1,
-                ..
-            }
-        ) | (
-            5,
-            DrawArgs::Arrays {
-                count: 4,
-                instances: 1,
-                ..
-            }
-        )
-    );
-    let holds = |r: [f32; 4]| holds_target(r, size);
-    let scissor_ok = d
-        .dynamic
-        .scissor
-        .is_none_or(|r| holds(r.map(|v| v as f32 * scale)));
-    let i = usize::from(slot).min(7);
-    vertices_ok
-        && d.capture.is_none()
-        && d.program.geometry.is_none()
-        && d.program.task.is_none()
-        && d.program.mesh.is_none()
-        && d.attributes.is_empty()
-        && d.streams.is_empty()
-        && holds(d.dynamic.viewport.map(|v| v * scale))
-        && scissor_ok
-        && d.write_masks[i] & required_mask == required_mask
-        && !d.blend[i].enable
-        && (!d.depth_stencil.depth_test || d.depth_stencil.depth_func == 7)
-        && !d.depth_stencil.stencil_test
-        && !d.raster.alpha_to_coverage
-        && !d.raster.discard
-        && d.raster.cull != 3
-        && d.raster.polygon_mode == 2
-}
-
-/// True when the first draw of `pass` provably overwrites every texel of colour slot `slot` (`size` after `scale`):
-/// it satisfies [`draw_covers_target`], is not skipped by a render condition, its vertex shader has no stage inputs,
-/// and its fragment shader has no discard/sample-mask and declares slot `slot` as an output.
-pub(super) fn first_draw_covers(
-    sh: &EncodeCtx<'_>,
-    pass: &Pass,
-    slot: u8,
-    size: [u32; 2],
-    scale: f32,
-    required_mask: u8,
-) -> bool {
-    if !sh.frame.disabled.is_empty()
-        && pass
-            .cmds
-            .clone()
-            .find(|&c| matches!(sh.frame.cmds.get(c as usize), Some(Cmd::Draw { .. })))
-            .is_some_and(|c| sh.frame.skips(c))
-    {
-        return false;
-    }
-    let Some(d) = draw_range(sh, pass)
-        .next()
-        .and_then(|n| sh.detail.draws.get(n as usize))
-    else {
-        return false;
-    };
-    if !draw_covers_target_mask(d, slot, size, scale, required_mask) {
-        return false;
-    }
-    let Some(fs_key) = d.program.fragment.as_deref() else {
-        return false;
-    };
-    let Ok(fs) = sh.programs.stage(fs_key, false) else {
-        return false;
-    };
-    if !fs.no_discard || !fs.colors.as_ref().is_some_and(|c| c.contains(&slot)) {
-        return false;
-    }
-    sh.programs
-        .stage(&d.program.vertex, true)
-        .is_ok_and(|vs| vs.inputs.is_empty())
-}
-
-/// True when the rectangle `[x, y, w, h]` holds a target of `size`. A viewport flipped for a lower-left origin has a
-/// negative height and starts at its bottom row, so it is made upright first.
-pub(super) fn holds_target([x, y, w, h]: [f32; 4], size: [u32; 2]) -> bool {
-    let (y, h) = if h < 0.0 { (y + h, -h) } else { (y, h) };
-    x <= 0.5 && y <= 0.5 && x + w >= size[0] as f32 - 0.5 && y + h >= size[1] as f32 - 0.5
-}
 
 struct ResolvedTarget<'a> {
     att: &'a nxkit_nvn::passes::AttachmentPlan,
@@ -409,8 +298,12 @@ pub(super) fn setup(sh: &EncodeCtx<'_>, index: usize, pass: &Pass) -> Result<Set
             d.format.has_stencil(),
             &mut promoted_clears,
         );
+        // Even if the NVN pass walk saw stale `old_read` state (e.g. a later or cleared blend/mask),
+        // `first_draw_covers` independently proves Draw 0 overwrites every texel of slot `n` without
+        // blending, depth/stencil/a2c testing, or discard; we only guard against in-pass self-sampling.
         if let Slot::Color(n) = a.slot
-            && a.load_is_default()
+            && !a.is_sampled()
+            && !a.is_untouched()
             && !t.mem
             && l == MLoad::Load
             && first_draw_covers(

@@ -145,6 +145,34 @@ pub struct UvAffine {
     pub oy: UniformRef,
 }
 
+/// The clip-space `z` expression for [`PosXy`], stored as bits/indices so [`Raster`] stays `Eq`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PosZ {
+    /// A finite float constant by its `f32` bit pattern.
+    Const(u32),
+    /// A uniform load (`slot, vec, comp`).
+    Uni(UniformRef),
+    /// A vertex attribute component (`loc, comp`).
+    Attr(u32, u32),
+}
+
+/// Vertex: `gl_Position.xy` computed as an affine transform of attribute `attr` with `gl_Position.w == 1.0`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PosXy {
+    /// Source vertex attribute location (`loc`).
+    pub attr: u32,
+    /// `f32` bits of the X scale.
+    pub sx: u32,
+    /// `f32` bits of the X offset.
+    pub ox: u32,
+    /// `f32` bits of the Y scale.
+    pub sy: u32,
+    /// `f32` bits of the Y offset.
+    pub oy: u32,
+    /// Clip-space `z` expression.
+    pub z: PosZ,
+}
+
 /// The raster facts (`raster`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Raster {
@@ -152,6 +180,8 @@ pub struct Raster {
     pub pos_attr: Option<u32>,
     /// Vertex: the position's w is 1.
     pub pos_w_one: bool,
+    /// Vertex: `gl_Position.xy` is an affine transform of an attribute with `w == 1`.
+    pub pos_xy: Option<PosXy>,
     /// Pixel: the shader may discard. `None` writes nothing (the host assumes it may).
     pub discard: Option<bool>,
     /// Pixel: the shader writes the sample mask. `None` writes nothing.
@@ -177,6 +207,34 @@ impl Raster {
             r.set(
                 "pos_w",
                 Value::str(if self.pos_w_one { "one" } else { "attr" }),
+            );
+        }
+        if let Some(p) = &self.pos_xy {
+            let f = |bits: u32| Value::Float(f64::from(f32::from_bits(bits)));
+            let z = match p.z {
+                PosZ::Const(b) => f(b),
+                PosZ::Uni(u) => Value::List(vec![
+                    Value::str("u"),
+                    Value::Int(i64::from(u.0)),
+                    Value::Int(i64::from(u.1)),
+                    Value::Int(i64::from(u.2)),
+                ]),
+                PosZ::Attr(l, c) => Value::List(vec![
+                    Value::str("a"),
+                    Value::Int(i64::from(l)),
+                    Value::Int(i64::from(c)),
+                ]),
+            };
+            r.set(
+                "pos_xy",
+                Value::obj([
+                    ("attr", Value::Int(i64::from(p.attr))),
+                    ("sx", f(p.sx)),
+                    ("ox", f(p.ox)),
+                    ("sy", f(p.sy)),
+                    ("oy", f(p.oy)),
+                    ("z", z),
+                ]),
             );
         }
         if let Some(d) = self.discard {

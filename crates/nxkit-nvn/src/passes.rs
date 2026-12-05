@@ -160,6 +160,11 @@ impl AttachmentPlan {
         !self.touched
     }
 
+    /// True when any draw in the pass samples this attachment as a texture.
+    pub fn is_sampled(&self) -> bool {
+        self.sampled
+    }
+
     /// Packs the internal pass-inference flags into one byte for frame-dump serialization.
     pub fn flags_byte(&self) -> u8 {
         u8::from(self.clear_start)

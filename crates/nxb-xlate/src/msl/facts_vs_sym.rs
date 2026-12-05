@@ -128,16 +128,19 @@ impl Walk<'_> {
     }
 
     fn store(&mut self, o: &OpData) {
+        if o.storage_kind != StorageKind::Output {
+            return;
+        }
         let k = |i: usize| o.sources.get(i).and_then(|a| const_of(&self.info.ast, *a));
         let Some(var) = k(0).map(|v| IoVariable(v as u32)) else {
             self.ok = false;
             return;
         };
-        if o.storage_kind != StorageKind::Output {
-            return;
-        }
         if var == IoVariable::ClipDistance {
             self.ok = false;
+            return;
+        }
+        if var != IoVariable::Position && var != IoVariable::UserDefined {
             return;
         }
         let per = usize::from(
@@ -150,9 +153,6 @@ impl Walk<'_> {
             self.ok = false;
             return;
         };
-        if var != IoVariable::Position && var != IoVariable::UserDefined {
-            return;
-        }
         let v = self.eval(o.sources[2 + per]);
         self.stores.insert((var.0, loc, comp), v);
     }

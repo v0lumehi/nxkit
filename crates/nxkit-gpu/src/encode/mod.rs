@@ -48,7 +48,7 @@ use nxkit_nvn::passes::{LoadAction, Pass, Slot, StoreAction};
 use nxkit_nvn::resource::TexId;
 
 use crate::bindless::{ArgsMemo, ScratchSink};
-use crate::detail::{ClearDetail, DrawArgs, DynamicDetail};
+use crate::detail::{ClearDetail, DynamicDetail};
 use crate::drawctx::{Geom, PassCtx, Prep};
 use crate::draws::prepare;
 use crate::indirect::Prepass;
@@ -59,6 +59,9 @@ use crate::textures::BlockTarget;
 
 mod batch;
 mod blocks;
+mod cover;
+#[cfg(test)]
+mod cover_tests;
 mod diag;
 mod emit;
 mod icb;

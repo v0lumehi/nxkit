@@ -52,6 +52,7 @@ fragment Mixed fs_m() { return {uint4(1), float4(1)}; }
         samples_textures: false,
         reads_drv_dispatch: false,
         bind_mask: 0x3f,
+        pos_xy: None,
         kpass: None,
     };
     let vs = stage("vs");
@@ -178,6 +179,7 @@ fn a_draw_with_a_layer_picking_geometry_shader_runs_the_layer_entry() {
         samples_textures: false,
         reads_drv_dispatch: false,
         bind_mask: 0x3f,
+        pos_xy: None,
         kpass: None,
     };
     let mut d = crate::walk::empty_draw();
@@ -233,6 +235,7 @@ fn the_depth_mode_zero_to_one_takes_the_entries_that_keep_the_depth() {
         samples_textures: false,
         reads_drv_dispatch: false,
         bind_mask: 0x3f,
+        pos_xy: None,
         kpass: None,
     };
     let mut d = crate::walk::empty_draw();
@@ -290,6 +293,7 @@ fn a_swapped_library_gets_pipelines_of_its_own_that_are_never_captured() {
         samples_textures: false,
         reads_drv_dispatch: false,
         bind_mask: 0x3f,
+        pos_xy: None,
         kpass: None,
     };
     let draw = DrawDetail {

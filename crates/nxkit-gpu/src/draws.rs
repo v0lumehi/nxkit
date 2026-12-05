@@ -288,6 +288,7 @@ mod tests {
                 | crate::programs::BIT_IMG
                 | crate::programs::BIT_SAMP
                 | crate::programs::BIT_SBUF,
+            pos_xy: None,
             kpass: None,
         };
         let attr = |location, format, offset| AttributeDetail {

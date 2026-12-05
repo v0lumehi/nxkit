@@ -2,7 +2,7 @@
 
 use super::vtest::{F32, ONE, V};
 use crate::ir::{Inst, IoVariable, StorageKind};
-use crate::msl::refl::Raster;
+use crate::msl::refl::{PosZ, Raster};
 use crate::structured::ast::{A, BlockType};
 
 const POS: IoVariable = IoVariable::Position;
@@ -157,4 +157,63 @@ fn a_clip_distance_makes_the_facts_unprovable() {
         v.put(op);
     });
     assert_eq!(raster(&v), Raster::default());
+}
+
+#[test]
+fn affine_scaled_position_with_uniform_z_sets_pos_xy() {
+    let mut v = V::new(&[(0, 0)]);
+    v.cb(3, "vp_c3");
+    let c: Vec<_> = (0..2).map(|i| v.attr(0, i, F32)).collect();
+    let two = v.k(2.0f32.to_bits() as i32);
+    let one = v.k(ONE);
+    let x = v.f(Inst::Multiply, vec![c[0], two]);
+    let y = v.f(Inst::Multiply, vec![c[1], two]);
+    let z = v.uni(3, 7, 0);
+    v.store(POS, None, 0, x);
+    v.store(POS, None, 1, y);
+    v.store(POS, None, 2, z);
+    v.store(POS, None, 3, one);
+    v.ret();
+    let r = raster(&v);
+    assert_eq!(r.pos_attr, None);
+    let p = r.pos_xy.expect("pos_xy");
+    assert_eq!(p.attr, 0);
+    assert_eq!((f32::from_bits(p.sx), f32::from_bits(p.ox)), (2.0, 0.0));
+    assert_eq!((f32::from_bits(p.sy), f32::from_bits(p.oy)), (2.0, 0.0));
+    assert_eq!(p.z, PosZ::Uni((0, 7, 0)));
+}
+
+#[test]
+fn pos_xy_rejects_non_unit_w() {
+    let mut v = V::new(&[(0, 0)]);
+    let c: Vec<_> = (0..4).map(|i| v.attr(0, i, F32)).collect();
+    let two = v.k(2.0f32.to_bits() as i32);
+    let x = v.f(Inst::Multiply, vec![c[0], two]);
+    let y = v.f(Inst::Multiply, vec![c[1], two]);
+    v.store(POS, None, 0, x);
+    v.store(POS, None, 1, y);
+    v.store(POS, None, 2, c[2]);
+    v.store(POS, None, 3, c[3]);
+    v.ret();
+    assert_eq!(raster(&v).pos_xy, None);
+}
+
+#[test]
+fn point_size_and_non_output_stores_do_not_abort_pos_xy() {
+    let mut v = V::new(&[(0, 0)]);
+    let c: Vec<_> = (0..2).map(|i| v.attr(0, i, F32)).collect();
+    let two = v.k(2.0f32.to_bits() as i32);
+    let one = v.k(ONE);
+    let ps_var = v.k(IoVariable::PointSize.0 as i32);
+    let ps = v.op(Inst::Store, StorageKind::Output, vec![ps_var, one]);
+    v.put(ps);
+    let x = v.f(Inst::Multiply, vec![c[0], two]);
+    let y = v.f(Inst::Multiply, vec![c[1], two]);
+    v.store(POS, None, 0, x);
+    v.store(POS, None, 1, y);
+    let zero = v.k(0);
+    v.store(POS, None, 2, zero);
+    v.store(POS, None, 3, one);
+    v.ret();
+    assert!(raster(&v).pos_xy.is_some());
 }

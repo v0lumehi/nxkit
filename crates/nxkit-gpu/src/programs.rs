@@ -14,9 +14,11 @@ use nxkit_metal::{Context, ShaderLibrary, VertexFormat};
 
 mod c1;
 mod decl;
+mod pos_xy;
 mod swap;
 pub(crate) use decl::{BIT_IMG, BIT_SAMP, BIT_SBUF, BIT_TEX, BIT_UBO, DRV_DISPATCH};
 use decl::{declared_dim, declared_img};
+pub(crate) use pos_xy::{PosXy, PosZ};
 
 use crate::json::{Json, parse};
 use crate::skip::Skip;
@@ -203,6 +205,8 @@ pub(crate) struct StageProgram {
     pub(crate) kpass: Option<KpassProgram>,
     /// Bitmask of declared binding families (`BIT_*`) to skip unused stage scans.
     pub(crate) bind_mask: u8,
+    /// Traced affine screen-space position transform (`raster.pos_xy`) for vertex shaders.
+    pub(crate) pos_xy: Option<PosXy>,
 }
 
 type ProgramMap = crate::fastmap::FastMap<String, Result<Arc<StageProgram>, Skip>>;
@@ -383,6 +387,7 @@ impl Programs {
         }
         let mut p = read_stage(&json, lib, vertex)?;
         p.c1_gpu = self.intern_c1(&p.c1);
+        p.pos_xy = vertex.then(|| pos_xy::parse_pos_xy(&json)).flatten();
         p.no_discard = !vertex && decl::no_discard_or_mask(&json);
         p.depth_only_noop = !vertex && decl::is_depth_only_noop(&self.dir, key, &json, &p.binds);
         p.writes_memory = decl::writes_memory(&p.binds);
@@ -588,6 +593,7 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
         samples_textures,
         reads_drv_dispatch: decl::reads_drv_dispatch(json, &binds),
         bind_mask: decl::bind_mask(&binds),
+        pos_xy: None,
         binds,
         kpass: None,
     })

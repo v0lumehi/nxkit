@@ -271,4 +271,31 @@ fn rewrites_task_driven_mesh_shader_and_payload_reads() {
         "do\n    {\n        uint v2 = as_type<uint>(sm0[8]);\n    } while (false);",
     );
     assert!(try_direct_mesh(&bad_in_loop, &stage, true).is_none());
+
+    // Unsigned vertex index form (`v >> 5u` + `(as_type<int>(v) * 4)`) also rewrites to direct output.
+    let unsigned_msl = msl
+        .replace(
+            "v11 = as_type<uint>(as_type<int>(as_type<uint>(v10) >> 5u));",
+            "v11 = as_type<uint>(as_type<int>(v10 >> 5u));",
+        )
+        .replace("v13 = (v10 << 2);", "v13 = (as_type<int>(v10) * 4);");
+    let unsigned_out = try_direct_mesh(&unsigned_msl, &stage, true).expect("unsigned v_idx direct");
+    assert!(
+        !unsigned_out.contains("dm_mem[") && !unsigned_out.contains("sm0"),
+        "{unsigned_out}"
+    );
+
+    // Cast shift `(as_type<int>(v) << 2)` and helper out-param initialized `v_idx` also rewrite.
+    let outparam_msl = msl
+        .replace(
+            "        v10 = v1;\n",
+            "        fn0(v10, spvDescriptorSet0);\n",
+        )
+        .replace("v13 = (v10 << 2);", "v13 = (as_type<int>(v10) << 2);");
+    let outparam_out =
+        try_direct_mesh(&outparam_msl, &stage, true).expect("out-param v_idx direct");
+    assert!(
+        !outparam_out.contains("dm_mem[") && !outparam_out.contains("sm0"),
+        "{outparam_out}"
+    );
 }

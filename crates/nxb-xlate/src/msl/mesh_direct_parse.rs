@@ -82,6 +82,35 @@ pub(super) fn count_assigns<'a>(lines: &[&'a str]) -> HashMap<&'a str, usize> {
     map
 }
 
+fn has_call_arg(line: &str, var: &str) -> bool {
+    let t = line.trim_start();
+    if !t.starts_with("fn") && !t.starts_with("int t") {
+        return false;
+    }
+    let Some(open) = t.find('(') else {
+        return false;
+    };
+    t[open + 1..]
+        .split(&[',', ')'][..])
+        .any(|arg| arg.trim() == var)
+}
+
+fn is_stable_vidx(
+    lines: &[&str],
+    assigns: &HashMap<&str, usize>,
+    v_idx: &str,
+    def_i: usize,
+) -> bool {
+    match assigns.get(v_idx).copied().unwrap_or(0) {
+        1 => true,
+        0 => {
+            lines[..def_i].iter().any(|l| has_call_arg(l, v_idx))
+                && !lines[def_i..].iter().any(|l| has_call_arg(l, v_idx))
+        }
+        _ => false,
+    }
+}
+
 fn find_unique_assign<'a>(lines: &[&'a str], var: &str) -> Option<(usize, &'a str)> {
     let mut found = None;
     for (i, &l) in lines.iter().enumerate() {
@@ -279,20 +308,38 @@ pub(super) fn group_by_vidx(
         if factor != stride_bytes {
             return None;
         }
-        let v_idx = find_unique_assign(lines, v_wave)?
+        let wave_rhs = find_unique_assign(lines, v_wave)?
             .1
-            .strip_prefix("as_type<uint>(as_type<int>(as_type<uint>(")?
-            .strip_suffix(") >> 5u))")?;
+            .strip_prefix("as_type<uint>(as_type<int>(")?
+            .strip_suffix(" >> 5u))")?;
+        let v_idx = wave_rhs
+            .strip_prefix("as_type<uint>(")
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(wave_rhs);
         let v_shl = find_unique_assign(lines, vb)?
             .1
             .strip_prefix("(124 & ")?
             .strip_suffix(')')?;
-        let (idx2, sh2) = find_unique_assign(lines, v_shl)?
+        let shl_rhs = find_unique_assign(lines, v_shl)?
             .1
             .strip_prefix('(')?
-            .strip_suffix(')')?
-            .split_once(" << ")?;
-        if idx2 != v_idx || (sh2 != "2" && sh2 != "2u") || assigns.get(v_idx).copied() != Some(1) {
+            .strip_suffix(')')?;
+        fn strip_int(s: &str) -> &str {
+            s.strip_prefix("as_type<int>(")
+                .and_then(|t| t.strip_suffix(')'))
+                .unwrap_or(s)
+        }
+        let shl_idx = shl_rhs
+            .split_once(" << ")
+            .filter(|&(_, s)| s == "2" || s == "2u")
+            .map(|(l, _)| strip_int(l))
+            .or_else(|| {
+                shl_rhs
+                    .split_once(" * 4")
+                    .filter(|&(_, suf)| suf.is_empty())
+                    .map(|(l, _)| strip_int(l))
+            });
+        if shl_idx != Some(v_idx) || !is_stable_vidx(lines, assigns, v_idx, def_i) {
             return None;
         }
         let dp = usize::try_from(depth_after[def_i]).ok()?;

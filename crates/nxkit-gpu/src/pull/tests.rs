@@ -377,6 +377,7 @@ fragment float4 fs() { return float4(1); }
         samples_textures: false,
         reads_drv_dispatch: false,
         bind_mask: 0x3f,
+        pos_xy: None,
         kpass: None,
     };
     let (vs, fs) = (stage("vs", true), stage("fs", false));

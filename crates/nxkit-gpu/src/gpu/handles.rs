@@ -242,7 +242,6 @@ impl Gpu {
         self.fill_samplers(view, stats);
         let reads_pool = self.frame_reads_pool(detail);
         if !reads_pool && !self.ever_read_pool {
-            self.pool_mark_frames = 4;
             self.pipelines.set_pool_nomark(false);
             return (Vec::new(), false);
         }
@@ -253,15 +252,21 @@ impl Gpu {
         if let Some(limit) = limit {
             self.bindless.raise_texture_limit(limit);
         }
-        let ids = if let Some(pids) = view.pool_ids() {
+        let ids = if view.is_replay() {
+            // Offline frame dumps carry the fixed `pool_ids` captured with the snapshot and do not
+            // mark `seen` for future frames.
             self.pipelines.set_pool_nomark(true);
-            pids.to_vec()
+            view.pool_ids().unwrap_or(&[]).to_vec()
         } else {
-            let nomark = self.next_pool_nomark(reads_pool, view.desc_epoch());
-            self.pipelines.set_pool_nomark(nomark);
-            limit.map_or_else(Vec::new, |l| self.bindless.wanted_with_sweep(l, !nomark))
+            // Live frames (both synchronous `Live` and async-encoder `Snapshot`) must keep
+            // `dm_pool_mark` enabled and publish the newly marked bitmap IDs to `pool_hint` so the
+            // next frame's snapshot captures every newly referenced descriptor slot.
+            self.pipelines.set_pool_nomark(false);
+            let scanned =
+                limit.map_or_else(Vec::new, |l| self.bindless.wanted_with_sweep(l, true));
+            self.pool_hint.set_ids(&scanned);
+            view.pool_ids().map_or(scanned, <[u32]>::to_vec)
         };
-        self.pool_hint.set_ids(&ids);
         // A texture of an element may be gone since the last frame (`nvnTextureFinalize`, eviction).
         self.pool_release();
         if !reads_pool || ids.is_empty() {

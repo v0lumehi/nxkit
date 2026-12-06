@@ -40,8 +40,14 @@ fn a_run_is_found_between_barriers() {
         dispatch(),
         dispatch(),
     ];
-    assert_eq!(run_commands(&cmds, Run { start: 1, len: 3 }), Some((1, 5)));
-    assert_eq!(run_commands(&cmds, Run { start: 0, len: 5 }), Some((0, 6)));
+    assert_eq!(
+        run_commands(&cmds, Run { start: 1, len: 3 }, false),
+        Some((1, 5))
+    );
+    assert_eq!(
+        run_commands(&cmds, Run { start: 0, len: 5 }, false),
+        Some((0, 6))
+    );
 }
 
 #[test]
@@ -54,17 +60,34 @@ fn a_copy_inside_the_run_refuses_it() {
         },
         dispatch(),
     ];
-    assert_eq!(run_commands(&cmds, Run { start: 0, len: 2 }), None);
+    assert_eq!(run_commands(&cmds, Run { start: 0, len: 2 }, false), None);
+    assert_eq!(run_commands(&cmds, Run { start: 0, len: 2 }, true), None);
     // The same copy after the run is fine.
-    assert_eq!(run_commands(&cmds, Run { start: 0, len: 1 }), Some((0, 0)));
+    assert_eq!(
+        run_commands(&cmds, Run { start: 0, len: 1 }, false),
+        Some((0, 0))
+    );
+
+    let buf_cmds = vec![dispatch(), Cmd::BufferCopy, dispatch()];
+    assert_eq!(
+        run_commands(&buf_cmds, Run { start: 0, len: 2 }, false),
+        None
+    );
+    assert_eq!(
+        run_commands(&buf_cmds, Run { start: 0, len: 2 }, true),
+        Some((0, 2))
+    );
 }
 
 #[test]
 fn a_run_past_the_dispatches_is_not_found() {
     let cmds = vec![dispatch(), dispatch()];
-    assert_eq!(run_commands(&cmds, Run { start: 1, len: 2 }), None);
-    assert_eq!(run_commands(&cmds, Run { start: 2, len: 1 }), None);
-    assert_eq!(run_commands(&cmds, Run { start: 1, len: 1 }), Some((1, 1)));
+    assert_eq!(run_commands(&cmds, Run { start: 1, len: 2 }, false), None);
+    assert_eq!(run_commands(&cmds, Run { start: 2, len: 1 }, false), None);
+    assert_eq!(
+        run_commands(&cmds, Run { start: 1, len: 1 }, false),
+        Some((1, 1))
+    );
 }
 
 #[test]
@@ -310,6 +333,7 @@ fn the_default_shape_is_the_static_blobs_with_no_tag() {
         keys: vec!["k"],
         pushes: vec![None],
         bound: vec![],
+        scale: 1.0,
     };
     let shape = Plain.shape(&info);
     assert_eq!(shape.blobs, &B);

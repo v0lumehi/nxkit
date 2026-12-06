@@ -5,8 +5,8 @@
 use std::sync::Mutex;
 
 use nxkit_metal::{
-    Context, CullMode, DepthBias, DepthClip, DepthStencilDesc, DepthStencilState, FillMode,
-    GuestSpace, IndexType, Primitive, RenderPipeline, Winding,
+    CompareFn, Context, CullMode, DepthBias, DepthClip, DepthStencilDesc, DepthStencilState,
+    FillMode, GuestSpace, IndexType, Primitive, RenderPipeline, Winding,
 };
 use nxkit_nvn::frame::Frame;
 use nxkit_nvn::passes::PassPlan;
@@ -164,6 +164,9 @@ pub(crate) struct PassCtx {
     pub(crate) has_depth: bool,
     /// True when the depth attachment has a stencil aspect.
     pub(crate) has_stencil: bool,
+    /// True when this pass writes only a non-square `Depth32Float` attachment used in a single pass
+    /// (later sampled as a texture), where a tiny ULP bias prevents Apple Silicon 1-ULP self-discards.
+    pub(crate) sampled_depth_only: bool,
 }
 
 /// The geometry of a draw in Metal terms.
@@ -427,6 +430,17 @@ pub(crate) fn fixed(
     let depth_stencil = stages.depth_stencil(sh.pipelines, &depth_stencil_desc)?;
     let [factor, units, clamp] = if k & crate::diag::KnobBits::NO_OFFSET != 0 {
         [0.0; 3]
+    } else if pc.sampled_depth_only
+        && d.raster.depth_bias.is_none()
+        && ds.depth_write
+        && ds.depth_test
+    {
+        let u = match depth_stencil_desc.depth_compare {
+            CompareFn::Less | CompareFn::LessEqual => 6.0,
+            CompareFn::Greater | CompareFn::GreaterEqual => -6.0,
+            _ => 0.0,
+        };
+        [0.0, u, 0.0]
     } else {
         d.raster.depth_bias.unwrap_or([0.0; 3])
     };

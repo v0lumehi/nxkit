@@ -181,7 +181,13 @@ fn hash_draw(sh: &Shared<'_>, d: &DrawDetail, h: &mut impl Hasher) {
 
 fn signature(sh: &Shared<'_>, pc: &PassCtx, draws: &[Arc<DrawDetail>]) -> u64 {
     let mut h = foldhash::fast::FixedState::default().build_hasher();
-    (&pc.targets, pc.has_depth, pc.has_stencil).hash(&mut h);
+    (
+        &pc.targets,
+        pc.has_depth,
+        pc.has_stencil,
+        pc.sampled_depth_only,
+    )
+        .hash(&mut h);
     for d in draws {
         hash_draw(sh, d, &mut h);
     }

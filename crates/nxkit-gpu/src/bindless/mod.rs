@@ -461,11 +461,6 @@ impl Bindless {
         self.tex_owner.len()
     }
 
-    /// True when the mark window is approaching a sweep and shaders should re-enable `dm_pool_mark`.
-    pub(crate) fn approaching_sweep(&self) -> bool {
-        self.marks.approaching_sweep()
-    }
-
     /// Reads the bitmap of the texture IDs up to `limit`, sweeps it when it is time and returns the wanted IDs in
     /// ascending order ([`marks::Marks`]).
     pub(crate) fn wanted(&mut self, limit: u32) -> Vec<u32> {

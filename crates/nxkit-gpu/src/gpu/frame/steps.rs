@@ -421,22 +421,14 @@ impl Gpu {
             crate::diag::knob_on(crate::diag::KnobBits::FRESH_ZERO),
             skip_cleared,
         );
-        let mut scaled_queued = Vec::new();
+        let mut scaled_items = Vec::new();
+        let mut plain_items = Vec::new();
         for (id, res) in textures {
             let Ok(rec) = view.record(*id) else { continue };
             if TextureStore::needs_scaled_upload(res, rec) {
                 // The guest layout has the native size: a staging texture takes it and a kernel scales it.
                 let wait = copyback.upload_waits(rec);
-                let t_up = Instant::now();
-                let r = transfer.upload_scaled(first, scratch, pools, rec, res, wait);
-                stats.upload_ns += nanos(t_up, Instant::now());
-                match r {
-                    Ok(()) => scaled_queued.push((*id, res.barrier_id)),
-                    Err(why) => {
-                        stats.scaled_upload_lost += 1;
-                        stats.skip(why);
-                    }
-                }
+                scaled_items.push((*id, rec, res, wait));
                 continue;
             }
             if crate::diag("stale")
@@ -463,44 +455,80 @@ impl Gpu {
                 continue;
             }
             let wait = copyback.upload_waits(rec);
-            let t_up = Instant::now();
-            let r = transfer.upload(first, scratch, pools, rec, res, wait);
-            stats.upload_ns += nanos(t_up, Instant::now());
-            static UPLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if crate::diag("upload")
-                && crate::diag::tex_filtered()
-                && crate::diag::tex_match(
-                    res.desc.format,
-                    res.desc.width,
-                    res.desc.height,
-                    res.desc.array_layers,
-                )
-                && crate::diag::first(&UPLOADS, 200)
-            {
-                eprintln!(
-                    "DIAG upload {id:?} {:?} {}x{} levels {} at {:#x} flags {:#x} packaged {:?} block 2^{} residency {:?} scaled {} linear {}: {:?}",
-                    res.desc.format,
-                    res.desc.width,
-                    res.desc.height,
-                    res.desc.mip_levels,
-                    rec.address.get(),
-                    rec.desc.flags,
-                    rec.desc.packaged_block,
-                    rec.layout.tile_h,
-                    rec.residency,
-                    res.scaled,
-                    rec.layout.linear,
-                    r.as_ref().err()
-                );
-            }
-            match r {
-                Ok(stages) => {
-                    stats.uploads += 1;
+            plain_items.push((*id, rec, res, wait));
+        }
+
+        let mut scaled_queued = Vec::new();
+        if !scaled_items.is_empty() || !plain_items.is_empty() {
+            match transfer.begin_batch(first) {
+                Ok(mut batch) => {
                     stats.compute_passes += 1;
-                    deswizzled.push(*id);
-                    barriers.seed(res.barrier_id, stages);
+                    for (id, rec, res, wait) in scaled_items {
+                        let t_up = Instant::now();
+                        let r = batch.upload_scaled(scratch, pools, rec, res, wait);
+                        stats.upload_ns += nanos(t_up, Instant::now());
+                        match r {
+                            Ok(()) => scaled_queued.push((id, res.barrier_id)),
+                            Err(why) => {
+                                stats.scaled_upload_lost += 1;
+                                stats.skip(why);
+                            }
+                        }
+                    }
+                    static UPLOADS: std::sync::atomic::AtomicU32 =
+                        std::sync::atomic::AtomicU32::new(0);
+                    for (id, rec, res, wait) in plain_items {
+                        let t_up = Instant::now();
+                        let r = batch.upload(scratch, pools, rec, res, wait);
+                        stats.upload_ns += nanos(t_up, Instant::now());
+                        if crate::diag("upload")
+                            && crate::diag::tex_filtered()
+                            && crate::diag::tex_match(
+                                res.desc.format,
+                                res.desc.width,
+                                res.desc.height,
+                                res.desc.array_layers,
+                            )
+                            && crate::diag::first(&UPLOADS, 200)
+                        {
+                            eprintln!(
+                                "DIAG upload {id:?} {:?} {}x{} levels {} at {:#x} flags {:#x} packaged {:?} block 2^{} residency {:?} scaled {} linear {}: {:?}",
+                                res.desc.format,
+                                res.desc.width,
+                                res.desc.height,
+                                res.desc.mip_levels,
+                                rec.address.get(),
+                                rec.desc.flags,
+                                rec.desc.packaged_block,
+                                rec.layout.tile_h,
+                                rec.residency,
+                                res.scaled,
+                                rec.layout.linear,
+                                r.as_ref().err()
+                            );
+                        }
+                        match r {
+                            Ok(stages) => {
+                                stats.uploads += 1;
+                                deswizzled.push(id);
+                                barriers.seed(res.barrier_id, stages);
+                            }
+                            Err(why) => stats.skip(why),
+                        }
+                    }
+                    if let Err(why) = batch.finish() {
+                        stats.skip(why);
+                    }
                 }
-                Err(why) => stats.skip(why),
+                Err(why) => {
+                    for _ in 0..scaled_items.len() {
+                        stats.scaled_upload_lost += 1;
+                        stats.skip(why);
+                    }
+                    for _ in 0..plain_items.len() {
+                        stats.skip(why);
+                    }
+                }
             }
         }
 

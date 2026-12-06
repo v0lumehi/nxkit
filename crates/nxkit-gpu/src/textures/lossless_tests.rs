@@ -371,6 +371,33 @@ fn smart_4k_cap_clamps_oversized_targets_and_squares_shadows() {
     // Downscale and 1.0 stay untouched.
     assert_eq!(clamp_target_scale(&d2560, Format::Rgba8Unorm, 1.0), 1.0);
     assert_eq!(clamp_target_scale(&d2560, Format::Rgba8Unorm, 0.75), 0.75);
+
+    // Cropped swapchains scale against the active viewport sub-rect so 4K output stays crisp.
+    assert_eq!(
+        clamp_target_scale_with_crop(&d2560, Format::Rgba8Unorm, 2.5, Some((2048, 1152))),
+        1.875
+    );
+    assert_eq!(
+        clamp_target_scale_with_crop(&d2560, Format::Rgba8Unorm, 2.5, Some((1920, 1080))),
+        2.0
+    );
+
+    // Small square HDR/depth envmaps (<= 256) and tiny HDR/depth bloom targets (<= 512x288) stay at 1.0x,
+    // while normalized HUD targets and half-res+ 3D/depth (> 512x288, e.g. 768x432, 960x540) scale cleanly.
+    let denv = d2_desc(0x3f, 128, 128);
+    assert_eq!(clamp_target_scale(&denv, Format::Rg11B10Float, 2.5), 1.0);
+    assert_eq!(clamp_target_scale(&denv, Format::Depth32Float, 2.5), 1.0);
+    let dbloom = d2_desc(0x3f, 384, 216);
+    assert_eq!(clamp_target_scale(&dbloom, Format::Rg11B10Float, 2.5), 1.0);
+    assert_eq!(clamp_target_scale(&dbloom, Format::Depth32Float, 2.5), 1.0);
+    let daux = d2_desc(0x3d, 768, 432);
+    assert_eq!(clamp_target_scale(&daux, Format::Rgba16Float, 2.5), 2.5);
+    assert_eq!(clamp_target_scale(&daux, Format::Depth32Float, 2.5), 2.5);
+    let d960 = d2_desc(0x3f, 960, 540);
+    assert_eq!(clamp_target_scale(&d960, Format::Rg11B10Float, 2.5), 2.5);
+    let dhud = d2_desc(0x0a, 480, 480);
+    assert_eq!(clamp_target_scale(&dhud, Format::R8Unorm, 2.5), 2.5);
+    assert_eq!(clamp_target_scale(&d1536, Format::Depth32Float, 2.5), 2.5);
 }
 
 #[test]

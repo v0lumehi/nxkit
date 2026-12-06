@@ -61,6 +61,13 @@ impl TextureStore {
             *self.flags.entry(id).or_insert(0) |= bits;
         }
     }
+
+    /// Clears `FLAG_SHADER_IMG_WRITE` when a native replacement bypasses the shader write on `id`.
+    pub(crate) fn clear_shader_img_write(&mut self, id: TexId) {
+        if let Some(f) = self.flags.get_mut(&id) {
+            *f &= !FLAG_SHADER_IMG_WRITE;
+        }
+    }
 }
 
 const MIRROR_BITS: u32 = 4 | 8;

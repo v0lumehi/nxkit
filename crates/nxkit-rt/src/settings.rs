@@ -17,7 +17,7 @@ pub struct RtSettings {
     pub release_flush: bool,
     /// `NXKIT_RELEASE_FLUSH_MIN`: the least work (draws, dispatches and copies) that the released submits bring, 64.
     pub release_flush_min: usize,
-    /// `NXKIT_QUEUE_SPLIT=1`: the gate splits a submit at the waits of its recordings (off by default).
+    /// `NXKIT_QUEUE_SPLIT` (on unless `0`): the gate splits a submit at the waits of its recordings.
     pub queue_split: bool,
 }
 
@@ -40,7 +40,7 @@ impl RtSettings {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(64),
-            queue_split: env.var("NXKIT_QUEUE_SPLIT").is_ok_and(|v| v.trim() == "1"),
+            queue_split: env.var("NXKIT_QUEUE_SPLIT").map_or(true, |v| v.trim() != "0"),
         }
     }
 }
@@ -52,14 +52,23 @@ mod tests {
     #[test]
     fn the_keys_parse_as_the_reads_did() {
         let d = RtSettings::default();
-        assert!(!d.defer_recorded && !d.rec_lock_set && d.queue_order && d.release_flush);
+        assert!(
+            !d.defer_recorded && !d.rec_lock_set && d.queue_order && d.release_flush && d.queue_split
+        );
         assert_eq!(d.release_flush_min, 64);
         let s = RtSettings::from_env(&Env::from_pairs([
             ("NXKIT_REC_LOCK", " 0"),
             ("NXKIT_QUEUE_ORDER", "0"),
             ("NXKIT_RELEASE_FLUSH_MIN", "8"),
+            ("NXKIT_QUEUE_SPLIT", "0"),
         ]));
-        assert!(s.defer_recorded && s.rec_lock_set && !s.queue_order && s.release_flush);
+        assert!(
+            s.defer_recorded
+                && s.rec_lock_set
+                && !s.queue_order
+                && s.release_flush
+                && !s.queue_split
+        );
         assert_eq!(s.release_flush_min, 8);
     }
 }

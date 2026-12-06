@@ -287,12 +287,87 @@ impl Gpu {
             u.shader_img_write |= image_uses.written.contains(id);
             u.format_view |= image_uses.format_view.contains(id);
         }
+        if let Some(out_id) =
+            crate::native::ndsr::scaled_bypass_output(view, detail, image_uses, uses, scale)
+            && let Some(u) = uses.get_mut(&out_id)
+        {
+            u.shader_img_write = false;
+            u.image_write = true;
+            u.attachment = true;
+            self.store.clear_shader_img_write(out_id);
+        }
         super::format_views::mark_format_views(plan, view, detail, &self.store, uses);
         self.copyback.note_presented(frame);
         // A render target that is copied back stays at the native size: the copy-back needs the guest layout. The
         // other attachments of its passes stay at the native size too, since a pass renders at one scale.
         self.pin_copyback_targets(plan, view, uses);
         self.mark_kpass_targets(frame, plan, detail, ords, view, scale, uses);
+        if scale > 1.0 {
+            let mut presented = Vec::new();
+            for c in &frame.cmds {
+                if let nxkit_nvn::frame::Cmd::Present(id) = c
+                    && !presented.contains(id)
+                {
+                    presented.push(*id);
+                }
+            }
+            if !presented.is_empty() {
+                for p in &plan.passes {
+                    let atts = plan.attachments_of(p);
+                    if !atts.iter().any(|a| presented.contains(&a.tex)) {
+                        continue;
+                    }
+                    let (mut max_w, mut max_h) = (0u32, 0u32);
+                    for ci in p.cmds.start as usize..p.cmds.end as usize {
+                        if matches!(
+                            frame.cmds.get(ci),
+                            Some(nxkit_nvn::frame::Cmd::Draw { .. })
+                        ) && let Some(ord) = ords.get(ci)
+                            && let Some(d) = detail.draws.get(ord.draw as usize)
+                        {
+                            let vw = d.dynamic.viewport[2].abs().round() as u32;
+                            let vh = d.dynamic.viewport[3].abs().round() as u32;
+                            max_w = max_w.max(vw);
+                            max_h = max_h.max(vh);
+                        }
+                    }
+                    if max_w > 0 && max_h > 0 {
+                        for a in atts {
+                            if presented.contains(&a.tex)
+                                && let Some(u) = uses.get_mut(&a.tex)
+                            {
+                                u.crop_dims = Some(match u.crop_dims {
+                                    Some((pw, ph)) => (pw.max(max_w), ph.max(max_h)),
+                                    None => (max_w, max_h),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            // Keep all attachments of every render pass at the same scale factor so no pass mixes
+            // 1.0x targets with upscaled co-attachments.
+            for p in plan.passes.iter().filter(|p| p.kind == PassKind::Render) {
+                let atts = plan.attachments_of(p);
+                if atts.len() <= 1 {
+                    continue;
+                }
+                let any_native = atts.iter().any(|a| {
+                    let Some(&u) = uses.get(&a.tex) else {
+                        return false;
+                    };
+                    view.record(a.tex)
+                        .is_ok_and(|rec| self.store.stays_native_for_scale(rec, scale, u))
+                });
+                if any_native {
+                    for a in atts {
+                        if let Some(u) = uses.get_mut(&a.tex) {
+                            u.pin_native = true;
+                        }
+                    }
+                }
+            }
+        }
         for (id, u) in uses.iter() {
             self.store.note(*id, *u);
         }

@@ -31,7 +31,7 @@ mod conv;
 mod feed;
 mod iface;
 mod matching;
-mod ndsr;
+pub(crate) mod ndsr;
 mod ndve;
 mod offload;
 mod print;
@@ -141,7 +141,11 @@ pub(crate) struct Native {
 
 impl Native {
     pub(crate) fn new() -> Self {
-        Self::with(vec![Box::new(ndve::Ndve), Box::new(ndsr::Ndsr)])
+        Self::with(vec![
+            Box::new(ndve::Ndve),
+            Box::new(ndsr::NdsrScaled),
+            Box::new(ndsr::Ndsr),
+        ])
     }
 
     fn with(nets: Vec<Box<dyn Replacement>>) -> Self {
@@ -203,22 +207,26 @@ impl Native {
             .iter()
             .map(|d| d.program.as_str())
             .collect();
-        let (net, run) = self
-            .nets
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| self.switches[*i].0)
-            .find_map(|(i, n)| n.find(&keys).map(|r| (i, r)))?;
-        match self.attempt(net, run, cx, stats) {
-            Ok(p) => {
-                count_native(self.nets[net].name());
-                Some(p)
+        let mut last_refusal = None;
+        for net in 0..self.nets.len() {
+            if !self.switches[net].0 {
+                continue;
             }
-            Err(Refusal(reason, what)) => {
-                count_fallback(self.nets[net].name(), reason, &what);
-                None
+            let Some(run) = self.nets[net].find_in(&keys, cx.scale) else {
+                continue;
+            };
+            match self.attempt(net, run, cx, stats) {
+                Ok(p) => {
+                    count_native(self.nets[net].name());
+                    return Some(p);
+                }
+                Err(refusal) => last_refusal = Some((self.nets[net].name(), refusal)),
             }
         }
+        if let Some((name, Refusal(reason, what))) = last_refusal {
+            count_fallback(name, reason, &what);
+        }
+        None
     }
 
     fn attempt(
@@ -244,7 +252,8 @@ impl Native {
                 ),
             );
         }
-        let (_, anchor_cmd) = run_commands(&cx.frame.cmds, run).ok_or_else(|| {
+        let allow_copy = self.nets[net].allow_buffer_copy();
+        let (_, anchor_cmd) = run_commands(&cx.frame.cmds, run, allow_copy).ok_or_else(|| {
             Refusal(
                 "interleaved",
                 format!("{name}: other commands lie between the dispatches of {run:?}"),
@@ -400,7 +409,7 @@ impl Native {
                             ),
                         )
                     })?;
-                    if res.scaled {
+                    if res.scaled && !self.nets[net].allow_scaled() {
                         return refuse(
                             "resource",
                             format!("{name}: {:?} is stored at the render scale", spec.resource),
@@ -487,6 +496,7 @@ pub(crate) struct PrepareCx<'a> {
     pub(crate) textures: &'a FastMap<TexId, Res>,
     pub(crate) store: &'a crate::textures::TextureStore,
     pub(crate) pools: (&'a crate::copyback::CopyBack, &'a [(u64, u64)]),
+    pub(crate) scale: f32,
 }
 
 impl PrepareCx<'_> {

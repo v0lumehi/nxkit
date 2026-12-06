@@ -104,6 +104,21 @@ pub(crate) trait Replacement: Send + Sync {
     /// Finds the run in the program keys of the frame's dispatches.
     fn find(&self, keys: &[&str]) -> Option<Run>;
 
+    /// [`Replacement::find`] with the frame render scale (`scale`).
+    fn find_in(&self, keys: &[&str], _scale: f32) -> Option<Run> {
+        self.find(keys)
+    }
+
+    /// True when the replacement handles scaled render targets instead of requiring 1:1 native guest textures.
+    fn allow_scaled(&self) -> bool {
+        false
+    }
+
+    /// True when a `Cmd::BufferCopy` inside the dispatch span can safely remain outside the replacement.
+    fn allow_buffer_copy(&self) -> bool {
+        false
+    }
+
     /// The weight ranges to read. `accepts` and `plan` get their bytes in this order.
     fn blobs(&self) -> &'static [BlobSpec];
 
@@ -167,6 +182,12 @@ pub(crate) struct Bound {
     pub(crate) height: u32,
     /// The pixel format of the backing texture.
     pub(crate) format: nxkit_metal::Format,
+    /// True when the backing texture is stored at an upscaled/downscaled resolution.
+    pub(crate) scaled: bool,
+    /// The guest texture's native width.
+    pub(crate) guest_width: u32,
+    /// The guest texture's native height.
+    pub(crate) guest_height: u32,
 }
 
 /// The facts of a found run that a replacement may look at before it reads the weights.
@@ -177,6 +198,8 @@ pub(crate) struct RunInfo<'a> {
     pub(crate) pushes: Vec<Option<&'a [u8]>>,
     /// Each texture and image of [`Replacement::resources`] that resolves.
     pub(crate) bound: Vec<Bound>,
+    /// Frame render scale (`1.0` when native).
+    pub(crate) scale: f32,
 }
 
 impl<'a> RunInfo<'a> {
@@ -197,12 +220,21 @@ impl<'a> RunInfo<'a> {
             } else {
                 &d.textures
             };
-            if let Some((_, res, _)) = bind_of(list, slot).and_then(|b| cx.resolve(b.handle)) {
+            if let Some((id, res, _)) = bind_of(list, slot).and_then(|b| cx.resolve(b.handle)) {
+                let (guest_width, guest_height) = cx
+                    .view
+                    .record(id)
+                    .map_or((res.desc.width, res.desc.height), |r| {
+                        (r.desc.width, r.desc.height)
+                    });
                 bound.push(Bound {
                     resource: spec.resource,
                     width: res.desc.width,
                     height: res.desc.height,
                     format: res.desc.format,
+                    scaled: res.scaled,
+                    guest_width,
+                    guest_height,
                 });
             }
         }
@@ -210,6 +242,7 @@ impl<'a> RunInfo<'a> {
             keys: span.iter().map(|d| d.program.as_str()).collect(),
             pushes: span.iter().map(|d| d.push.as_deref()).collect(),
             bound,
+            scale: cx.scale,
         }
     }
 

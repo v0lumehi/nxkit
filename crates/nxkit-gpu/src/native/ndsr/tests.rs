@@ -15,6 +15,28 @@ fn bound(resource: GameResource, w: u32, h: u32, format: Format) -> Bound {
         width: w,
         height: h,
         format,
+        scaled: false,
+        guest_width: w,
+        guest_height: h,
+    }
+}
+
+fn scaled_bound(
+    resource: GameResource,
+    guest_w: u32,
+    guest_h: u32,
+    w: u32,
+    h: u32,
+    format: Format,
+) -> Bound {
+    Bound {
+        resource,
+        width: w,
+        height: h,
+        format,
+        scaled: true,
+        guest_width: guest_w,
+        guest_height: guest_h,
     }
 }
 
@@ -40,6 +62,7 @@ fn info<'a>(key: &'a str, push: &'a [u8], out: Format, size_out: [u32; 2]) -> Ru
             bound(INPUT, 1536, 864, Format::Rgba16Float),
             bound(OUTPUT, size_out[0], size_out[1], out),
         ],
+        scale: 1.0,
     }
 }
 
@@ -140,6 +163,7 @@ fn ocarina_of_time_runs_natively() -> Result<(), String> {
                 bound(INPUT, 1536, 864, Format::Rgb9E5Float),
                 bound(OUTPUT, 2048, 1152, out),
             ],
+            scale: 1.0,
         })
     };
     let s = run(&p, Format::Rg11B10Float);
@@ -152,6 +176,7 @@ fn ocarina_of_time_runs_natively() -> Result<(), String> {
             bound(INPUT, 1536, 864, Format::Rgb9E5Float),
             bound(OUTPUT, 2048, 1152, Format::Rg11B10Float),
         ],
+        scale: 1.0,
     };
     let plan = n.plan_in(&[&[0; 0x1800]], &s, &info)?;
     assert_eq!(plan.steps[0].kernel, "ndsr_light_r43_b");
@@ -251,5 +276,56 @@ fn the_weights_and_the_plan_follow_the_network_and_the_sizes() -> Result<(), Str
     // The static interface is not usable: the plan needs the sizes.
     assert!(!n.accepts(&[&[0; 0x3000]]));
     assert!(n.plan(&[&[0; 0x3000]]).is_err());
+    Ok(())
+}
+
+#[test]
+fn ndsr_scaled_skips_at_1x_and_builds_copy_or_bilinear_plan_at_4k() -> Result<(), String> {
+    let n = NdsrScaled;
+    let keys = [
+        "f8965bffbdf51d78",
+        "d17eefaff4f0bc23",
+        "a335c1db6270c355",
+        OCARINA,
+    ];
+    assert_eq!(n.find_in(&keys, 1.0), None);
+    assert_eq!(n.find_in(&keys, 2.5), Some(Run { start: 0, len: 4 }));
+    assert!(n.allow_scaled());
+    assert!(n.allow_buffer_copy());
+
+    let p = ocarina_push();
+    let info_copy = RunInfo {
+        keys: keys.to_vec(),
+        pushes: vec![None, None, None, Some(&p)],
+        bound: vec![
+            scaled_bound(INPUT, 1536, 864, 3840, 2160, Format::Rg11B10Float),
+            scaled_bound(OUTPUT, 2048, 1152, 3840, 2160, Format::Rg11B10Float),
+        ],
+        scale: 2.5,
+    };
+    let s_copy = n.shape(&info_copy);
+    assert_eq!(s_copy.refusal, None);
+    assert_eq!(&s_copy.tag[0..4], &[3840, 2160, 3840, 2160]);
+    let plan_copy = n.plan_in(&[], &s_copy, &info_copy)?;
+    assert_eq!(plan_copy.steps[0].kernel, "ndsr_scaled_copy");
+    assert_eq!(plan_copy.steps[0].groups, [240, 135, 1]);
+
+    // Lower DRS input inside 1536x864 selects bilinear resample into 3840x2160.
+    let p_drs = push(1280, 720, 2048, 1152);
+    let info_drs = RunInfo {
+        keys: keys.to_vec(),
+        pushes: vec![None, None, None, Some(&p_drs)],
+        bound: vec![
+            scaled_bound(INPUT, 1536, 864, 3840, 2160, Format::Rg11B10Float),
+            scaled_bound(OUTPUT, 2048, 1152, 3840, 2160, Format::Rg11B10Float),
+        ],
+        scale: 2.5,
+    };
+    let s_drs = n.shape(&info_drs);
+    assert_eq!(s_drs.refusal, None);
+    assert_eq!(&s_drs.tag[0..4], &[3200, 1800, 3840, 2160]);
+    let plan_drs = n.plan_in(&[], &s_drs, &info_drs)?;
+    assert_eq!(plan_drs.steps[0].kernel, "ndsr_scaled_bilinear");
+    assert_eq!(plan_drs.steps[0].groups, [240, 135, 1]);
     Ok(())
 }

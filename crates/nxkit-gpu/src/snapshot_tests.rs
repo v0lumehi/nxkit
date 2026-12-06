@@ -432,3 +432,29 @@ fn index_tex_handles_marks_image_only_and_unresolved_with_nonzero_epoch() {
     assert_eq!(visited, vec![(h_tex, TexId(1))]);
     assert_eq!(missing, vec![h_missing]);
 }
+
+#[test]
+fn live_snapshot_is_not_replay_while_from_parts_is_replay() {
+    let table = ResourceTable::new();
+    let descriptors = Descriptors::new();
+    let frame = Frame::new();
+    let plan = PassPlan::default();
+    let detail = FrameDetail::default();
+
+    let cap = Snapshot::capture(&frame, &plan, &detail, &table, &descriptors, &[], u64::MAX);
+    assert!(!cap.is_replay());
+
+    let mut into = Snapshot::from_parts(
+        Default::default(),
+        Default::default(),
+        vec![],
+        Default::default(),
+        None,
+        0,
+        vec![],
+    );
+    assert!(into.is_replay());
+
+    into.capture_into(&frame, &plan, &detail, &table, &descriptors, &[], u64::MAX);
+    assert!(!into.is_replay());
+}

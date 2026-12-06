@@ -261,7 +261,12 @@ pub(super) fn scaled_target_fits_kpass(
         && !base_fmt.is_some_and(|f| f.is_compressed());
     let eff = if scaled {
         base_fmt.map_or(scale, |f| {
-            crate::textures::clamp_target_scale(desc, f, scale)
+            crate::textures::clamp_target_scale_with_crop(
+                desc,
+                f,
+                scale,
+                u.and_then(|x| x.crop_dims),
+            )
         })
     } else {
         1.0

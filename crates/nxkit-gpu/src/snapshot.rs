@@ -55,6 +55,12 @@ pub trait EncodeView: Sync {
     ) -> bool {
         false
     }
+
+    /// True only when replaying a serialized offline frame dump (`Snapshot::from_parts`).
+    /// Live async-encoder snapshots return `false` so shaders keep marking `seen` for future frames.
+    fn is_replay(&self) -> bool {
+        false
+    }
 }
 
 /// The live tables of the front end, for the synchronous encode.
@@ -143,6 +149,8 @@ pub struct Snapshot {
     sampler_epoch: u64,
     /// The registered samplers, when the sampler table did not hold them at the flush.
     samplers: Vec<(u32, Tsc)>,
+    /// True only for offline dump snapshots built by [`Snapshot::from_parts`].
+    offline_replay: bool,
     scratch: SnapshotScratch,
 }
 
@@ -160,6 +168,7 @@ impl Snapshot {
         self.desc_epoch = 0;
         self.sampler_epoch = 0;
         self.samplers.clear();
+        self.offline_replay = false;
     }
 
     /// Copies what the encode of `frame` reads into a new [`Snapshot`].
@@ -371,6 +380,7 @@ impl Snapshot {
             desc_epoch: 0,
             sampler_epoch,
             samplers,
+            offline_replay: true,
             scratch: SnapshotScratch::default(),
         }
     }
@@ -439,6 +449,7 @@ impl Snapshot {
             desc_epoch: view.desc_epoch(),
             sampler_epoch: view.sampler_epoch(),
             samplers: samplers_out,
+            offline_replay: false,
             scratch: SnapshotScratch::default(),
         }
     }
@@ -569,6 +580,10 @@ impl EncodeView for Snapshot {
             f(h, None);
         }
         true
+    }
+
+    fn is_replay(&self) -> bool {
+        self.offline_replay
     }
 }
 

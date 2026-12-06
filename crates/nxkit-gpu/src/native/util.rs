@@ -129,8 +129,13 @@ pub(super) fn read_guest_blobs(
 }
 
 /// The command indices of the first and the last dispatch of the run, when only dispatches, barriers and fences lie
-/// between them. A copy or a draw inside the run would mean that the game does more than the chain.
-pub(super) fn run_commands(cmds: &[Cmd], run: Run) -> Option<(usize, usize)> {
+/// between them (plus `Cmd::BufferCopy` when `allow_buffer_copy` is set). A texture copy or a draw inside the run
+/// would mean that the game does more than the chain.
+pub(super) fn run_commands(
+    cmds: &[Cmd],
+    run: Run,
+    allow_buffer_copy: bool,
+) -> Option<(usize, usize)> {
     let mut seen = 0usize;
     let mut inside = 0usize;
     let (mut first, mut last) = (None, None);
@@ -145,6 +150,7 @@ pub(super) fn run_commands(cmds: &[Cmd], run: Run) -> Option<(usize, usize)> {
                 seen += 1;
             }
             Cmd::Barrier(_) | Cmd::Sync => {}
+            Cmd::BufferCopy if allow_buffer_copy => {}
             _ if first.is_some() && seen < run.start + run.len => return None,
             _ => {}
         }

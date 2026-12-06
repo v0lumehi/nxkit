@@ -16,7 +16,10 @@ const POW2_UP_TO: u64 = 4 * 1024 * 1024;
 
 /// The most buffers the pool keeps. A request that finds the pool full of busy buffers gets one that the pool does
 /// not keep.
-const MAX_POOLED: usize = 8;
+const MAX_POOLED: usize = 16;
+
+/// Size of the shared bump staging slab for batched compressed/depth/stencil uploads in one compute pass.
+pub(super) const SLAB_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The offset of each level in one staging buffer and the bytes the buffer needs, for levels of `sizes` bytes.
 pub(super) fn level_offsets(sizes: &[u64]) -> (Vec<u64>, u64) {

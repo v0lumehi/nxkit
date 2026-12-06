@@ -433,6 +433,7 @@ pub(crate) fn render_pass_with_pre(
                 },
                 has_depth: false,
                 has_stencil: false,
+                sampled_depth_only: false,
                 ..s.pc.clone()
             };
             if let Ok(mut sp) = cb.begin_render_pass_split(

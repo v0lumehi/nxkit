@@ -10,9 +10,10 @@
 //! the first part, and keeps the later parts (`Gate::pieces`). The backend walks the records of each part when the part
 //! runs ([`nxkit_nvn::backend::Backend::submit_range`]). Parts of a queue run in order, as its submits do.
 //!
-//! `NXKIT_QUEUE_SPLIT=1` turns it on. It is off by default: in Ocarina of Time it leaves no work that a flush runs
-//! before its signal (8 parts a frame before), and the analysis sums of the exposure reach guest memory, but the
-//! picture is still too bright and the frame rate was not measured cleanly yet.
+//! `NXKIT_QUEUE_SPLIT` is on by default (`NXKIT_QUEUE_SPLIT=0` turns it off): games with mid-recording cross-queue
+//! `WaitEvent`/`SignalEvent` handoffs (e.g. Ocarina of Time's main and lighting queues) require split execution so async
+//! compute does not run ahead of the work it waits on, while games without mid-recording waits return `false`
+//! immediately from [`push_split`].
 
 use nxkit_nvn::cmdbuf::CommandHandle;
 use nxkit_nvn::marks::MarkOp;

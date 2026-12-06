@@ -172,6 +172,7 @@ fn resolve_pass_targets<'a>(
     let mut scale = 1.0;
     let mut has_depth = false;
     let mut has_stencil = false;
+    let mut depth_info: Option<(TexId, nxkit_metal::Format, [u32; 2])> = None;
     let has_touched = attachments.iter().any(|a| !a.is_untouched());
     for a in attachments {
         if matches!(a.slot, Slot::Color(n) if selected & (1 << n) == 0)
@@ -245,6 +246,7 @@ fn resolve_pass_targets<'a>(
             Slot::Depth => {
                 has_depth = true;
                 has_stencil |= d.format.has_stencil();
+                depth_info = Some((a.tex, d.format, [d.width, d.height]));
             }
         }
         if let Some(list) = out.as_deref_mut() {
@@ -261,6 +263,20 @@ fn resolve_pass_targets<'a>(
         target_diag(format_args!("none, cmds {:?}", pass.cmds));
     }
     let size = size.ok_or(Skip::Target)?;
+    let sampled_depth_only = color_slots == 0
+        && !has_stencil
+        && depth_info.is_some_and(|(dtex, dfmt, [dw, dh])| {
+            dfmt == nxkit_metal::Format::Depth32Float
+                && dw != dh
+                && sh
+                    .plan
+                    .passes
+                    .iter()
+                    .filter(|p| p.kind == nxkit_nvn::passes::PassKind::Render)
+                    .filter(|p| sh.plan.attachments_of(p).iter().any(|a| a.tex == dtex))
+                    .count()
+                    == 1
+        });
     Ok(PassCtx {
         targets: Targets {
             colors: color_formats.into_iter().take(color_slots).collect(),
@@ -270,6 +286,7 @@ fn resolve_pass_targets<'a>(
         scale,
         has_depth,
         has_stencil,
+        sampled_depth_only,
     })
 }
 

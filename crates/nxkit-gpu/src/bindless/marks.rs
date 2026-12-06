@@ -47,11 +47,6 @@ impl Marks {
         )
     }
 
-    /// True when the next couple of frames will hit [`SWEEP_EVERY`], so live shaders should re-mark `seen`.
-    pub(crate) fn approaching_sweep(&self) -> bool {
-        (self.frames + 2).is_multiple_of(SWEEP_EVERY)
-    }
-
     /// Bulk variant of [`Marks::step`] filling `self.current[..words]` in one slice call when `allow_sweep` holds,
     /// or advancing the frame counter while preserving the existing `current`/`previous` sets when `dm_pool_nomark`
     /// skipped marking on this frame.

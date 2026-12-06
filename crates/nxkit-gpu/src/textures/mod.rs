@@ -110,6 +110,9 @@ pub(crate) struct Use {
     pub(crate) shader_img_write: bool,
     /// Any attachment or descriptor requests an explicit pixel-format view (`allow_views`).
     pub(crate) format_view: bool,
+    /// Active viewport dimensions for cropped window/swapchain targets (e.g. `2048x1152` inside a `2560x1440`
+    /// backing), so 4K caps clamp against the presented crop instead of unused padding.
+    pub(crate) crop_dims: Option<(u32, u32)>,
 }
 
 type ViewKey = (u64, [u32; 7]);
@@ -151,21 +154,57 @@ const FLAG_NATIVE: u8 = 1 << 5;
 pub(super) const FLAG_SHADER_IMG_WRITE: u8 = 1 << 6;
 
 /// Clamps an upscaling factor (`scale > 1.0`) per target so 3D scenes reach native 4K (`3840x2160`) without
-/// overscaling larger targets (`2048x1152`, `2560x1440` swapchain) or blowing up square shadow maps past `2048x2048`.
+/// overscaling larger targets (`2048x1152`, `2560x1440` swapchain), blowing up square shadow maps past `2048x2048`,
+/// or spending 4K fill-rate on low-resolution HDR auxiliary/envmap targets.
+#[cfg(test)]
 pub(crate) fn clamp_target_scale(
     desc: &nxkit_nvn::layout::TextureDesc,
     format: Format,
     scale: f32,
 ) -> f32 {
+    clamp_target_scale_with_crop(desc, format, scale, None)
+}
+
+fn is_hdr_float_or_depth(format: Format) -> bool {
+    format.is_depth()
+        || matches!(
+            format,
+            Format::Rg11B10Float
+                | Format::Rgba16Float
+                | Format::R16Float
+                | Format::Rg16Float
+                | Format::R32Float
+                | Format::Rg32Float
+                | Format::Rgba32Float
+        )
+}
+
+/// Crop-aware variant of [`clamp_target_scale`] that clamps 4K dimensions against `crop_dims` when a presented
+/// target only renders into an active sub-rect of its backing texture.
+pub(crate) fn clamp_target_scale_with_crop(
+    desc: &nxkit_nvn::layout::TextureDesc,
+    format: Format,
+    scale: f32,
+    crop_dims: Option<(u32, u32)>,
+) -> f32 {
     if scale <= 1.0 {
         return scale;
     }
     let w = desc.width.max(1) as f32;
-    let h = desc.height.max(1) as f32;
+    if is_hdr_float_or_depth(format) {
+        if desc.width == desc.height && desc.width <= 256 {
+            return 1.0;
+        }
+        if desc.width <= 512 && desc.height <= 288 {
+            return 1.0;
+        }
+    }
     let cap = if format.is_depth() && desc.width == desc.height && desc.width >= 1024 {
         2048.0 / w
     } else {
-        (3840.0 / w).min(2160.0 / h)
+        let eff_w = crop_dims.map_or(desc.width, |(cw, _)| cw.min(desc.width)).max(1) as f32;
+        let eff_h = crop_dims.map_or(desc.height, |(_, ch)| ch.min(desc.height)).max(1) as f32;
+        (3840.0 / eff_w).min(2160.0 / eff_h)
     };
     scale.min(cap).max(1.0)
 }
@@ -304,6 +343,30 @@ impl TextureStore {
         self.entries.get(&id)
     }
 
+    /// True when `ensure` would keep `rec` at native (`1.0x`) resolution for `scale` and `u`.
+    pub(crate) fn stays_native_for_scale(&self, rec: &TextureRecord, scale: f32, u: Use) -> bool {
+        if scale <= 1.0 {
+            return true;
+        }
+        let flags = self.flags.get(&rec.id).copied().unwrap_or(0);
+        let is_native = (flags & FLAG_NATIVE) != 0;
+        let data = rec.desc.width < MIN_SCALED_SIDE || rec.desc.height < MIN_SCALED_SIDE;
+        let mapped_format = texture_format(rec.desc.format).map(|m| m.format());
+        if data
+            || u.pin_native
+            || !u.attachment
+            || is_native
+            || u.shader_img_write
+            || (flags & (FLAG_PINNED | FLAG_SHADER_IMG_WRITE)) != 0
+            || mapped_format.is_some_and(|f| f.is_compressed())
+        {
+            return true;
+        }
+        mapped_format.is_some_and(|f| {
+            clamp_target_scale_with_crop(&rec.desc, f, scale, u.crop_dims) <= 1.0
+        })
+    }
+
     /// The texture of `id` in the shape the frame needs. A texture with another description is made again.
     pub(crate) fn ensure(
         &mut self,
@@ -342,7 +405,9 @@ impl TextureStore {
             && (flags & FLAG_PINNED) == 0
             && !mapped_format.is_some_and(|f| f.is_compressed());
         let effective_scale = if wants_scale {
-            mapped_format.map_or(scale, |f| clamp_target_scale(&rec.desc, f, scale))
+            mapped_format.map_or(scale, |f| {
+                clamp_target_scale_with_crop(&rec.desc, f, scale, u.crop_dims)
+            })
         } else {
             1.0
         };

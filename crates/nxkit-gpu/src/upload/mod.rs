@@ -18,7 +18,7 @@ pub(crate) use self::dirty::Dirty;
 pub(crate) use self::sparse::virtual_window;
 use self::surface::surface;
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nxkit_metal::{
     CommandBuffer, ComputeCommand, ComputePass, Context, DataBuffer, Deswizzler, Format, GobOrder,
@@ -163,17 +163,7 @@ impl Transfer {
             .begin_frame();
     }
 
-    /// Uploads the guest data of `rec` into the scaled texture `res`: the plain upload fills a staging texture of the
-    /// native size, and the scaling is queued for [`Transfer::flush_scaled`]. Counts as lost what it cannot do.
-    pub(crate) fn upload_scaled(
-        &self,
-        cb: &mut CommandBuffer,
-        scratch: &Scratch,
-        pools: &GuestPools,
-        rec: &TextureRecord,
-        res: &Res,
-        wait: bool,
-    ) -> Result<(), Skip> {
+    fn prepare_scaled_staging(&self, rec: &TextureRecord, res: &Res) -> Result<Res, Skip> {
         if !ScaledUploads::supports(res) {
             nxkit_nvn::diag::example(
                 nxkit_nvn::diag::Reason::UploadScaledLost,
@@ -184,18 +174,17 @@ impl Transfer {
             );
             return Err(Skip::Transfer);
         }
-        let staging = self
-            .scaled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .staging(rec, res)?;
-        let _ = self.upload(cb, scratch, pools, rec, &staging, wait)?;
-        cb.retain(staging.tex.clone());
         self.scaled
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .queue(&staging, res);
-        Ok(())
+            .staging(rec, res)
+    }
+
+    fn queue_scaled(&self, staging: &Res, res: &Res) {
+        self.scaled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .queue(staging, res);
     }
 
     /// Queues the scaling of a scaled texture's contents into its native successor (`TextureStore::take_carries`).
@@ -214,8 +203,35 @@ impl Transfer {
             .flush(cb)
     }
 
+    /// Starts a single-compute-pass upload batch that shares one encoder and bump staging slab across textures.
+    pub(crate) fn begin_batch<'a, 'cb>(
+        &'a self,
+        cb: &'cb mut CommandBuffer,
+    ) -> Result<UploadBatch<'a, 'cb>, Skip> {
+        self.begin_batch_with_slab(cb, staging::SLAB_BYTES)
+    }
+
+    pub(crate) fn begin_batch_with_slab<'a, 'cb>(
+        &'a self,
+        cb: &'cb mut CommandBuffer,
+        slab_bytes: u64,
+    ) -> Result<UploadBatch<'a, 'cb>, Skip> {
+        let gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let pass = cb
+            .begin_compute_pass(self.deswizzler.table())
+            .map_err(|_| Skip::Transfer)?;
+        Ok(UploadBatch {
+            transfer: self,
+            pass,
+            _gate: gate,
+            waited: false,
+            slab: buffered::SlabState::new(slab_bytes),
+        })
+    }
+
     /// Encodes the deswizzle of all levels and layers of `rec` into `res`. Returns the final Metal stage that
     /// writes `res` (`Stages::DISPATCH` for plain deswizzle compute, `Stages::BLIT` for linear/buffered copies).
+    #[cfg(test)]
     pub(crate) fn upload(
         &self,
         cb: &mut CommandBuffer,
@@ -226,12 +242,43 @@ impl Transfer {
         wait: bool,
     ) -> Result<Stages, Skip> {
         let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if rec.layout.linear {
-            return self.upload_linear(cb, pools, rec, res, wait);
+        let mut pass = cb
+            .begin_compute_pass(self.deswizzler.table())
+            .map_err(|_| Skip::Transfer)?;
+        if wait && pass.encode(&ComputeCommand::WaitForEarlierPasses).is_err() {
+            pass.end();
+            return Err(Skip::Transfer);
         }
-        let r = self.upload_block_linear(cb, scratch, pools, rec, res, wait);
+        let r = self.upload_in_pass(&mut pass, None, scratch, pools, rec, res);
+        pass.end();
+        r
+    }
+
+    fn upload_in_pass(
+        &self,
+        pass: &mut ComputePass<'_>,
+        slab: Option<&mut buffered::SlabState>,
+        scratch: &Scratch,
+        pools: &GuestPools,
+        rec: &TextureRecord,
+        res: &Res,
+    ) -> Result<Stages, Skip> {
+        let d = res.desc;
+        if rec.layout.linear {
+            let r = self.copy_linear_in_pass(pass, pools, rec, res);
+            if let Err(why) = r {
+                upload_failed(format_args!(
+                    "linear {:?} {}x{} stride {}: {why:?}",
+                    d.format,
+                    d.width,
+                    d.height,
+                    row_pitch(rec)
+                ));
+            }
+            return r.map(|()| Stages::BLIT);
+        }
+        let r = self.upload_block_linear_in_pass(pass, slab, scratch, pools, rec, res);
         if let Err(why) = r {
-            let d = res.desc;
             upload_failed(format_args!(
                 "{:?} {:?} {}x{}x{} levels {} layers {}: {why:?}",
                 d.format, d.kind, d.width, d.height, d.depth, d.mip_levels, d.array_layers
@@ -240,14 +287,14 @@ impl Transfer {
         r
     }
 
-    fn upload_block_linear(
+    fn upload_block_linear_in_pass(
         &self,
-        cb: &mut CommandBuffer,
+        pass: &mut ComputePass<'_>,
+        slab: Option<&mut buffered::SlabState>,
         scratch: &Scratch,
         pools: &GuestPools,
         rec: &TextureRecord,
         res: &Res,
-        wait: bool,
     ) -> Result<Stages, Skip> {
         let surf = surface(rec, res, self.order)?;
         let (guest, base) = self.source(rec, pools)?;
@@ -255,22 +302,13 @@ impl Transfer {
         let d = res.desc;
         tiny_upload(rec, res, guest, base);
         let buffered = buffered::via_buffer(d.format) || !d.shader_write;
-        let mut pass = cb
-            .begin_compute_pass(self.deswizzler.table())
-            .map_err(|_| Skip::Transfer)?;
-        if wait && pass.encode(&ComputeCommand::WaitForEarlierPasses).is_err() {
-            pass.end();
-            return Err(Skip::Transfer);
-        }
-        let r = if buffered {
-            self.upload_buffered(&mut pass, scratch, guest, base, &surf, (rec, res))
+        if buffered {
+            self.upload_buffered_in_pass(pass, slab, scratch, guest, base, &surf, (rec, res))
                 .map(|()| Stages::BLIT)
         } else {
-            self.upload_plain(&mut pass, scratch, guest, base, &surf, res)
+            self.upload_plain(pass, scratch, guest, base, &surf, res)
                 .map(|()| Stages::DISPATCH)
-        };
-        pass.end();
-        r
+        }
     }
 
     fn upload_plain(
@@ -309,16 +347,13 @@ impl Transfer {
         Ok(())
     }
 
-    /// A pitch-linear texture is a plain copy of its rows: guest memory holds the texels row by row, `stride` bytes
-    /// apart. NVN linear textures have one level and one layer, which is all this copies.
-    fn upload_linear(
+    fn copy_linear_in_pass(
         &self,
-        cb: &mut CommandBuffer,
+        pass: &mut ComputePass<'_>,
         pools: &GuestPools,
         rec: &TextureRecord,
         res: &Res,
-        wait: bool,
-    ) -> Result<Stages, Skip> {
+    ) -> Result<(), Skip> {
         let d = res.desc;
         static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         if d.kind == TextureKind::D3
@@ -352,38 +387,9 @@ impl Transfer {
                 row_pitch(rec)
             );
         }
-        let r = self.copy_linear(cb, pools, rec, res, wait);
-        if let Err(why) = r {
-            upload_failed(format_args!(
-                "linear {:?} {}x{} stride {}: {why:?}",
-                d.format,
-                d.width,
-                d.height,
-                row_pitch(rec)
-            ));
-        }
-        r.map(|()| Stages::BLIT)
-    }
-
-    fn copy_linear(
-        &self,
-        cb: &mut CommandBuffer,
-        pools: &GuestPools,
-        rec: &TextureRecord,
-        res: &Res,
-        wait: bool,
-    ) -> Result<(), Skip> {
-        let d = res.desc;
         let (guest, base) = self.source(rec, pools)?;
         tiny_upload(rec, res, &guest, base);
-        let mut pass = cb
-            .begin_compute_pass(self.deswizzler.table())
-            .map_err(|_| Skip::Transfer)?;
-        if wait && pass.encode(&ComputeCommand::WaitForEarlierPasses).is_err() {
-            pass.end();
-            return Err(Skip::Transfer);
-        }
-        let r = linear_parts(rec, &d)
+        linear_parts(rec, &d)
             .into_iter()
             .try_for_each(|(region, off)| {
                 pass.encode(&ComputeCommand::CopyGuestToTexture {
@@ -395,9 +401,7 @@ impl Transfer {
                     region,
                 })
                 .map_err(|_| Skip::Transfer)
-            });
-        pass.end();
-        r
+            })
     }
 
     /// Encodes the copy of the whole texture back into guest memory, in its block-linear layout. `end` encodes the
@@ -566,5 +570,69 @@ impl Transfer {
             total += bytes(level);
         }
         Ok(total)
+    }
+}
+
+/// Batched texture uploads sharing one Metal 4 compute pass and a bump staging slab.
+pub(crate) struct UploadBatch<'a, 'cb> {
+    transfer: &'a Transfer,
+    pass: ComputePass<'cb>,
+    _gate: MutexGuard<'a, ()>,
+    waited: bool,
+    slab: buffered::SlabState,
+}
+
+impl UploadBatch<'_, '_> {
+    fn ensure_wait(&mut self, wait: bool) -> Result<(), Skip> {
+        if wait && !self.waited {
+            self.pass
+                .encode(&ComputeCommand::WaitForEarlierPasses)
+                .map_err(|_| Skip::Transfer)?;
+            self.waited = true;
+        }
+        Ok(())
+    }
+
+    /// Encodes the upload of `rec` into `res` inside the shared compute pass.
+    pub(crate) fn upload(
+        &mut self,
+        scratch: &Scratch,
+        pools: &GuestPools,
+        rec: &TextureRecord,
+        res: &Res,
+        wait: bool,
+    ) -> Result<Stages, Skip> {
+        self.ensure_wait(wait)?;
+        self.transfer.upload_in_pass(
+            &mut self.pass,
+            Some(&mut self.slab),
+            scratch,
+            pools,
+            rec,
+            res,
+        )
+    }
+
+    /// Uploads `rec` into a native-size staging texture inside the shared pass and queues scaling into `res`.
+    pub(crate) fn upload_scaled(
+        &mut self,
+        scratch: &Scratch,
+        pools: &GuestPools,
+        rec: &TextureRecord,
+        res: &Res,
+        wait: bool,
+    ) -> Result<(), Skip> {
+        let staging = self.transfer.prepare_scaled_staging(rec, res)?;
+        let _ = self.upload(scratch, pools, rec, &staging, wait)?;
+        self.pass.retain(staging.tex.clone());
+        self.transfer.queue_scaled(&staging, res);
+        Ok(())
+    }
+
+    /// Flushes any pending slab `CopyBufferToTexture` commands and ends the shared compute pass.
+    pub(crate) fn finish(mut self) -> Result<(), Skip> {
+        let r = self.slab.flush(&mut self.pass, false);
+        self.pass.end();
+        r
     }
 }

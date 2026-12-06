@@ -69,6 +69,57 @@ impl From<Source> for Outcome {
     }
 }
 
+/// Specialized function constants declared in a stage's `_b.json`.
+#[derive(Clone, Copy, Default)]
+struct StageFc {
+    gmem_flat: bool,
+    pool_nomark: bool,
+    no_border: bool,
+    no_bz: bool,
+}
+
+impl StageFc {
+    fn gmem_flat(self, on: bool) -> Option<bool> {
+        self.gmem_flat.then_some(on)
+    }
+
+    fn pool_nomark(self, on: bool) -> Option<bool> {
+        self.pool_nomark.then_some(on)
+    }
+
+    fn no_border(self) -> Option<bool> {
+        self.no_border.then_some(true)
+    }
+}
+
+fn read_stage_fc(dir: &Path, stem: &str) -> StageFc {
+    let json_path = dir.join(format!("{stem}.json"));
+    let json_path = if json_path.is_file() {
+        json_path
+    } else if let Some(base) = stem.strip_suffix("_bp") {
+        dir.join(format!("{base}_b.json"))
+    } else {
+        json_path
+    };
+    let Ok(text) = std::fs::read_to_string(&json_path) else {
+        return StageFc::default();
+    };
+    let Some(json) = crate::json::parse(&text) else {
+        return StageFc::default();
+    };
+    let flag = |k| {
+        json.get(k)
+            .and_then(crate::json::Json::as_bool)
+            .unwrap_or(false)
+    };
+    StageFc {
+        gmem_flat: flag("gmem_flat_fc"),
+        pool_nomark: flag("pool_nomark_fc"),
+        no_border: flag("no_border_fc"),
+        no_bz: flag("no_bz_fc"),
+    }
+}
+
 /// The shared state of the worker threads.
 struct Work {
     entries: Vec<Entry>,
@@ -80,10 +131,12 @@ struct Work {
     must_done: AtomicUsize,
     alive: AtomicUsize,
     counts: [AtomicUsize; 7],
-    libs: Mutex<HashMap<String, Option<ShaderLibrary>>>,
+    libs: Mutex<HashMap<String, Option<(ShaderLibrary, StageFc)>>>,
     cache: Arc<PipelineCache>,
     has_fallbacks: Arc<AtomicBool>,
     fallbacks: Arc<Mutex<FastSet<u64>>>,
+    gmem_flat: bool,
+    pool_nomark: bool,
     ctx: Context,
     dir: PathBuf,
     start: Instant,
@@ -98,7 +151,7 @@ struct Work {
 }
 
 impl Work {
-    fn lib(&self, stem: &str) -> Option<ShaderLibrary> {
+    fn lib(&self, stem: &str) -> Option<(ShaderLibrary, StageFc)> {
         if let Some(l) = self
             .libs
             .lock()
@@ -110,7 +163,11 @@ impl Work {
         let path = self.dir.join(format!("{stem}.metallib"));
         let l = path
             .is_file()
-            .then(|| ShaderLibrary::from_path(&self.ctx, &path).ok())
+            .then(|| {
+                ShaderLibrary::from_path(&self.ctx, &path)
+                    .ok()
+                    .map(|lib| (lib, read_stage_fc(&self.dir, stem)))
+            })
             .flatten();
         self.libs
             .lock()
@@ -121,15 +178,16 @@ impl Work {
 
     fn render(&self, r: &RenderRec) -> Option<Outcome> {
         let (key, vertex_key) = r.key.zip(r.vertex_key)?;
-        let vl = self.lib(&r.vertex.0)?;
-        let fl = match &r.fragment {
+        let (vl, vfc) = self.lib(&r.vertex.0)?;
+        let frag = match &r.fragment {
             Some((s, _)) => Some(self.lib(s)?),
             None => None,
         };
-        let fragment = fl
+        let ffc = frag.as_ref().map(|(_, fc)| *fc);
+        let fragment = frag
             .as_ref()
             .zip(r.fragment.as_ref())
-            .map(|(l, (_, e))| (l, e.as_str()));
+            .map(|((l, _), (_, e))| (l, e.as_str()));
         let mut desc = RenderPipelineDesc::new((&vl, r.vertex.1.as_str()), fragment, &[]);
         desc.colors = r.colors.clone();
         desc.vertex_layout = r.layout.clone();
@@ -137,6 +195,16 @@ impl Work {
         desc.sample_count = r.samples;
         desc.alpha_to_coverage = r.a2c;
         desc.support_icb = r.icb;
+        desc.gmem_flat = [
+            vfc.gmem_flat(self.gmem_flat),
+            ffc.and_then(|f| f.gmem_flat(self.gmem_flat)),
+        ];
+        desc.pool_nomark = [
+            vfc.pool_nomark(self.pool_nomark),
+            ffc.and_then(|f| f.pool_nomark(self.pool_nomark)),
+        ];
+        desc.no_border = [vfc.no_border(), ffc.and_then(StageFc::no_border)];
+        desc.no_bz = ffc.and_then(|f| f.no_bz.then_some(false));
         // what no archive holds is compiled, so that the runtime archive keeps it for the next start
         desc.persist = true;
         let at = if r.fallback { key ^ FALLBACK_KEY } else { key };
@@ -172,20 +240,24 @@ impl Work {
     fn mesh(&self, m: &MeshRec) -> Option<Outcome> {
         let key = m.key?;
         let load = |s: &Option<(String, String)>| match s {
-            Some((stem, e)) => self.lib(stem).map(|l| Some((l, e.clone()))),
+            Some((stem, e)) => self
+                .lib(stem)
+                .map(|(l, fc)| Some((l, fc, e.clone()))),
             None => Some(None),
         };
         let (object, fragment) = (load(&m.object)?, load(&m.fragment)?);
-        let mesh = (self.lib(&m.mesh.0)?, m.mesh.1.clone());
+        let (mesh_lib, mfc) = self.lib(&m.mesh.0)?;
         if self.cache.cached_render(key).is_some() {
             return Some(Outcome::Cached);
         }
-        fn as_ref(s: &Option<(ShaderLibrary, String)>) -> Option<(&ShaderLibrary, &str)> {
-            s.as_ref().map(|(l, e)| (l, e.as_str()))
+        fn as_ref(s: &Option<(ShaderLibrary, StageFc, String)>) -> Option<(&ShaderLibrary, &str)> {
+            s.as_ref().map(|(l, _, e)| (l, e.as_str()))
         }
+        let ofc = object.as_ref().map(|(_, fc, _)| *fc);
+        let ffc = fragment.as_ref().map(|(_, fc, _)| *fc);
         let desc = MeshPipelineDesc {
             object: as_ref(&object),
-            mesh: (&mesh.0, mesh.1.as_str()),
+            mesh: (&mesh_lib, m.mesh.1.as_str()),
             fragment: as_ref(&fragment),
             colors: m.colors.clone(),
             sample_count: m.samples,
@@ -193,10 +265,22 @@ impl Work {
             object_threads: m.object_threads,
             mesh_threads: m.mesh_threads,
             payload_bytes: m.payload,
-            gmem_flat: [None, None, None],
-            pool_nomark: [None, None, None],
-            no_border: [None, None, None],
-            no_bz: None,
+            gmem_flat: [
+                ofc.and_then(|f| f.gmem_flat(self.gmem_flat)),
+                mfc.gmem_flat(self.gmem_flat),
+                ffc.and_then(|f| f.gmem_flat(self.gmem_flat)),
+            ],
+            pool_nomark: [
+                ofc.and_then(|f| f.pool_nomark(self.pool_nomark)),
+                mfc.pool_nomark(self.pool_nomark),
+                ffc.and_then(|f| f.pool_nomark(self.pool_nomark)),
+            ],
+            no_border: [
+                ofc.and_then(StageFc::no_border),
+                mfc.no_border(),
+                ffc.and_then(StageFc::no_border),
+            ],
+            no_bz: ffc.and_then(|f| f.no_bz.then_some(false)),
         };
         Some(
             self.cache
@@ -209,15 +293,27 @@ impl Work {
         let done = match e {
             Entry::Render(r) => self.render(r),
             Entry::Mesh(m) => self.mesh(m),
-            Entry::Compute(c) => c.key.zip(self.lib(&c.function.0)).map(|(key, l)| {
-                self.cache.compute_traced(key, &l, &c.function.1).map_or(
-                    Outcome::Failed,
-                    |(_, s)| match s {
-                        // a compute pipeline of the build's archive is a load, like a render pipeline's
-                        Source::Compiled(_) => Outcome::Compute,
-                        other => other.into(),
-                    },
-                )
+            Entry::Compute(c) => c.key.zip(self.lib(&c.function.0)).map(|(key, (l, fc))| {
+                if fc.gmem_flat || fc.pool_nomark || fc.no_border {
+                    let consts = nxkit_metal::StageConsts {
+                        gmem_flat: fc.gmem_flat(self.gmem_flat),
+                        pool_nomark: fc.pool_nomark(self.pool_nomark),
+                        no_border: fc.no_border(),
+                        no_bz: None,
+                    };
+                    self.cache
+                        .compute_specialized(key, &l, &c.function.1, consts)
+                        .map_or(Outcome::Failed, |_| Outcome::Compute)
+                } else {
+                    self.cache.compute_traced(key, &l, &c.function.1).map_or(
+                        Outcome::Failed,
+                        |(_, s)| match s {
+                            // a compute pipeline of the build's archive is a load, like a render pipeline's
+                            Source::Compiled(_) => Outcome::Compute,
+                            other => other.into(),
+                        },
+                    )
+                }
             }),
         };
         done.unwrap_or(Outcome::Skipped)
@@ -342,6 +438,8 @@ impl Pipelines {
             cache: self.cache.clone(),
             has_fallbacks: self.has_topology_fallbacks.clone(),
             fallbacks: self.topology_fallbacks.clone(),
+            gmem_flat: self.gmem_flat.load(Ordering::Relaxed),
+            pool_nomark: self.pool_nomark.load(Ordering::Relaxed),
             ctx: self.ctx.clone(),
             dir: shader_dir.to_path_buf(),
             start: Instant::now(),
@@ -573,6 +671,23 @@ mod lookup {
         let second = build(vec![file], false);
         let p = Pipelines::new(&ctx, &second).unwrap();
         p.prewarm(&seen, 0, &shaders, None, None, None);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn read_stage_fc_parses_flags_and_falls_back_from_pull_stem() {
+        let tmp = std::env::temp_dir().join(format!("nxkit-prewarm-fc-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(
+            tmp.join("abcd_b.json"),
+            br#"{"gmem_flat_fc":true,"pool_nomark_fc":true,"no_border_fc":true,"no_bz_fc":true}"#,
+        )
+        .unwrap();
+        let fc = read_stage_fc(&tmp, "abcd_bp");
+        assert!(fc.gmem_flat && fc.pool_nomark && fc.no_border && fc.no_bz);
+        assert_eq!(fc.gmem_flat(false), Some(false));
+        assert_eq!(fc.pool_nomark(true), Some(true));
+        assert_eq!(fc.no_border(), Some(true));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

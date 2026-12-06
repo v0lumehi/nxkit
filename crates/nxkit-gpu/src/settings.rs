@@ -202,7 +202,7 @@ impl Default for NativeNet {
 
 impl NativeNet {
     /// The names of the networks that have switches.
-    pub const NAMES: [&'static str; 2] = ["ndve", "ndsr"];
+    pub const NAMES: [&'static str; 3] = ["ndve", "ndsr_scaled", "ndsr"];
 
     fn from_env(env: &Env, net: &str) -> Self {
         let name = |suffix: &str| format!("NXKIT_{}{suffix}", net.to_ascii_uppercase());

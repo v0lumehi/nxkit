@@ -184,6 +184,7 @@ impl Gpu {
                 textures: &textures,
                 store: &self.store,
                 pools: (&self.copyback, self.gmem.learned()),
+                scale,
             },
             &mut stats,
         );

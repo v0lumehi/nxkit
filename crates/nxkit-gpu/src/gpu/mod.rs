@@ -265,10 +265,6 @@ pub struct Gpu {
     rename: Arc<crate::rename::Renamer>,
     /// The temporal upscale of `game.json`, when it is on (`tupscale`).
     tupscale: Option<crate::tupscale::Tupscale>,
-    /// Descriptor epoch on the last pool prepare (`dm_pool_nomark` resets to marking for 4 frames when it changes).
-    last_pool_desc_epoch: u64,
-    /// Remaining frames in which live shaders mark `p->seen` (`dm_pool_nomark == false`) before relaxing.
-    pool_mark_frames: u32,
     /// Cached sampler descriptors from the latest flush that sent them (`enc_thread = true` omits unchanged tables).
     samplers_cache: Vec<(u32, nxkit_nvn::tic::Tsc)>,
     /// Per-batch-slot reusable argument table for merge pre/post compute passes.
@@ -364,8 +360,6 @@ impl Gpu {
             vis_pool: Arc::default(),
             rename,
             tupscale: crate::tupscale::Tupscale::new(ctx, config.temporal_upscale),
-            last_pool_desc_epoch: u64::MAX,
-            pool_mark_frames: 4,
             samplers_cache: Vec::new(),
             merge_tables: vec![None; nxkit_metal::BATCHES_IN_FLIGHT],
             fence_pools: vec![Vec::new(); nxkit_metal::BATCHES_IN_FLIGHT],
@@ -512,23 +506,6 @@ impl Gpu {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear();
-        }
-    }
-
-    /// Returns whether live pool-reading shaders should bypass `dm_pool_mark` (`dm_pool_nomark == true`) on this frame.
-    pub(super) fn next_pool_nomark(&mut self, reads_pool: bool, desc_epoch: u64) -> bool {
-        if desc_epoch != self.last_pool_desc_epoch || !reads_pool {
-            self.last_pool_desc_epoch = desc_epoch;
-            self.pool_mark_frames = 4;
-        }
-        if self.bindless.approaching_sweep() {
-            self.pool_mark_frames = self.pool_mark_frames.max(3);
-        }
-        if self.pool_mark_frames > 0 {
-            self.pool_mark_frames -= 1;
-            false
-        } else {
-            true
         }
     }
 

@@ -34,12 +34,16 @@ struct PassMeta {
     allowed_enc: Stages,
     /// All stages that a queue barrier must cover to wait for the full pass (including trailing block stores).
     full_wait_stages: Stages,
+    /// Execution-order anchor of the contiguous `kpass` run this pass belongs to (`None` for non-`kpass`).
+    kpass_group: Option<usize>,
 }
 
 /// Plans pass-exact fence waits/signals and transitively prunes redundant edges.
 pub(crate) struct FencePlanner {
     pass_count: usize,
     exec_meta: Vec<PassMeta>,
+    /// Current contiguous `kpass` run anchor execution position (persists across `Sync` passes).
+    kpass_run_anchor: Option<usize>,
     /// Transitive closure of prior `exec_pos` passes guaranteed finished before each `exec_pos`'s `primary` stage.
     sync: Vec<Vec<u64>>,
     word_count: usize,
@@ -56,6 +60,7 @@ impl FencePlanner {
         Self {
             pass_count,
             exec_meta: Vec::with_capacity(exec_cap),
+            kpass_run_anchor: None,
             sync: Vec::with_capacity(exec_cap),
             word_count,
             fence_ids: FastMap::default(),
@@ -100,6 +105,15 @@ impl FencePlanner {
         } else {
             primary
         };
+        let kpass_group = if kp {
+            let anchor = self.kpass_run_anchor.get_or_insert(exec_pos);
+            Some(*anchor)
+        } else {
+            if kind != PassKind::Sync {
+                self.kpass_run_anchor = None;
+            }
+            None
+        };
         let words = (exec_pos + 1).div_ceil(64).max(self.word_count);
         if words > self.word_count {
             self.word_count = words;
@@ -112,6 +126,7 @@ impl FencePlanner {
             primary,
             allowed_enc,
             full_wait_stages,
+            kpass_group,
         });
         self.sync.push(vec![0u64; self.word_count]);
         exec_pos
@@ -149,6 +164,10 @@ impl FencePlanner {
         }
     }
 
+    pub(crate) fn kpass_group(&self, exec_pos: usize) -> Option<usize> {
+        self.exec_meta.get(exec_pos).and_then(|m| m.kpass_group)
+    }
+
     pub(crate) fn sync_covers(&self, consumer_exec: usize, prod_exec: usize) -> bool {
         self.sync
             .get(consumer_exec)
@@ -173,12 +192,13 @@ impl FencePlanner {
     fn get_or_alloc_fence(&mut self, prod_exec: usize, raw_after: Stages) -> u32 {
         let meta = self.exec_meta[prod_exec];
         let after = Self::signal_stages(meta, raw_after);
-        if let Some(&id) = self.fence_ids.get(&(prod_exec, after)) {
+        let key_exec = meta.kpass_group.unwrap_or(prod_exec);
+        if let Some(&id) = self.fence_ids.get(&(key_exec, after)) {
             return id;
         }
         let id = self.alloc_anon_fence();
-        self.fence_ids.insert((prod_exec, after), id);
-        if let Some(sig) = self.signal_fences.get_mut(meta.pass_index) {
+        self.fence_ids.insert((key_exec, after), id);
+        if let Some(sig) = self.signal_fences.get_mut(self.exec_meta[key_exec].pass_index) {
             sig.push(FenceSignal { fence: id, after });
         }
         id
@@ -281,6 +301,20 @@ impl FencePlanner {
             for (prod_exec, prod_stages) in bucket {
                 let prod_meta = self.exec_meta[prod_exec];
                 let actual_after = Self::signal_stages(prod_meta, prod_stages);
+                // Consecutive `kpass` passes in the same run synchronize inside one compute encoder (`WaveHazards`).
+                if cons_meta.kpass_group.is_some()
+                    && cons_meta.kpass_group == prod_meta.kpass_group
+                {
+                    if actual_after.contains(prod_meta.primary) {
+                        Self::bit_set(&mut local_covered, prod_exec);
+                        Self::or_into(&mut local_covered, &self.sync[prod_exec]);
+                        if cons_mask.contains(cons_meta.primary) {
+                            Self::bit_set(&mut cons_sync, prod_exec);
+                            Self::or_into(&mut cons_sync, &self.sync[prod_exec]);
+                        }
+                    }
+                    continue;
+                }
                 if Self::has_bit(&local_covered, prod_exec)
                     && prod_meta.primary.contains(prod_stages)
                     && (prod_stages == prod_meta.primary

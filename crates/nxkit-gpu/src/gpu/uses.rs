@@ -278,8 +278,6 @@ impl Gpu {
         stats: &mut EncodeStats,
     ) -> TexPrep {
         let hitch = crate::diag("hitch");
-        self.prune_handle_caches();
-        self.store.reclaim_recycled();
         for id in &image_uses.all {
             let u = uses.entry(*id).or_default();
             u.memoryless = false;

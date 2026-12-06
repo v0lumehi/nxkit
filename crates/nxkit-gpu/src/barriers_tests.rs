@@ -370,58 +370,150 @@ fn clear_completed_drops_cross_frame_hazards_but_keeps_subsequent_seed() {
 }
 
 #[test]
-fn consecutive_kpass_passes_sharing_target_produce_dispatch_device_alias_barrier() {
-    use nxkit_nvn::frame::ClearKeeps;
+fn contiguous_kpass_run_shares_one_fence_without_buf_pollution() {
+    use nxkit_nvn::frame::{ClearKeeps, Cmd, Span};
     use nxkit_nvn::passes::{AttachmentPlan, Boundary, LoadAction, Pass, Slot, StoreAction};
 
-    let frame = Frame::default();
-    let att0 = AttachmentPlan::from_parts(
-        TexId(1),
-        Slot::Color(0),
-        Default::default(),
-        0,
-        LoadAction::Clear,
-        StoreAction::Store,
-        false,
-        false,
-        ClearKeeps::Nothing,
-        32,
-    );
-    let att1 = AttachmentPlan::from_parts(
-        TexId(1),
-        Slot::Color(0),
-        Default::default(),
-        0,
-        LoadAction::Load,
-        StoreAction::Store,
-        false,
-        false,
-        ClearKeeps::Nothing,
-        32,
-    );
+    let att = |tex: TexId, load: LoadAction| {
+        AttachmentPlan::from_parts(
+            tex,
+            Slot::Color(0),
+            Default::default(),
+            0,
+            load,
+            StoreAction::Store,
+            false,
+            false,
+            ClearKeeps::Nothing,
+            32,
+        )
+    };
+    let span = |start: u32| Span { start, len: 1 };
+    let frame = Frame {
+        cmds: vec![Cmd::Draw {
+            state: nxkit_nvn::frame::DrawState {
+                color_write: 1,
+                ..Default::default()
+            },
+            reads: span(0),
+        }],
+        lists: vec![TexId(1)],
+        ..Frame::default()
+    };
+    let img = |reads: Vec<TexId>| crate::images::PassImages {
+        reads,
+        writes: Vec::new(),
+        conservative_writes: false,
+    };
     let mut plan = PassPlan::default();
     plan.passes = vec![
         Pass::from_parts(PassKind::Render, Boundary::Start, 0..0, 0..1, 0..0, 0..0),
         Pass::from_parts(PassKind::Render, Boundary::Targets, 0..0, 1..2, 0..0, 0..0),
+        Pass::from_parts(PassKind::Render, Boundary::Targets, 0..1, 2..3, 0..0, 0..0),
     ];
-    plan.attachments = vec![att0, att1];
+    plan.attachments = vec![
+        att(TexId(1), LoadAction::Clear),
+        att(TexId(2), LoadAction::Clear),
+        att(TexId(3), LoadAction::Clear),
+    ];
+    let images = [img(vec![]), img(vec![]), img(vec![TexId(1), TexId(2)])];
+    let direct: FastSet<TexId> = [TexId(1), TexId(2)].into_iter().collect();
     let mut state = BarrierState::default();
-    let barriers = state.plan_ordered(
+    let barriers = state.plan_ordered_with_buf(
         &frame,
         &plan,
         &FastMap::default(),
         None,
-        &[],
+        &images,
         &FastSet::default(),
         &crate::clearfold::ClearFold::empty(),
-        &[0, 1],
+        &[0, 1, 2],
         &FastMap::default(),
-        &[true, true],
+        &[true, true, false],
         &[],
         &FastSet::default(),
+        &[(None, false), (None, false), (Some(Stages::VERTEX), false)],
+        &[false, false, false],
+        &direct,
     );
-    let dep = barriers.before[1].expect("second kpass must depend on first");
-    assert!(dep.after.contains(Stages::DISPATCH));
+    assert!(barriers.before[0].is_none());
+    assert!(barriers.before[1].is_none());
+    assert!(barriers.before[2].is_none());
+    assert!(barriers.before_pre[2].is_none());
+    assert_eq!(barriers.fence_count, 1);
+    assert_eq!(barriers.signal_fences[0].len(), 1);
+    assert!(barriers.signal_fences[1].is_empty());
+    assert_eq!(barriers.wait_fences[2].len(), 1);
+    assert_eq!(barriers.wait_fences[2][0].fence, 0);
+}
+
+#[test]
+fn contiguous_kpass_run_suppresses_intra_run_alias_barrier_but_keeps_external_device_alias() {
+    use nxkit_metal::Visibility;
+    use nxkit_nvn::frame::{ClearKeeps, Cmd, Frame};
+    use nxkit_nvn::passes::{AttachmentPlan, Boundary, LoadAction, Pass, Slot, StoreAction};
+
+    let att = |tex: TexId, load: LoadAction| {
+        AttachmentPlan::from_parts(
+            tex,
+            Slot::Color(0),
+            Default::default(),
+            0,
+            load,
+            StoreAction::Store,
+            false,
+            false,
+            ClearKeeps::Nothing,
+            32,
+        )
+    };
+    let frame = Frame {
+        cmds: vec![Cmd::Draw {
+            state: nxkit_nvn::frame::DrawState {
+                color_write: 1,
+                ..Default::default()
+            },
+            reads: Span::default(),
+        }],
+        ..Frame::default()
+    };
+    let img = |reads: Vec<TexId>| crate::images::PassImages {
+        reads,
+        writes: Vec::new(),
+        conservative_writes: false,
+    };
+    let mut plan = PassPlan::default();
+    plan.passes = vec![
+        Pass::from_parts(PassKind::Render, Boundary::Start, 0..0, 0..1, 0..0, 0..0),
+        Pass::from_parts(PassKind::Render, Boundary::Targets, 0..0, 1..2, 0..0, 0..0),
+        Pass::from_parts(PassKind::Render, Boundary::Targets, 0..1, 2..3, 0..0, 0..0),
+    ];
+    plan.attachments = vec![
+        att(TexId(1), LoadAction::Clear),
+        att(TexId(2), LoadAction::Clear),
+        att(TexId(3), LoadAction::Clear),
+    ];
+    let images = [img(vec![]), img(vec![TexId(1)]), img(vec![TexId(2)])];
+    let mut state = BarrierState::default();
+    let barriers = state.plan_ordered_with_buf(
+        &frame,
+        &plan,
+        &FastMap::default(),
+        None,
+        &images,
+        &FastSet::default(),
+        &crate::clearfold::ClearFold::empty(),
+        &[0, 1, 2],
+        &FastMap::default(),
+        &[true, true, false],
+        &[],
+        &FastSet::default(),
+        &[(None, false), (None, false), (None, false)],
+        &[false, false, false],
+        &FastSet::default(),
+    );
+    assert!(barriers.before[1].is_none());
+    let dep = barriers.before[2].expect("external consumer needs DeviceAlias barrier");
     assert_eq!(dep.visibility, Visibility::DeviceAlias);
 }
 

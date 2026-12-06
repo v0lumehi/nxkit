@@ -242,6 +242,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         &lib,
         &entries.text,
     )?;
+    let mut cs_tg = (shader == Shader::Compute).then(|| local_size(s));
     let msl = if let Some(m) = &job.mesh_stage
         && m.kind == "ms"
         && let Some(direct) = super::mesh_direct::try_direct_mesh(&msl, m, ctx.partners.is_empty())
@@ -251,6 +252,11 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         && let Some(fp16) = super::frag_fp16::try_lower_frag_fp16(&msl)
     {
         fp16
+    } else if let Some(tg) = cs_tg
+        && let Some((par_msl, new_tg)) = super::comp_fill::try_parallel_zero_fill(&msl, tg)
+    {
+        cs_tg = Some(new_tg);
+        par_msl
     } else {
         msl
     };
@@ -315,7 +321,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         stage: stage_name.to_string(),
         entry: "main0".into(),
         msl_entry_kind: kind(shader).into(),
-        threadgroup_size: (shader == Shader::Compute).then(|| local_size(s)),
+        threadgroup_size: cs_tg,
         c1: facts::hex(&job.c1),
         notes,
         drv_unfillable: super::refl::unfillable(&reads, stage_name),

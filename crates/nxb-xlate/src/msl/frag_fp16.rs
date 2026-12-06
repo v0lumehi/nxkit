@@ -196,10 +196,10 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
             continue;
         }
 
-        if !is_dw_float_load(rhs_trim) {
+        if !rhs.contains("as_type<") {
             scan_v_idents(rhs, |rv| {
                 adj_rev.entry(lhs_v).or_default().push(rv);
-                if !rhs.contains("as_type<") && is_float_var(rv) {
+                if is_float_var(rv) {
                     adj_fwd.entry(rv).or_default().push(lhs_v);
                 }
             });

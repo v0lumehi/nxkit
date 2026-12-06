@@ -145,6 +145,51 @@ pub(super) fn run_prefix(
         inp.ords,
         &pass_merge.tails,
     );
+    let mut direct_kpass_tex: FastSet<TexId> = FastSet::default();
+    {
+        let mut seen_barrier: FastSet<TexId> = FastSet::default();
+        let mut aliased_barrier: FastSet<TexId> = FastSet::default();
+        for (&tex_id, res) in inp.textures {
+            if tex_id != res.barrier_id || !seen_barrier.insert(res.barrier_id) {
+                aliased_barrier.insert(res.barrier_id);
+                direct_kpass_tex.remove(&res.barrier_id);
+            } else if res.desc.kind == nxkit_metal::TextureKind::D2
+                && res.desc.mip_levels == 1
+                && res.desc.array_layers == 1
+                && res.desc.depth == 1
+                && !aliased_barrier.contains(&res.barrier_id)
+            {
+                direct_kpass_tex.insert(res.barrier_id);
+            }
+        }
+        for (idx, pass) in inp.plan.passes.iter().enumerate() {
+            if !kpass_plan.is_kpass.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            for a in inp.plan.attachments_of(pass) {
+                if a.is_untouched() {
+                    continue;
+                }
+                let bid = aliases.get(&a.tex).copied().unwrap_or(a.tex);
+                if !direct_kpass_tex.contains(&bid) {
+                    continue;
+                }
+                let direct_ok = a.view.level() == 0
+                    && a.view.layer() == 0
+                    && inp.textures.get(&a.tex).is_some_and(|r| {
+                        match a.view.format().and_then(crate::format_map::texture_format) {
+                            Some(crate::format_map::Mapped::Exact(f)) if !r.widened => {
+                                f == r.desc.format
+                            }
+                            _ => true,
+                        }
+                    });
+                if !direct_ok {
+                    direct_kpass_tex.remove(&bid);
+                }
+            }
+        }
+    }
     let barrier_plan = barriers.plan_ordered_with_buf(
         inp.frame,
         inp.plan,
@@ -160,6 +205,7 @@ pub(super) fn run_prefix(
         &single_subres,
         &gpu_driven,
         &frag_mem_barrier,
+        &direct_kpass_tex,
     );
     stats.barrier_ns = stats
         .barrier_ns

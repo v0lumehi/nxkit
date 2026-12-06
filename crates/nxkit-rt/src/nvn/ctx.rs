@@ -542,10 +542,17 @@ impl Gpu {
     }
 
     /// `nvnQueuePresentTexture`: puts the present into the frame, flushes the frame and tells the backend.
-    pub(crate) fn present(&self, present: Present) -> AbiResult<()> {
+    pub(crate) fn present(&self, mut present: Present) -> AbiResult<()> {
         super::gateseq::note(format_args!("PRESENT"));
         {
             let mut front = self.lock();
+            let extent = front
+                .resources()
+                .get(present.texture)
+                .ok()
+                .map(|r| (r.desc.width, r.desc.height));
+            present.crop = crate::layer::present_crop(present.crop, extent);
+            crate::layer::frame_queued((self.settings.clock_ns)());
             let held = self.release_all(&mut front, &mut self.gate());
             if let Err(e) = held {
                 log_once(

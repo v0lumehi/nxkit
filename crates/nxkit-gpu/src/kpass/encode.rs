@@ -360,6 +360,7 @@ pub(crate) fn encode_run(
     stats: &mut EncodeStats,
 ) {
     let mut prepared = Vec::with_capacity(indices.len());
+    let mut had_fallback = false;
     for &idx in indices {
         let Some(pass) = sh.plan.passes.get(idx) else {
             continue;
@@ -370,18 +371,27 @@ pub(crate) fn encode_run(
         match prepare_one(sh, scratch, idx, pass) {
             Ok(p) => prepared.push(p),
             Err(why) => {
-                if !prepared.is_empty() {
-                    if dispatch_batch(sh, cb, tables, &prepared, stats).is_err() {
+                had_fallback = true;
+                let flushed_prior = !prepared.is_empty();
+                if flushed_prior {
+                    if dispatch_batch(sh, cb, tables, &prepared, &[], stats).is_err() {
                         stats.skip(Skip::Encode);
                     }
                     prepared.clear();
                 }
                 if why == Skip::Pipeline {
                     stats.skip(why);
-                    crate::fence::signal_skipped(sh, cb, &tables.copy, idx, stats);
                 } else {
-                    crate::encode::render_pass(sh, cb, tables, scratch, cs, idx, pass, stats);
-                    // Bridge FRAGMENT -> DISPATCH so downstream passes waiting on DISPATCH wait for this fallback.
+                    let extra_dep = flushed_prior.then_some(Dependency {
+                        scope: Scope::FromEarlierPasses,
+                        after: Stages::DISPATCH,
+                        before: Stages::VERTEX | Stages::FRAGMENT,
+                        visibility: Visibility::DeviceAlias,
+                    });
+                    crate::encode::render_pass_with_dep(
+                        sh, cb, tables, scratch, cs, idx, pass, extra_dep, stats,
+                    );
+                    // Bridge FRAGMENT -> DISPATCH so later kpasses/signaling wait on this fallback render pass.
                     if let Ok(mut bridge) = cb.begin_compute_pass(&tables.copy) {
                         let _ = bridge.encode(&ComputeCommand::Depend(Dependency {
                             scope: Scope::FromEarlierPasses,
@@ -389,14 +399,6 @@ pub(crate) fn encode_run(
                             before: Stages::DISPATCH,
                             visibility: Visibility::DeviceAlias,
                         }));
-                        for s in sh.barriers.signal_fences.get(idx).into_iter().flatten() {
-                            if let Some(fence) = sh.fences.get(s.fence as usize) {
-                                let _ = bridge.encode(&ComputeCommand::UpdateFence {
-                                    fence: fence.clone(),
-                                    after: Stages::DISPATCH,
-                                });
-                            }
-                        }
                         bridge.end();
                     } else {
                         stats.skip(Skip::Encode);
@@ -405,8 +407,14 @@ pub(crate) fn encode_run(
             }
         }
     }
-    if !prepared.is_empty() && dispatch_batch(sh, cb, tables, &prepared, stats).is_err() {
-        stats.skip(Skip::Encode);
+    if !prepared.is_empty() {
+        if dispatch_batch(sh, cb, tables, &prepared, indices, stats).is_err() {
+            stats.skip(Skip::Encode);
+        }
+    } else if had_fallback {
+        for &idx in indices {
+            crate::fence::signal_skipped(sh, cb, &tables.copy, idx, stats);
+        }
     }
 }
 
@@ -415,6 +423,7 @@ fn dispatch_batch(
     cb: &mut CommandBuffer,
     tables: &Tables,
     batch: &[PreparedKpass],
+    signal_indices: &[usize],
     stats: &mut EncodeStats,
 ) -> Result<(), MetalError> {
     let mut enc = cb.begin_compute_pass(&tables.copy)?;
@@ -505,7 +514,12 @@ fn dispatch_batch(
         stats.draws += 1;
         stats.kpass_passes += 1;
     }
-    let _ = crate::fence::compute_signal_many(sh, &mut enc, batch.iter().map(|it| it.index), stats);
+    let _ = crate::fence::compute_signal_many(
+        sh,
+        &mut enc,
+        signal_indices.iter().copied(),
+        stats,
+    );
     enc.end();
     Ok(())
 }

@@ -70,8 +70,9 @@ fn snap_compute_boundaries(weights: &[u32], kinds: &[PassKind], ends: &mut Vec<u
         if snaps_between_compute(kinds, e) {
             let lo = prev + 1;
             let hi = next.saturating_sub(1);
+            let max_d = e.saturating_sub(lo).max(hi.saturating_sub(e));
             let mut chosen = e;
-            for d in 1..=8usize {
+            for d in 1..=max_d {
                 if e + d <= hi && !snaps_between_compute(kinds, e + d) {
                     chosen = e + d;
                     break;

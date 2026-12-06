@@ -208,6 +208,7 @@ impl BarrierState {
             single_subres,
             &[],
             &[],
+            &FastSet::default(),
         )
     }
 
@@ -229,6 +230,7 @@ impl BarrierState {
         single_subres: &FastSet<TexId>,
         gpu_driven: &[(Option<Stages>, bool)],
         frag_mem: &[bool],
+        direct_kpass_tex: &FastSet<TexId>,
     ) -> BarrierPlan {
         let n = plan.passes.len();
         let mut out = BarrierPlan {
@@ -338,6 +340,7 @@ impl BarrierState {
                     .iter()
                     .any(|(id, _)| blit_written.contains(aliases.get(id).unwrap_or(id)));
             let exec_pos = planner.register_pass(index, p.kind, kp, has_blit_store);
+            let kp_group = planner.kpass_group(exec_pos);
             fence_edges.clear();
 
             for (list, render_stage) in [
@@ -350,7 +353,15 @@ impl BarrierState {
                 for &id in list {
                     let id = *aliases.get(&id).unwrap_or(&id);
                     if let Some(th) = self.pending.get(&id)
-                        && th.wait_into(None, cb, false, q, &mut nearest, &mut fence_edges)
+                        && th.wait_into(
+                            None,
+                            cb,
+                            false,
+                            kp_group,
+                            q,
+                            &mut nearest,
+                            &mut fence_edges,
+                        )
                     {
                         if is_render {
                             pre_before = join(pre_before, stage);
@@ -374,6 +385,7 @@ impl BarrierState {
                         sub,
                         frag_cb,
                         false,
+                        kp_group,
                         &mut main_q,
                         &mut nearest,
                         &mut fence_edges,
@@ -391,6 +403,7 @@ impl BarrierState {
                         sub,
                         frag_cb,
                         true,
+                        kp_group,
                         &mut main_q,
                         &mut nearest,
                         &mut fence_edges,
@@ -457,7 +470,9 @@ impl BarrierState {
                 (k & (crate::diag::KnobBits::ALL_BAR | crate::diag::KnobBits::NO_BARRIER) == 0)
                     && !crate::nobar(index);
             let has_buf_copy = bufs::has_buffer_copy(frame, p.cmds.clone());
-            let is_buf_writer = p.kind == PassKind::Compute || kp || has_buf_copy;
+            let is_buf_writer = p.kind == PassKind::Compute
+                || (kp && frag_mem.get(index).copied().unwrap_or(false))
+                || has_buf_copy;
             if is_render {
                 self.buf_hazard.apply_consumer(
                     &mut planner,
@@ -531,8 +546,9 @@ impl BarrierState {
                 } else {
                     mine
                 };
-                let fence_write = !kp && !(is_render && blit_written.contains(id));
-                th.record_write(sub, stages, kp, fence_write, exec_pos, ep);
+                let alias_write = kp && !direct_kpass_tex.contains(id);
+                let fence_write = !(is_render && blit_written.contains(id));
+                th.record_write(sub, stages, alias_write, fence_write, exec_pos, ep);
             }
             let vs_stages = if is_render { Stages::VERTEX } else { mine };
             for &id in &t.pre_reads {

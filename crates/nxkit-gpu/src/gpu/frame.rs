@@ -355,17 +355,20 @@ impl Gpu {
             );
             (out, crate::encode::PreppedPasses::default())
         } else {
-            let (prepped, out) = nxkit_metal::thread::Pool::side().join(
+            let ((prepped, mega_ns), (out, prefix_ns)) = nxkit_metal::thread::Pool::side().join(
                 || {
-                    crate::encode::prepare_mega_passes(
+                    let t = Instant::now();
+                    let p = crate::encode::prepare_mega_passes(
                         &prep_sh,
                         &scratch,
                         self.threads,
                         &mut self.preprep_scratches,
-                    )
+                    );
+                    (p, nanos(t, Instant::now()))
                 },
                 || {
-                    nxkit_metal::autorelease_pool(|| {
+                    let t = Instant::now();
+                    let o = nxkit_metal::autorelease_pool(|| {
                         prefix::run_prefix(
                             prefix_inp,
                             &mut self.barriers,
@@ -373,9 +376,17 @@ impl Gpu {
                             first,
                             &mut stats,
                         )
-                    })
+                    });
+                    (o, nanos(t, Instant::now()))
                 },
             );
+            if hitch {
+                eprintln!(
+                    "DIAG hitch pre-join: mega {:.2} ms, prefix {:.2} ms",
+                    mega_ns as f64 / 1e6,
+                    prefix_ns as f64 / 1e6,
+                );
+            }
             (out, prepped)
         };
         let need_fences = out.barrier_plan.fence_count as usize;

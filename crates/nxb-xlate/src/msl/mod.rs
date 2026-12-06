@@ -20,6 +20,9 @@ pub mod args;
 #[cfg(test)]
 mod bind_tests;
 pub mod buffers;
+pub mod comp_fill;
+#[cfg(test)]
+mod comp_fill_tests;
 pub mod control;
 mod decls;
 mod domain;

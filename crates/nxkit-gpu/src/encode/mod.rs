@@ -168,7 +168,34 @@ pub(crate) fn render_pass(
     pass: &Pass,
     stats: &mut EncodeStats,
 ) {
-    render_pass_with_pre(sh, cb, tables, scratch, cs, index, pass, None, stats);
+    render_pass_inner(sh, cb, tables, scratch, cs, index, pass, None, None, stats);
+}
+
+/// Encodes one render pass into `cb` with an optional extra pre-pass dependency barrier.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_pass_with_dep(
+    sh: &EncodeCtx<'_>,
+    cb: &mut CommandBuffer,
+    tables: &Tables,
+    scratch: &Scratch,
+    cs: &mut ChunkScratch,
+    index: usize,
+    pass: &Pass,
+    extra_dep: Option<Dependency>,
+    stats: &mut EncodeStats,
+) {
+    render_pass_inner(
+        sh,
+        cb,
+        tables,
+        scratch,
+        cs,
+        index,
+        pass,
+        None,
+        extra_dep,
+        stats,
+    );
 }
 
 /// Encodes one render pass into `cb`, optionally reusing a pre-batched indirect [`Prepass`].
@@ -182,6 +209,33 @@ pub(crate) fn render_pass_with_pre(
     index: usize,
     pass: &Pass,
     pre_override: Option<Prepass>,
+    stats: &mut EncodeStats,
+) {
+    render_pass_inner(
+        sh,
+        cb,
+        tables,
+        scratch,
+        cs,
+        index,
+        pass,
+        pre_override,
+        None,
+        stats,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pass_inner(
+    sh: &EncodeCtx<'_>,
+    cb: &mut CommandBuffer,
+    tables: &Tables,
+    scratch: &Scratch,
+    cs: &mut ChunkScratch,
+    index: usize,
+    pass: &Pass,
+    pre_override: Option<Prepass>,
+    extra_dep: Option<Dependency>,
     stats: &mut EncodeStats,
 ) {
     if sh.clear_fold.skips(index) {
@@ -338,6 +392,9 @@ pub(crate) fn render_pass_with_pre(
         push_dep(dep);
     }
     if let Some(dep) = sh.barriers.before.get(index).copied().flatten() {
+        push_dep(dep);
+    }
+    if let Some(dep) = extra_dep {
         push_dep(dep);
     }
     if patch.is_some_and(|a| a.flags & nxkit_patch_abi::PASS_BARRIER != 0) {

@@ -86,6 +86,7 @@ pub(super) struct WaitSink<'a> {
     pub(super) nearest: &'a mut Option<usize>,
     pub(super) fence_edges: &'a mut Vec<(usize, Stages, Stages)>,
     pub(super) cons_before: Stages,
+    pub(super) kpass_group: Option<usize>,
 }
 
 /// Per-`TexId` hazard state separating whole-texture accesses from single `(level, layer)` attachment accesses.
@@ -122,6 +123,12 @@ impl TexHazard {
         let Some(w) = h.write else {
             return false;
         };
+        if sink
+            .kpass_group
+            .is_some_and(|g| h.last_write.is_some_and(|prod| prod >= g))
+        {
+            return false;
+        }
         note_max(sink.nearest, h.last_write);
         if let Some(prod) = h.last_write
             && h.fence_write
@@ -138,7 +145,11 @@ impl TexHazard {
     }
 
     fn apply_write_wait(h: &Hazard, sink: &mut WaitSink<'_>) {
-        if let Some(w) = h.write {
+        if let Some(w) = h.write
+            && !sink
+                .kpass_group
+                .is_some_and(|g| h.last_write.is_some_and(|prod| prod >= g))
+        {
             note_max(sink.nearest, h.last_write);
             if let Some(prod) = h.last_write
                 && h.fence_write
@@ -307,6 +318,7 @@ impl TexHazard {
         sub: Option<Subres>,
         cons_before: Stages,
         is_write: bool,
+        kpass_group: Option<usize>,
         acc: &mut QueueAcc,
         nearest: &mut Option<usize>,
         fence_edges: &mut Vec<(usize, Stages, Stages)>,
@@ -319,6 +331,7 @@ impl TexHazard {
             nearest,
             fence_edges,
             cons_before,
+            kpass_group,
         };
         if is_write {
             self.wait_write(sub, &mut sink);

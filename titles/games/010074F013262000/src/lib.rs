@@ -46,8 +46,7 @@ const SETTINGS: Fact<Settings> = Fact::new(
         },
         display_versions: &[("82d187fe9ef9be921b8e1b1cddf7bd28", "2.2.1")],
         pad_layout: "full",
-        // Keep `overlap` off (default) while running Metal encoding on its own thread so game CPU work and command
-        // buffer encoding overlap instead of serializing (~19 ms combined frame time at 4K).
+        // Run Metal encoding on its own thread so game CPU work and command buffer encoding run in parallel (~19 ms combined frame time at 4K).
         enc_thread: true,
         ..Settings::DEFAULT
     },

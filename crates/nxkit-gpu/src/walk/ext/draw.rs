@@ -138,16 +138,6 @@ impl Walker {
             .reserve_exact((st.occ.sbuf[0].count_ones() + st.occ.sbuf[1].count_ones()) as usize);
         sbufs_into(st, 0, Stage::Vertex, &mut d.sbufs);
         sbufs_into(st, 1, Stage::Fragment, &mut d.sbufs);
-        // With the overlap on, the storage buffers of a draw get a copy too: the CPU writes some of them for the next
-        // frame while the GPU still draws this one (Breath of the Wild's dialog text). The encoder uses the copy only
-        // for a binding that the shader does not write. Dispatches keep the buffer itself.
-        if self.snap_sbufs && !self.prewalking {
-            for b in &mut d.sbufs {
-                if b.size <= crate::rename::SNAPSHOT_MAX_BYTES {
-                    b.snapshot = self.snapshot(mem, b.address, b.size);
-                }
-            }
-        }
         d.textures
             .reserve_exact(texture_count(st, 0) + texture_count(st, 1));
         textures_into(st, 0, Stage::Vertex, &mut d.textures);
@@ -159,7 +149,7 @@ impl Walker {
         if !d.images.is_empty() {
             self.track.truncated();
         }
-        d.has_snapshot = d.ubos.iter().chain(&d.sbufs).any(|u| u.snapshot.is_some());
+        d.has_snapshot = d.ubos.iter().any(|u| u.snapshot.is_some());
         d
     }
 
@@ -225,17 +215,10 @@ impl Walker {
             samplers_into(st, textures, stage, &mut d.samplers);
             images_into(st, textures, stage, &mut d.images);
         }
-        if self.snap_sbufs && !self.prewalking {
-            for b in &mut d.sbufs {
-                if b.size <= crate::rename::SNAPSHOT_MAX_BYTES {
-                    b.snapshot = self.snapshot(mem, b.address, b.size);
-                }
-            }
-        }
         if !d.images.is_empty() {
             self.track.truncated();
         }
-        d.has_snapshot = d.ubos.iter().chain(&d.sbufs).any(|u| u.snapshot.is_some());
+        d.has_snapshot = d.ubos.iter().any(|u| u.snapshot.is_some());
         d
     }
 }

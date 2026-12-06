@@ -308,9 +308,9 @@ pub struct DrawDetail {
     pub args: DrawArgs,
     /// The uniform buffers.
     pub ubos: Vec<UboDetail>,
-    /// The bound storage buffers. `snapshot` is normally `None` unless overlap sbuf snapshots are active.
+    /// The bound storage buffers.
     pub sbufs: Vec<UboDetail>,
-    /// True when any binding in `ubos` or `sbufs` carries a `snapshot`.
+    /// True when any binding in `ubos` carries a `snapshot`.
     pub has_snapshot: bool,
     /// The textures. A separate texture (`nvnCommandBufferBindSeparateTexture`) has the slot
     /// [`SEPARATE_TEXTURE_SLOT0`] + its index, as `reg` of the reflection.
@@ -511,12 +511,7 @@ pub struct FrameDetail {
     /// The timestamp reports (`nvnCommandBufferReportCounter`) and value reports (`nvnCommandBufferReportValue`) of the
     /// frame, in command order.
     pub reports: Vec<CounterReport>,
-    /// The storage ranges that this frame reads and writes from a copy of its own (`rename`), taken at the flush when
-    /// overlap is enabled.
-    pub(crate) rename: Option<Arc<Capture>>,
-    /// The storage bindings of the frame whose use (written or only read) the encoder inspects; `None` means all.
-    pub(crate) rename_check: Option<Vec<(u8, u32, u32)>>,
-    /// True if any UBO or SBO binding in `draws` or `dispatches` carries a `snapshot`.
+    /// True if any UBO binding in `draws` or `dispatches` carries a `snapshot`.
     pub(crate) has_snapshots: bool,
     /// Bitmask of `DRAW_FLAG_*` summary properties for `draws`.
     pub(crate) draw_flags: u8,
@@ -585,10 +580,8 @@ impl CounterReport {
     }
 }
 
-mod capture;
 mod flags;
 mod texlist;
-pub(crate) use capture::{CapRange, Capture, Kind};
 
 /// The most draws of one multi-draw that the pre-pass copies. The rest are left out and counted.
 pub(crate) const MAX_MULTI: u32 = 4096;

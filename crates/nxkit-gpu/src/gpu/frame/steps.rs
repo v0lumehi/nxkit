@@ -37,24 +37,11 @@ type Written = (
     FastMap<TexId, (Dirty, usize)>,
 );
 
-/// What `Gpu::rename_begin` prepares for a frame: rename map, slot buffer, merge runs and indirect snapshots.
-type RenameSlot = (
-    crate::rename::RenameMap,
-    Option<Arc<DataBuffer>>,
-    Vec<crate::rename::MergeRun>,
-    FastMap<(u64, u32), u64>,
-);
-
 /// Disjoint `Gpu` borrows needed by [`prepare_batch_with`] to overlap with other frame-prep work.
 pub(super) struct BatchCx<'a> {
     pub(super) threads: usize,
-    pub(super) overlap: bool,
-    pub(super) ctx: &'a Context,
     pub(super) ring: &'a mut BatchRing,
     pub(super) gmem: &'a mut crate::gmem::Gmem,
-    pub(super) rename: &'a crate::rename::Renamer,
-    pub(super) programs: &'a crate::programs::Programs,
-    pub(super) merge_tables: &'a mut Vec<Option<nxkit_metal::ArgumentTable>>,
     pub(super) preload: &'a super::preload::PreloadThread,
 }
 
@@ -65,8 +52,6 @@ pub(super) struct BatchPrep {
     pub(super) batch: nxkit_metal::Batch,
     pub(super) has_tail_cb: bool,
     pub(super) region: usize,
-    pub(super) rename: RenameSlot,
-    pub(super) merge_table: Option<nxkit_metal::ArgumentTable>,
     pub(super) gmem_buf: Option<Arc<DataBuffer>>,
     pub(super) gmem_logs: Arc<crate::gmem::GmemLogs>,
     pub(super) scratch: Arc<Scratch>,
@@ -104,24 +89,6 @@ pub(super) fn prepare_batch_with(
     if hitch {
         mark(t0, "ring-learn");
     }
-    let rename = rename_begin_with(
-        cx.overlap,
-        cx.rename,
-        cx.programs,
-        cx.gmem.learned(),
-        detail,
-        pools,
-        region,
-    );
-    let merge_table = if rename.2.is_empty() {
-        None
-    } else {
-        let slot = &mut cx.merge_tables[region];
-        if slot.is_none() {
-            *slot = nxkit_metal::ArgumentTable::new(cx.ctx, 31, 0).ok();
-        }
-        slot.clone()
-    };
     let gmem_buf = cx.gmem.refresh(region, pools);
     cx.gmem.logs().begin(region, cx.gmem.ranges());
     let gmem_logs = cx.gmem.logs().clone();
@@ -137,52 +104,11 @@ pub(super) fn prepare_batch_with(
         batch,
         has_tail_cb,
         region,
-        rename,
-        merge_table,
         gmem_buf,
         gmem_logs,
         scratch,
         preload,
     })
-}
-
-/// Starts the rename slot for the frame when overlap is on, returning the map of CPU buffer handles to renamed
-/// bindings read, the buffer of the slot, the merge ranges and CPU-written indirect-arg snapshots.
-fn rename_begin_with(
-    overlap: bool,
-    rename: &crate::rename::Renamer,
-    programs: &crate::programs::Programs,
-    gmem_learned: &[(u64, u64)],
-    detail: &FrameDetail,
-    pools: &Arc<GuestPools>,
-    region: usize,
-) -> RenameSlot {
-    if overlap {
-        let gpu_writes = rename.note_rw_writes(detail, programs);
-        let b = rename.begin_slot(region, detail.rename.as_ref(), gmem_learned, &gpu_writes);
-        let runs: Vec<crate::rename::MergeRun> = b
-            .merges
-            .into_iter()
-            .filter_map(|(cap, idx, addr, size, slot, copy2)| {
-                let guest = pools.resolve(addr, u64::from(size)).ok()?.real;
-                Some(crate::rename::MergeRun {
-                    cap,
-                    idx,
-                    guest,
-                    slot,
-                    copy2,
-                })
-            })
-            .collect();
-        (b.map, b.buf, runs, b.indirect_snaps)
-    } else {
-        (
-            crate::rename::RenameMap::new(),
-            None,
-            Vec::new(),
-            FastMap::default(),
-        )
-    }
 }
 
 impl Gpu {

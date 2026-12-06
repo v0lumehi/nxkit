@@ -255,33 +255,3 @@ fn the_depth_mode_of_the_device_reaches_the_pipelines() {
     backend.device_modes(false, false);
     assert!(!backend.lock_gpu().depth_zero_to_one());
 }
-
-#[test]
-fn overlap_waits_for_previous_fence_and_falls_back_on_copyback() {
-    let Ok(ctx) = Context::system_default() else {
-        return;
-    };
-    let guest = Arc::new(GuestMemory::allocate(&ctx, 1 << 20).unwrap());
-    let settings = GpuSettings {
-        overlap: true,
-        ..GpuSettings::default()
-    };
-    let backend = GpuBackend::new(&ctx, guest, &settings).unwrap();
-    backend.flushed.store(5, Ordering::Release);
-    backend.encoded.store(5, Ordering::Release);
-    backend.done.store(3, Ordering::Release);
-    assert_eq!(
-        Backend::wait_fence(&*backend, Fence(5), u64::MAX),
-        WaitResult::Done
-    );
-    assert_eq!(backend.done.load(Ordering::Acquire), 4);
-
-    backend.copied_fence.store(5, Ordering::Release);
-    backend.flushed.store(6, Ordering::Release);
-    backend.encoded.store(6, Ordering::Release);
-    assert_eq!(
-        Backend::wait_fence(&*backend, Fence(6), u64::MAX),
-        WaitResult::Done
-    );
-    assert_eq!(backend.done.load(Ordering::Acquire), 6);
-}

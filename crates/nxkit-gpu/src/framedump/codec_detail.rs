@@ -523,8 +523,6 @@ pub(super) fn read_detail(r: &mut Reader<'_>) -> Result<FrameDetail, String> {
         dispatches,
         reports,
         runs,
-        rename: None,
-        rename_check: None,
         has_snapshots,
         draw_flags,
         tex_handles: Default::default(),

@@ -137,16 +137,11 @@ fn prepare_one(
                     .map_err(|_| Skip::Encode)?;
                 (count, base_vertex as u32, base_instance, index_type, real)
             } else {
-                let real = if let Ok(len) = u32::try_from(bytes)
-                    && let Some(r) = sh.env.rename.resolve(address, len)
-                {
-                    r
-                } else {
-                    sh.pools
-                        .resolve(address, bytes as u64)
-                        .map_err(|_| Skip::Buffer)?
-                        .real
-                };
+                let real = sh
+                    .pools
+                    .resolve(address, bytes as u64)
+                    .map_err(|_| Skip::Buffer)?
+                    .real;
                 (count, base_vertex as u32, base_instance, index_type, real)
             }
         }

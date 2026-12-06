@@ -140,7 +140,6 @@ fn settings(m: &Manifest) -> Value {
         ("present_snap", flag(t.present_snap)),
         ("pso_mtl4", flag(t.pso_mtl4)),
         ("enc_thread", flag(t.enc_thread)),
-        ("overlap", flag(t.overlap)),
         ("rec_lock", flag(t.rec_lock)),
         ("pace_profile", s(t.pace_profile)),
         ("rendercond_stale", s(t.rendercond_stale)),

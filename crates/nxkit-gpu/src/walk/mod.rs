@@ -194,10 +194,6 @@ pub(crate) struct Walker {
     frame_snaps: std::cell::RefCell<FastMap<SnapKey, Arc<[u8]>>>,
     /// The bytes of a range that is compared with an earlier copy. It keeps its capacity.
     snap_tmp: std::cell::RefCell<Vec<u8>>,
-    /// Copies every bound UBO when 1-frame-ahead overlap is enabled.
-    copy_all: bool,
-    /// Copies draw storage buffers when 1-frame-ahead overlap is enabled.
-    snap_sbufs: bool,
     prof: prof::Prof,
     /// The bytes of the uniform update that is being written. It keeps its capacity between updates.
     update_bytes: Vec<u8>,
@@ -256,8 +252,6 @@ impl Walker {
             snap_pool: std::cell::RefCell::new(FastMap::default()),
             frame_snaps: std::cell::RefCell::new(FastMap::default()),
             snap_tmp: std::cell::RefCell::new(Vec::new()),
-            copy_all: false,
-            snap_sbufs: false,
             prof: prof::Prof::new(),
             update_bytes: Vec::new(),
             cache: cache::Cache::default(),
@@ -284,11 +278,6 @@ impl Walker {
             prewalked_pieces: FastMap::default(),
             has_snapshots: std::cell::Cell::new(false),
         }
-    }
-
-    pub(crate) fn set_overlap(&mut self, overlap: bool) {
-        self.copy_all = overlap;
-        self.snap_sbufs = overlap;
     }
 
     pub(crate) fn program_set(&mut self, program: u64, keys: &[StageKey]) {

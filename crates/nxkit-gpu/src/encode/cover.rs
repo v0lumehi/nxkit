@@ -133,10 +133,7 @@ fn read_guest_checked(sh: &Shared<'_>, addr: u64, out: &mut [u8]) -> bool {
     let Ok(sz) = u32::try_from(out.len()) else {
         return false;
     };
-    if sz == 0
-        || sh.env.rename.is_gpu_written(addr, sz)
-        || sh.env.rename.resolve(addr, sz).is_some()
-    {
+    if sz == 0 {
         return false;
     }
     sh.read_guest(addr, out)

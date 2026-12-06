@@ -187,10 +187,10 @@ pipeline that calls them.
 |---|---|---|
 | 0 support | `fastmap`, `ordinal`, `skip`, `lru`, `json`, `jobs`, `format_map`, `settings`, `guest`, `diag` | general helpers, the ordinals of a frame's commands, why a command is skipped, the format tables, the settings and the diagnostic switches (`diag`: categories, knobs, filters and the handle map of the `barr` check) |
 | 1 frame data | `detail`, `stats`, `poolreg`, `pools` (with `pools::overlay`), `guestpools`, `translate` | what the front end hands over, the counters of a frame, the pool map, NVN state values in Metal terms |
-| 2 resources | `snapshot`, `textures`, `upload`, `scaled`, `copyback`, `clear`, `programs`, `pipelines` (with `pipelines::coverage`), `pull`, `bindless`, `gmem`, `images`, `rename`, `private` | the Metal objects of the resource table |
+| 2 resources | `snapshot`, `textures`, `upload`, `scaled`, `copyback`, `clear`, `programs`, `pipelines` (with `pipelines::coverage`), `pull`, `bindless`, `gmem`, `images`, `private` | the Metal objects of the resource table |
 | 3 planning | `drawctx`, `probe`, `geometry`, `draws`, `mesh`, `indirect`, `barriers`, `native` (with the NDSR and NDVE replacements), `tupscale`, `queries`, `icbs` | what the planning of a draw reads (`drawctx::Shared`), and one draw or dispatch in Metal terms. Also the native replacements, the temporal upscale, the GPU counters, the indirect command buffers and the observer interface of the analyses (`probe`) |
 | 4 encode | `encode` (with `EncodeCtx`), `passes`, `encthread`, `blit` | the Metal 4 command buffers of a frame |
-| 5 analyses | `gatediag`, `health`, `meshvis`, `nanscan`, `lum`, `passprof`, `overlap`, `inspect` | the opt-in analyses. The encode path reaches them only through `probe` |
+| 5 analyses | `gatediag`, `health`, `meshvis`, `nanscan`, `lum`, `passprof`, `inspect` | the opt-in analyses. The encode path reaches them only through `probe` |
 | 6 frame driver | `report`, `gpu`, `backend`, `walk` | the public entry: a held frame in, a shown frame and an `EncodeReport` out |
 
 The core path (layers 1 to 4) knows the switches of `diag` and the interface of `probe`, and no analysis module.
@@ -224,8 +224,7 @@ and the window, and connects them. No other runtime crate reads an `NXKIT_*` var
   seam, the window delegate and the tick hook share it. The refresh plan owns the minimum stay of the presents
   (`nxkit_metal::TimedPresent`), which the frame ring of the present blit reads. The batch hooks of the `frame` and
   `gateseq` traces come from `nxkit-rt` through `GpuSettings` into the batch ring. The command buffer seam of `nxkit-rt`
-  is a field of its `Gpu`. The overlap key of `game.json` is a field of the backend, the GPU and the walker. The
-  diagnostics of the present path belong to the `GpuBackend`. The video service gets its guest-write hook in its
+  is a field of its `Gpu`. The diagnostics of the present path belong to the `GpuBackend`. The video service gets its guest-write hook in its
   `Config`.
 - **One source of settings.** `nxkit_abi::env::Env` is a snapshot of the `NXKIT_*` variables. `nxkit-host` takes it
   first thing in `run` (`Env::capture`) and parses it once into the typed settings of every runtime crate

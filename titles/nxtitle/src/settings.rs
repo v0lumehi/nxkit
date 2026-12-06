@@ -61,9 +61,6 @@ pub struct Settings {
     pub pso_mtl4: bool,
     /// `enc_thread`: Metal encoding on its own thread.
     pub enc_thread: bool,
-    /// `overlap`: the CPU runs one frame ahead of the GPU. `nvnSyncWait` for the newest frame waits for the one
-    /// before it (`docs/design/fence-overlap.md`).
-    pub overlap: bool,
     /// `rec_lock`: the end of each recording takes the lock of the front end to invalidate its caches. `false` leaves
     /// that to the next lock, so game threads that end recordings do not wait for a flush that holds the lock
     /// (`NXKIT_REC_LOCK=0` does the same and wins).
@@ -144,7 +141,6 @@ impl Settings {
         present_snap: false,
         pso_mtl4: false,
         enc_thread: false,
-        overlap: false,
         rec_lock: true,
         pace_profile: "hold",
         rendercond_stale: "place",

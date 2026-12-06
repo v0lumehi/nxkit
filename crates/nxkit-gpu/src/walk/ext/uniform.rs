@@ -113,7 +113,7 @@ impl Walker {
         if m == 0 {
             return;
         }
-        let no_snaps = !self.copy_all && !self.prewalking && self.updated.is_empty();
+        let no_snaps = !self.prewalking && self.updated.is_empty();
         if no_snaps {
             let prof_on = self.prof.on();
             while m != 0 {
@@ -187,13 +187,13 @@ impl Walker {
         if self.prewalking {
             self.prewalk_ubos.borrow_mut().push(key);
             self.snaps.borrow_mut().insert(key, None);
-            if self.copy_all || self.is_updated_range(addr, size) {
+            if self.is_updated_range(addr, size) {
                 self.prewalk_needs_snaps.set(true);
             }
             return None;
         }
         // Only ranges with inline UpdateUniformBuffer commands get snapshotted.
-        if !self.copy_all && !self.is_updated_range(addr, size) {
+        if !self.is_updated_range(addr, size) {
             // Most bound blocks have no inline updates. Remember that result as well: scanning the update
             // history for every UBO of every draw otherwise dominates the command walker on large frames.
             self.snaps.borrow_mut().insert(key, None);

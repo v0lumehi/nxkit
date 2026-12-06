@@ -108,11 +108,9 @@ pub struct GpuConfig {
     pub temporal_upscale: Option<crate::TemporalUpscale>,
     /// The meeting point with the control socket for the shader hot swap (W37).
     pub shader_hub: Option<crate::ShaderHub>,
-    /// The CPU runs one frame ahead of the GPU (`game.json` key `overlap`).
-    pub overlap: bool,
     /// Compile missing render and mesh pipelines synchronously instead of skipping draws as `Skip::Pending`.
     pub sync_pipelines: bool,
-    /// Specialize shaders with `dm_gmem_flat` (`Whole` guest buffer without `overlap`, so entry 1 holds the entire flat range).
+    /// Specialize shaders with `dm_gmem_flat` (`Whole` guest buffer, so entry 1 holds the entire flat range).
     pub gmem_flat: bool,
 }
 
@@ -120,7 +118,6 @@ impl crate::GpuSettings {
     pub(crate) fn config(&self) -> GpuConfig {
         let defaults = GpuConfig::default();
         let env = crate::settings::env();
-        let overlap = env.overlap.unwrap_or(self.overlap);
         GpuConfig {
             shader_dir: self.shader_dir.clone(),
             threads: if self.threads > 0 {
@@ -145,9 +142,8 @@ impl crate::GpuSettings {
             prewarm_screen: self.prewarm_screen.clone(),
             temporal_upscale: self.temporal_upscale.clone(),
             shader_hub: self.shader_hub.clone(),
-            overlap,
             sync_pipelines: false,
-            gmem_flat: !overlap && !env.gpu_buffer_pools,
+            gmem_flat: !env.gpu_buffer_pools,
             batch_hooks: self.batch_hooks.map(|h| nxkit_metal::BatchHooks {
                 done: h.done,
                 committed: h.committed,
@@ -172,7 +168,6 @@ impl Default for GpuConfig {
             batch_hooks: None,
             temporal_upscale: None,
             shader_hub: None,
-            overlap: false,
             sync_pipelines: false,
             gmem_flat: false,
         }
@@ -250,7 +245,6 @@ pub struct Gpu {
     barriers: BarrierState,
     ring: BatchRing,
     threads: usize,
-    overlap: bool,
     last: Option<SubmittedBatch>,
     in_flight: std::collections::VecDeque<(u64, SubmittedBatch)>,
     barrier_epoch: u64,
@@ -261,14 +255,10 @@ pub struct Gpu {
     native: crate::native::Native,
     /// The visibility result buffers of the GPU counters (`queries`).
     vis_pool: Arc<crate::queries::VisPool>,
-    /// The learner and the per-slot copies of storage ranges that overlap renames (`rename`).
-    rename: Arc<crate::rename::Renamer>,
     /// The temporal upscale of `game.json`, when it is on (`tupscale`).
     tupscale: Option<crate::tupscale::Tupscale>,
     /// Cached sampler descriptors from the latest flush that sent them (`enc_thread = true` omits unchanged tables).
     samplers_cache: Vec<(u32, nxkit_nvn::tic::Tsc)>,
-    /// Per-batch-slot reusable argument table for merge pre/post compute passes.
-    merge_tables: Vec<Option<nxkit_metal::ArgumentTable>>,
     /// Per-batch-slot reusable GPU fence pool for pass-exact cross-encoder synchronization.
     fence_pools: Vec<Vec<nxkit_metal::Fence>>,
     /// Per-chunk reusable argument tables (`Tables`) across frames.
@@ -319,7 +309,6 @@ impl Gpu {
             pipelines.runtime_start(plan, &config.shader_dir, &config.prewarm_screen);
         }
         let transfer = Transfer::new(ctx, pipelines.cache(), config.gob_order)?;
-        let rename = Arc::new(crate::rename::Renamer::new(ctx, guest.clone()));
         Ok(Self {
             ctx: ctx.clone(),
             guest,
@@ -336,7 +325,7 @@ impl Gpu {
             reads_decl: crate::barriers::reads::TexDecls::default(),
             reads_scratch: crate::barriers::reads::ReadsScratch::default(),
             ubo_tex_scratch: crate::ubotex::UboTexScratch::default(),
-            gmem: crate::gmem::Gmem::new(ctx, !config.overlap)?,
+            gmem: crate::gmem::Gmem::new(ctx, true)?,
             imgdump: std::collections::VecDeque::new(),
             frames_encoded: 0,
             pipelines,
@@ -351,7 +340,6 @@ impl Gpu {
                 ring
             },
             threads,
-            overlap: config.overlap,
             last: None,
             in_flight: std::collections::VecDeque::new(),
             barrier_epoch: 0,
@@ -360,10 +348,8 @@ impl Gpu {
             copyback: CopyBack::default(),
             native: crate::native::Native::new(),
             vis_pool: Arc::default(),
-            rename,
             tupscale: crate::tupscale::Tupscale::new(ctx, config.temporal_upscale),
             samplers_cache: Vec::new(),
-            merge_tables: vec![None; nxkit_metal::BATCHES_IN_FLIGHT],
             fence_pools: vec![Vec::new(); nxkit_metal::BATCHES_IN_FLIGHT],
             chunk_tables: Vec::new(),
             chunk_scratches: Vec::new(),
@@ -378,11 +364,6 @@ impl Gpu {
             ever_read_pool: false,
             fit_scratch: Default::default(),
         })
-    }
-
-    /// The learner and copies of renamed storage ranges; backend captures at flush and writes back in waits.
-    pub(crate) fn renamer(&self) -> Arc<crate::rename::Renamer> {
-        self.rename.clone()
     }
 
     /// The texture ids that shaders read through the pool table and the sampler epoch of the table. The front end reads

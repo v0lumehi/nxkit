@@ -61,7 +61,7 @@ impl Walker {
             }
         }
         self.apply_delta(st, t, dep_base);
-        if self.copy_all || !self.updated.is_empty() {
+        if !self.updated.is_empty() {
             self.has_snapshots.set(true);
         }
         if let Some(parent) = self.track.open.last_mut() {

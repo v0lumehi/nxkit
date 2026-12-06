@@ -58,7 +58,6 @@ use util::{fail, matches, report_refused, take_due};
 pub const MAX_PENDING: usize = 3;
 
 const ACQUIRE_WAIT: Duration = Duration::from_millis(100);
-const COPYBACK_SPAN: u64 = 3;
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -148,12 +147,6 @@ pub struct GpuBackend {
     device_lower_left: AtomicBool,
     /// The encoder thread, when `enc_thread` is on.
     enc: Option<Encoder>,
-    /// Allow CPU frame N+1 to run while GPU executes frame N (`overlap`).
-    overlap: bool,
-    /// Newest fence whose encode produced a CPU copyback (subsequent waits stay synchronous for `COPYBACK_SPAN`).
-    copied_fence: AtomicU64,
-    /// The newest fence that was flushed.
-    flushed: AtomicU64,
     /// The presents of the game, counted when it presents, and the newest present number a tick showed.
     asked: AtomicU64,
     shown_upto: AtomicU64,
@@ -164,8 +157,6 @@ pub struct GpuBackend {
     events: Arc<events::EventSignals>,
     /// Writes the reports of a frame when its batch completes (`landing`).
     lander: Arc<landing::Lander>,
-    /// Renamer and snapshot manager for storage buffers and indirect args under `overlap`.
-    rename: Arc<crate::rename::Renamer>,
     /// The backend itself, for the completion callbacks of `landing`.
     this: Weak<Self>,
     /// Tracks pool generation quiescence for background slab compaction.
@@ -211,10 +202,7 @@ impl GpuBackend {
         }
         let gpu = Gpu::with_config(ctx, space.clone(), gpu_cfg)?;
         let pool_hint = gpu.pool_hint();
-        let rename = gpu.renamer();
-        let overlap = crate::settings::env().overlap.unwrap_or(settings.overlap);
-        let mut walker = Walker::new(settings.shader_dir.clone(), space.address_map());
-        walker.set_overlap(overlap);
+        let walker = Walker::new(settings.shader_dir.clone(), space.address_map());
         let invalidations = walker.invalidations();
         let threaded = settings.enc_thread || crate::settings::env().enc_thread;
         Ok(Arc::new_cyclic(|weak: &Weak<Self>| {
@@ -264,15 +252,11 @@ impl GpuBackend {
                 blit_failed: AtomicBool::new(false),
                 device_lower_left: AtomicBool::new(true),
                 enc,
-                overlap,
-                copied_fence: AtomicU64::new(0),
-                flushed: AtomicU64::new(0),
                 asked: AtomicU64::new(0),
                 shown_upto: AtomicU64::new(0),
                 inflight: Mutex::new(std::collections::VecDeque::new()),
                 events,
                 lander: Arc::default(),
-                rename,
                 this: weak.clone(),
                 last_pool_gen: AtomicU64::new(0),
                 compacted_pool_gen: AtomicU64::new(0),
@@ -306,18 +290,6 @@ impl GpuBackend {
         self.write_counters(upto, &finished);
         self.done.fetch_max(upto, Ordering::AcqRel);
         result.is_ok()
-    }
-
-    pub(super) fn renamed_wait(&self, waited: u64, who: std::fmt::Arguments<'_>) {
-        if !self.overlap {
-            return;
-        }
-        self.rename.after_wait(
-            waited,
-            self.done.load(Ordering::Acquire),
-            self.flushed.load(Ordering::Acquire),
-            who,
-        );
     }
 
     /// Keeps the timestamp reports and the GPU counters of a frame until the GPU is seen to finish it. The event
@@ -457,7 +429,6 @@ impl GpuBackend {
             .collect();
         let synced = report.synced().iter().filter_map(&epoch).collect();
         if !report.copied_back.is_empty() {
-            self.copied_fence.fetch_max(job.fence.0, Ordering::AcqRel);
             self.drain();
         }
         self.note_report(&report);
@@ -504,7 +475,6 @@ impl GpuBackend {
             );
         }
         if !report.copied_back.is_empty() {
-            self.copied_fence.fetch_max(fence.0, Ordering::AcqRel);
             self.drain();
         }
         let synced = report.synced();

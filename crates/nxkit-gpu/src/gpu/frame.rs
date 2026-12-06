@@ -84,13 +84,8 @@ impl Gpu {
         let threads = self.threads;
         let cx = steps::BatchCx {
             threads,
-            overlap: self.overlap,
-            ctx: &self.ctx,
             ring: &mut self.ring,
             gmem: &mut self.gmem,
-            rename: &self.rename,
-            programs: &self.programs,
-            merge_tables: &mut self.merge_tables,
             preload: &self.preload,
         };
         let (img_decl, img_scratch, programs) =
@@ -114,8 +109,6 @@ impl Gpu {
             mut batch,
             has_tail_cb,
             region,
-            rename: (rename_map, rename_buf, merges, indirect_snaps),
-            merge_table,
             gmem_buf,
             gmem_logs,
             scratch,
@@ -214,8 +207,7 @@ impl Gpu {
             // Every write of the frame to the pool tables is done (`pool_prepare`, `resolve_handles`, `pool_release`,
             // the images). The ring waited for the batch that used `region` before, so no frame reads its copy.
             self.bindless.sync(region);
-            let mut tables = self.bindless.pool_buffers(region);
-            tables.extend(rename_buf);
+            let tables = self.bindless.pool_buffers(region);
             let mut all: Vec<Texture> =
                 Vec::with_capacity(textures.len().saturating_add(handles.keep.len()));
             all.extend(textures.values().map(|r| r.tex.clone()));
@@ -291,7 +283,6 @@ impl Gpu {
                     logs: Some((&*gmem_logs, region)),
                 },
                 pools: self.bindless.pools(region),
-                rename: &rename_map,
                 guest_pools: pools,
                 default_sampler: self.bindless.default_sampler_id(),
                 samplers: self.bindless.sampler_table(),
@@ -308,7 +299,6 @@ impl Gpu {
             first_write: &first_write,
             uploaded: &uploaded,
             preloaded: &preloaded,
-            indirect_snaps: &indirect_snaps,
             has_captures: detail.has_captures(),
             frag_mem_barrier: &[],
             clear_fold: &clear_fold,
@@ -334,17 +324,12 @@ impl Gpu {
             queries: queries.as_deref(),
             reads_scratch: &self.reads_scratch,
             programs: &self.programs,
-            pipelines: &self.pipelines,
             copyback: &self.copyback,
             scratch: &scratch,
-            merge_table: &merge_table,
-            merges: &merges,
-            ends: &ends,
             any_upload,
             cur_epoch,
             completed_epoch,
             has_tupscale,
-            overlap: self.overlap,
             carries,
         };
         let prof = if crate::passprof::on() {
@@ -379,7 +364,6 @@ impl Gpu {
             let icbs_ref = &self.icbs;
             let barriers_ref = &mut self.barriers;
             let transfer_ref = &mut self.transfer;
-            let rename_ref = &self.rename;
             let preprep_scratches = &mut self.preprep_scratches;
             let fence_pool = &mut self.fence_pools[region];
             let (lead_cb, tail_rest) = rest.split_first_mut().expect("rest.len() >= 2");
@@ -405,7 +389,6 @@ impl Gpu {
                             transfer_ref,
                             first,
                             &mut stats,
-                            rename_ref,
                         );
                         let need_fences = out.barrier_plan.fence_count as usize;
                         while fence_pool.len() < need_fences {
@@ -485,7 +468,6 @@ impl Gpu {
                     &mut self.transfer,
                     first,
                     &mut stats,
-                    &self.rename,
                 );
                 (out, crate::encode::PreppedPasses::default())
             } else {
@@ -506,7 +488,6 @@ impl Gpu {
                                 &mut self.transfer,
                                 first,
                                 &mut stats,
-                                &self.rename,
                             )
                         })
                     },
@@ -681,25 +662,6 @@ impl Gpu {
             &mut stats,
             prof.as_ref(),
         );
-
-        // And their words that the GPU wrote go back into guest memory after the last pass.
-        let t_merge = crate::diag("rename").then(Instant::now);
-        if let (Some(table), Some(cb)) = (&merge_table, tail_rest.last_mut())
-            && crate::rename::merge_encode(
-                &self.pipelines,
-                cb,
-                table,
-                &scratch,
-                &merges,
-                crate::rename::Phase::Out,
-            )
-            .is_err()
-        {
-            stats.skip(Skip::Encode);
-        }
-        if let Some(t) = t_merge {
-            self.rename.cost_add(7, nanos(t, Instant::now()));
-        }
 
         self.encode_flicker_thumb(
             frame,

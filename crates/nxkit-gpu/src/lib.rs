@@ -75,7 +75,6 @@ mod probe;
 mod programs;
 mod pull;
 mod queries;
-mod rename;
 pub mod replay;
 mod report;
 mod scaled;

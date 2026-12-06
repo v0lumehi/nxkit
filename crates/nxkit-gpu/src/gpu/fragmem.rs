@@ -2,7 +2,7 @@
 //!
 //! Tracks exact `(address, end)` storage-buffer ranges written by fragment shaders (`writes_memory`) so later
 //! passes that do not read or copy overlapping guest ranges omit unnecessary `Stages::FRAGMENT` device barriers.
-//! Falls back conservatively when `overlap` is on, when any stage binds `GmemLog`/`Geometry`/writable buffer images,
+//! Falls back conservatively when any stage binds `GmemLog`/`Geometry`/writable buffer images,
 //! or when a writable `sbuf` slot's address/size is unavailable.
 
 use nxkit_nvn::frame::{Cmd, Frame};
@@ -192,7 +192,6 @@ pub(super) fn pass_frag_mem_barriers(
     detail: &FrameDetail,
     ords: &[Ordinal],
     pass_merge: &PassMerge,
-    overlap: bool,
 ) -> Vec<bool> {
     let n = plan.passes.len();
     let out = vec![false; n];
@@ -242,9 +241,6 @@ pub(super) fn pass_frag_mem_barriers(
             };
             if !meta.writes_memory {
                 continue;
-            }
-            if overlap {
-                return vec![true; n];
             }
             if meta.non_sbuf_write {
                 conservative_from = Some(conservative_from.map_or(ep, |c| c.min(ep)));

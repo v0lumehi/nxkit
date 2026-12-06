@@ -77,8 +77,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         draw_barriers_game: true,
         tex_flush_upload: true,
         tex_dirty_upload: true,
-        // Leave `overlap` off (the default) so CPU frame N+1 writes to foliage culling storage buffers cannot
-        // race ahead of GPU frame N.
         // Measured on nxkit (M2 Max, Kokiri Forest, 2026-11-26): encoding on a dedicated thread runs main (~11 ms)
         // and encode (~11 ms) in parallel instead of serializing to ~20 ms, keeping steady ~47 fps with zero flicker
         // or blotches.

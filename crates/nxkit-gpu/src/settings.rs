@@ -28,8 +28,6 @@ pub struct GpuSettings {
     /// Encode the frames on a thread of their own (`game.json` key `enc_thread`). The environment variable
     /// `NXKIT_ENC_THREAD=1` turns it on too.
     pub enc_thread: bool,
-    /// Allow CPU frame N+1 to overlap GPU frame N with snapshotted UBOs/draw storage (`game.json` key `overlap`).
-    pub overlap: bool,
     /// The order inside a GOB of the guest textures: [`GobOrder::Switch2`] for a game of the Switch 2.
     pub gob_order: GobOrder,
     /// A writable folder of the title for the runtime pipeline cache (see `pipelines/runtime.rs`), or none.
@@ -163,7 +161,6 @@ impl Default for GpuSettings {
             threads: 0,
             scale: 2.0,
             enc_thread: false,
-            overlap: false,
             gob_order: GobOrder::Tegra,
             runtime_cache: None,
             build_id: 0,
@@ -279,8 +276,6 @@ pub struct GpuEnv {
     pub pipeline_record: bool,
     /// `NXKIT_ENC_THREAD=1`: the encoder thread, besides the `game.json` key.
     pub enc_thread: bool,
-    /// `NXKIT_OVERLAP` (`1`/`0`): overrides the `game.json` `overlap` key.
-    pub overlap: Option<bool>,
     /// `NXKIT_TEMPORAL_UPSCALE` (on unless `0`): the temporal upscale of `game.json` replaces the game's draws (R72).
     pub temporal_upscale: bool,
     /// `NXKIT_KPASS` (on unless `0`): runs eligible 1-draw `<= 512x512` render passes through `_bk` compute kernels.
@@ -365,11 +360,6 @@ impl GpuEnv {
             shard_trim: on("NXKIT_SHARD_TRIM"),
             pipeline_record: on("NXKIT_PIPELINE_RECORD"),
             enc_thread: one("NXKIT_ENC_THREAD"),
-            overlap: env.var("NXKIT_OVERLAP").ok().and_then(|v| match v.trim() {
-                "1" => Some(true),
-                "0" => Some(false),
-                _ => None,
-            }),
             temporal_upscale: on("NXKIT_TEMPORAL_UPSCALE"),
             kpass: on("NXKIT_KPASS"),
         }

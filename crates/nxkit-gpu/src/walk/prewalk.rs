@@ -364,106 +364,54 @@ impl Walker {
         }
         let mut overlapping = FastSet::default();
         let (mut min_addr, mut max_addr) = (u64::MAX, 0u64);
-        if !self.copy_all {
-            let mut update_ranges = std::mem::take(&mut self.scratch_ranges);
-            update_ranges.clear();
-            for upd in &pw.updates {
-                let at = upd.ext.word64(0).saturating_add(upd.ext.word64(4));
-                let len = usize::from(upd.ext.arg)
-                    .min(upd.ext.words().get(6..).map_or(0, |w| w.len() * 4));
-                Self::insert_merged(&mut update_ranges, at, at.saturating_add(len as u64), 0);
-            }
-            let check_existing = pw.needs_snaps || pw.updated_epoch != self.updated_epoch;
-            if check_existing || !update_ranges.is_empty() {
-                for &(addr, size) in &pw.unique_ubos {
-                    if (check_existing && self.is_updated_range(addr, size))
-                        || (!update_ranges.is_empty()
-                            && Self::ranges_overlap(&update_ranges, addr, size))
-                    {
-                        overlapping.insert((addr, size));
-                        min_addr = min_addr.min(addr);
-                        max_addr = max_addr.max(addr);
-                    }
-                }
-            }
-            self.scratch_ranges = update_ranges;
+        let mut update_ranges = std::mem::take(&mut self.scratch_ranges);
+        update_ranges.clear();
+        for upd in &pw.updates {
+            let at = upd.ext.word64(0).saturating_add(upd.ext.word64(4));
+            let len = usize::from(upd.ext.arg)
+                .min(upd.ext.words().get(6..).map_or(0, |w| w.len() * 4));
+            Self::insert_merged(&mut update_ranges, at, at.saturating_add(len as u64), 0);
         }
+        let check_existing = pw.needs_snaps || pw.updated_epoch != self.updated_epoch;
+        if check_existing || !update_ranges.is_empty() {
+            for &(addr, size) in &pw.unique_ubos {
+                if (check_existing && self.is_updated_range(addr, size))
+                    || (!update_ranges.is_empty()
+                        && Self::ranges_overlap(&update_ranges, addr, size))
+                {
+                    overlapping.insert((addr, size));
+                    min_addr = min_addr.min(addr);
+                    max_addr = max_addr.max(addr);
+                }
+            }
+        }
+        self.scratch_ranges = update_ranges;
         self.snaps.get_mut().clear();
-        if !self.copy_all && !self.snap_sbufs {
-            if overlapping.is_empty() {
-                if !pw.updates.is_empty() {
-                    let mut bytes = std::mem::take(&mut self.update_bytes);
-                    for upd in &pw.updates {
-                        self.write_update(mem, &upd.ext, &mut bytes);
-                    }
-                    self.update_bytes = bytes;
+        if overlapping.is_empty() {
+            if !pw.updates.is_empty() {
+                let mut bytes = std::mem::take(&mut self.update_bytes);
+                for upd in &pw.updates {
+                    self.write_update(mem, &upd.ext, &mut bytes);
                 }
-            } else {
-                let mut affected = Vec::new();
-                for key in &overlapping {
-                    if let Some(draws) = pw.ubo_draws.get(key) {
-                        affected.extend_from_slice(draws);
-                    }
-                }
-                affected.sort_unstable();
-                affected.dedup();
-                self.apply_updates_targeted(
-                    mem,
-                    &mut pw,
-                    &affected,
-                    &overlapping,
-                    min_addr,
-                    max_addr,
-                );
+                self.update_bytes = bytes;
             }
         } else {
-            let mut d_idx = 0usize;
-            let mut disp_idx = 0usize;
-            let mut bytes = std::mem::take(&mut self.update_bytes);
-            for upd in &pw.updates {
-                while d_idx < upd.draw_idx {
-                    self.refresh_draw_ubos(
-                        mem,
-                        &mut pw.detail.draws[d_idx],
-                        &overlapping,
-                        min_addr,
-                        max_addr,
-                    );
-                    d_idx += 1;
+            let mut affected = Vec::new();
+            for key in &overlapping {
+                if let Some(draws) = pw.ubo_draws.get(key) {
+                    affected.extend_from_slice(draws);
                 }
-                while disp_idx < upd.dispatch_idx {
-                    self.refresh_dispatch_ubos(
-                        mem,
-                        &mut pw.detail.dispatches[disp_idx],
-                        &overlapping,
-                        min_addr,
-                        max_addr,
-                    );
-                    disp_idx += 1;
-                }
-                self.write_update(mem, &upd.ext, &mut bytes);
             }
-            self.update_bytes = bytes;
-            while d_idx < pw.detail.draws.len() {
-                self.refresh_draw_ubos(
-                    mem,
-                    &mut pw.detail.draws[d_idx],
-                    &overlapping,
-                    min_addr,
-                    max_addr,
-                );
-                d_idx += 1;
-            }
-            while disp_idx < pw.detail.dispatches.len() {
-                self.refresh_dispatch_ubos(
-                    mem,
-                    &mut pw.detail.dispatches[disp_idx],
-                    &overlapping,
-                    min_addr,
-                    max_addr,
-                );
-                disp_idx += 1;
-            }
+            affected.sort_unstable();
+            affected.dedup();
+            self.apply_updates_targeted(
+                mem,
+                &mut pw,
+                &affected,
+                &overlapping,
+                min_addr,
+                max_addr,
+            );
         }
         let draws_added = pw.detail.draws.len() as u32;
         let dispatches_added = pw.detail.dispatches.len() as u32;
@@ -555,30 +503,16 @@ impl Walker {
         max_addr: u64,
     ) {
         let hit_ubo = |u: &UboDetail| {
-            self.copy_all
-                || (u.address >= min_addr
-                    && u.address <= max_addr
-                    && overlapping.contains(&(u.address, u.size)))
+            u.address >= min_addr
+                && u.address <= max_addr
+                && overlapping.contains(&(u.address, u.size))
         };
-        let need_u = slot.ubos.iter().any(hit_ubo);
-        let need_s = self.snap_sbufs && !slot.sbufs.is_empty();
-        if need_u || need_s {
+        if slot.ubos.iter().any(hit_ubo) {
             let draw = Arc::make_mut(slot);
-            for u in draw.ubos.iter_mut().filter(|u| need_u && hit_ubo(u)) {
+            for u in draw.ubos.iter_mut().filter(|u| hit_ubo(u)) {
                 u.snapshot = self.snapshot(mem, u.address, u.size);
             }
-            for b in draw
-                .sbufs
-                .iter_mut()
-                .filter(|b| need_s && b.size <= crate::rename::SNAPSHOT_MAX_BYTES)
-            {
-                b.snapshot = self.snapshot(mem, b.address, b.size);
-            }
-            draw.has_snapshot = draw
-                .ubos
-                .iter()
-                .chain(&draw.sbufs)
-                .any(|u| u.snapshot.is_some());
+            draw.has_snapshot = draw.ubos.iter().any(|u| u.snapshot.is_some());
         }
     }
 
@@ -591,10 +525,9 @@ impl Walker {
         max_addr: u64,
     ) {
         let hits = |u: &UboDetail| {
-            self.copy_all
-                || (u.address >= min_addr
-                    && u.address <= max_addr
-                    && overlapping.contains(&(u.address, u.size)))
+            u.address >= min_addr
+                && u.address <= max_addr
+                && overlapping.contains(&(u.address, u.size))
         };
         if dispatch.ubos.iter().any(hits) {
             for u in &mut dispatch.ubos {

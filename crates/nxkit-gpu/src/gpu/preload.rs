@@ -115,7 +115,7 @@ pub(super) fn start(
             continue;
         }
         prev_draw = ptr;
-        for u in d.ubos.iter().chain(d.sbufs.iter()) {
+        for u in &d.ubos {
             if let Some(b) = &u.snapshot {
                 note_snap(b);
             }

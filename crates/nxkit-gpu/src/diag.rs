@@ -117,18 +117,6 @@ const KNOBS: &[&str] = &[
     // With `NXKIT_DIAG=lum,img`, targets of the main resolution are written texel by texel (`lum.rs`), for formats of
     // 4 bytes per texel.
     "imgfull",
-    // Rename / overlap experiment knobs (`rename`).
-    "renamenowb",
-    "renameoff",
-    "conflictwait",
-    "growconflict",
-    "waitnever",
-    "waitwatch",
-    "waitmerge",
-    "waitsnap",
-    "waitrename",
-    "waitother",
-    "waitall",
 ];
 
 const _: () = assert!(KNOBS.len() <= 64);

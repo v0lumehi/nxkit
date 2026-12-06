@@ -17,17 +17,12 @@ pub(super) struct PrefixInput<'a> {
     pub(super) queries: Option<&'a crate::queries::FrameQueries>,
     pub(super) reads_scratch: &'a crate::barriers::reads::ReadsScratch,
     pub(super) programs: &'a Programs,
-    pub(super) pipelines: &'a Pipelines,
     pub(super) copyback: &'a CopyBack,
     pub(super) scratch: &'a Scratch,
-    pub(super) merge_table: &'a Option<nxkit_metal::ArgumentTable>,
-    pub(super) merges: &'a [crate::rename::MergeRun],
-    pub(super) ends: &'a [usize],
     pub(super) any_upload: bool,
     pub(super) cur_epoch: u64,
     pub(super) completed_epoch: u64,
     pub(super) has_tupscale: bool,
-    pub(super) overlap: bool,
     pub(super) carries: Vec<(Texture, Res)>,
 }
 
@@ -47,7 +42,6 @@ pub(super) fn run_prefix(
     transfer: &mut Transfer,
     first: &mut CommandBuffer,
     stats: &mut EncodeStats,
-    rename: &crate::rename::Renamer,
 ) -> PrefixOutput {
     barriers.advance_frame(inp.cur_epoch, inp.completed_epoch);
     let skip_cleared = super::freshzero::first_use_clears(
@@ -144,7 +138,6 @@ pub(super) fn run_prefix(
         inp.detail,
         inp.ords,
         &pass_merge,
-        inp.overlap,
     );
     let gpu_driven = crate::barriers::bufs::collect_gpu_driven(
         inp.plan,
@@ -172,24 +165,6 @@ pub(super) fn run_prefix(
         .barrier_ns
         .saturating_add(nanos(t_barrier, Instant::now()));
     passdiag::barr_diag(&barrier_plan);
-    let t_merge = crate::diag("rename").then(Instant::now);
-    if let Some(table) = inp.merge_table
-        && !inp.ends.is_empty()
-        && crate::rename::merge_encode(
-            inp.pipelines,
-            first,
-            table,
-            inp.scratch,
-            inp.merges,
-            crate::rename::Phase::In,
-        )
-        .is_err()
-    {
-        stats.skip(Skip::Encode);
-    }
-    if let Some(t) = t_merge {
-        rename.cost_add(7, nanos(t, Instant::now()));
-    }
     PrefixOutput {
         deswizzled,
         kpass_plan,

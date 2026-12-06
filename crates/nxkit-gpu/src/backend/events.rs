@@ -19,9 +19,8 @@
 //!
 //! The order with CPU signals: the GPU writes at the completion, which is the time the CPU sees the GPU reach the
 //! signal, so a CPU signal made before it is older and the GPU value wins, as on the console when the GPU executes the
-//! signal after the CPU wrote. Only a wait that returned before the frame was done (the early wait of
-//! `NXKIT_PRIVATE=1`, the overlap) tells the CPU that the GPU passed the signal when it did not: a CPU signal after
-//! such a wait is newer on the console. A write of the GPU from a frame up to the newest fence a CPU wait returned
+//! signal after the CPU wrote. Only a wait that returned before the frame was done (`NXKIT_PRIVATE=1`) tells the CPU
+//! that the GPU passed the signal when it did not: a CPU signal after such a wait is newer on the console. A write of the GPU from a frame up to the newest fence a CPU wait returned
 //! for, at the time of a CPU signal of the same word, is dropped. An add of the GPU is still added (both adds count on
 //! the console in either order).
 

@@ -258,6 +258,81 @@ fn flush_span(
     (h, m)
 }
 
+fn coarse_anchor(p: &nxkit_nvn::passes::Pass, is_kpass: bool) -> bool {
+    is_kpass
+        || matches!(
+            p.kind,
+            PassKind::Copy | PassKind::Present | PassKind::CpuRead
+        )
+}
+
+fn can_be_merge_tail_coarse(
+    plan: &PassPlan,
+    clear_fold: &ClearFold,
+    idx: usize,
+) -> bool {
+    plan.attachments_of(&plan.passes[idx])
+        .iter()
+        .filter(|a| !a.is_untouched())
+        .all(|a| {
+            a.load == nxkit_nvn::passes::LoadAction::Load
+                && (a.flags_byte() & 0b00_0011) == 0
+                && clear_fold.folded_clear(idx, a.slot).is_none()
+        })
+}
+
+/// Marks passes belonging to coarse non-anchor segments that contain at least one potential render-pass merge pair.
+fn candidate_pass_mask(plan: &PassPlan, clear_fold: &ClearFold, is_kpass: &[bool]) -> Vec<bool> {
+    let n = plan.passes.len();
+    let mut active = vec![false; n];
+    let mut seg: Vec<usize> = Vec::new();
+    let flush = |seg: &mut Vec<usize>, active: &mut [bool]| {
+        let mut renders: Vec<(usize, usize)> = Vec::new();
+        let mut min_pos = usize::MAX;
+        let mut max_pos = 0usize;
+        for (spos, &idx) in seg.iter().enumerate() {
+            let p = &plan.passes[idx];
+            if p.kind != PassKind::Render || clear_fold.skips(idx) {
+                continue;
+            }
+            let atts_b = plan.attachments_of(p);
+            if atts_b.iter().all(|a| a.is_untouched()) {
+                continue;
+            }
+            if can_be_merge_tail_coarse(plan, clear_fold, idx) {
+                let mut matched_first = None;
+                for &(apos, a) in &renders {
+                    if same_color_attachments(plan.attachments_of(&plan.passes[a]), atts_b) {
+                        matched_first = Some(apos);
+                        break;
+                    }
+                }
+                if let Some(apos) = matched_first {
+                    min_pos = min_pos.min(apos);
+                    max_pos = max_pos.max(spos);
+                }
+            }
+            renders.push((spos, idx));
+        }
+        if min_pos < max_pos {
+            for &idx in &seg[min_pos..=max_pos] {
+                active[idx] = true;
+            }
+        }
+        seg.clear();
+    };
+    for (idx, p) in plan.passes.iter().enumerate() {
+        let kp = is_kpass.get(idx).copied().unwrap_or(false);
+        if coarse_anchor(p, kp) {
+            flush(&mut seg, &mut active);
+        } else {
+            seg.push(idx);
+        }
+    }
+    flush(&mut seg, &mut active);
+    active
+}
+
 /// Computes a hazard-safe DAG-scheduled and merged execution plan over `plan`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(
@@ -280,6 +355,10 @@ pub(crate) fn plan(
     if !enabled || has_tupscale || n < 2 {
         return PassMerge::identity(n);
     }
+    let mask = candidate_pass_mask(plan, clear_fold, is_kpass);
+    if !mask.iter().any(|&v| v) {
+        return PassMerge::identity(n);
+    }
     let mut facts = collect_facts(
         frame,
         plan,
@@ -293,6 +372,7 @@ pub(crate) fn plan(
         has_query,
         is_kpass,
         depth_ro,
+        &mask,
     );
     let mut order: Vec<usize> = Vec::with_capacity(n);
     let mut tails: FastMap<usize, Vec<usize>> = FastMap::default();

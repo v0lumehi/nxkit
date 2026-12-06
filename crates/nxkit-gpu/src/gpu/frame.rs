@@ -345,169 +345,51 @@ impl Gpu {
             &mut self.chunk_tables,
             &mut self.chunk_scratches,
         )?;
-        let can_early_lead = ahead.is_some()
-            && !has_tupscale
-            && self.threads > 1
-            && ends.len() >= 2
-            && rest.len() >= 2
-            && self.tupscale.is_none();
-        let num_cbs = 1 + rest.len() as u32;
-        let (
-            prefix_out,
-            prepped,
-            early_lead,
-            tail_rest,
-            tail_tables,
-            tail_cs,
-        ) = if can_early_lead {
-            let ctx_ref = &self.ctx;
-            let icbs_ref = &self.icbs;
-            let barriers_ref = &mut self.barriers;
-            let transfer_ref = &mut self.transfer;
-            let preprep_scratches = &mut self.preprep_scratches;
-            let fence_pool = &mut self.fence_pools[region];
-            let (lead_cb, tail_rest) = rest.split_first_mut().expect("rest.len() >= 2");
-            let (lead_tables, tail_tables) =
-                self.chunk_tables.split_first().expect("ends.len() >= 2");
-            let (lead_cs, tail_cs) =
-                self.chunk_scratches.split_first_mut().expect("ends.len() >= 2");
-            let ahead_ref = ahead.as_ref().expect("ahead checked");
-            let (prepped, lead_out) = nxkit_metal::thread::Pool::side().join(
+        let (out, prepped) = if has_tupscale || self.threads <= 1 {
+            let out = prefix::run_prefix(
+                prefix_inp,
+                &mut self.barriers,
+                &mut self.transfer,
+                first,
+                &mut stats,
+            );
+            (out, crate::encode::PreppedPasses::default())
+        } else {
+            let (prepped, out) = nxkit_metal::thread::Pool::side().join(
                 || {
                     crate::encode::prepare_mega_passes(
                         &prep_sh,
                         &scratch,
                         self.threads,
-                        preprep_scratches,
+                        &mut self.preprep_scratches,
                     )
                 },
                 || {
-                    nxkit_metal::autorelease_pool(|| -> Result<_> {
-                        let out = prefix::run_prefix(
+                    nxkit_metal::autorelease_pool(|| {
+                        prefix::run_prefix(
                             prefix_inp,
-                            barriers_ref,
-                            transfer_ref,
+                            &mut self.barriers,
+                            &mut self.transfer,
                             first,
                             &mut stats,
-                        );
-                        let need_fences = out.barrier_plan.fence_count as usize;
-                        while fence_pool.len() < need_fences {
-                            fence_pool.push(ctx_ref.new_fence()?);
-                        }
-                        let (_, lead_ce) = chunks::rechunk(
-                            plan,
-                            &out.pass_merge,
-                            &out.kpass_plan.is_kpass,
-                            &weights,
-                            &ends,
-                            true,
-                        );
-                        let lead_end = lead_ce
-                            .first()
-                            .copied()
-                            .unwrap_or(0)
-                            .min(out.pass_merge.order.len());
-                        ahead_ref.finish(0, first);
-                        let empty_prepped = crate::encode::PreppedPasses::default();
-                        let shared_lead = Shared {
-                            barriers: &out.barrier_plan,
-                            fences: fence_pool,
-                            transfer: Some(&*transfer_ref),
-                            frag_mem_barrier: &out.frag_mem_barrier,
-                            pass_merge: &out.pass_merge,
-                            is_kpass: &out.kpass_plan.is_kpass,
-                            depth_ro: &out.depth_ro,
-                            ..prep_sh
-                        };
-                        let sh_lead = crate::encode::EncodeCtx {
-                            sh: shared_lead,
-                            icbs: icbs_ref,
-                            native: native.as_ref(),
-                            tupscale: None,
-                            queries: queries.as_deref(),
-                            prof: prof.as_ref().map(|p| p as &dyn crate::probe::PassClock),
-                            probes: &super::PROBES,
-                            prepped: &empty_prepped,
-                        };
-                        let (start, cpu0) =
-                            (Instant::now(), nxkit_metal::thread::cpu_time_ns());
-                        let lead_res = chunks::run_chunk(
-                            &sh_lead,
-                            lead_cb,
-                            lead_tables,
-                            lead_cs,
-                            &scratch,
-                            &keep,
-                            &out.pass_merge.order[..lead_end],
-                        );
-                        ahead_ref.finish(1, lead_cb);
-                        let lead_timing = ChunkTiming {
-                            delay_ns: 0,
-                            wall_ns: nanos(start, Instant::now()),
-                            cpu_ns: nxkit_metal::thread::cpu_time_ns().saturating_sub(cpu0),
-                            passes: lead_end,
-                        };
-                        Ok((out, lead_end, lead_res, lead_timing))
+                        )
                     })
                 },
             );
-            let (out, lead_end, lead_res, lead_timing) = lead_out?;
-            (
-                out,
-                prepped,
-                Some((lead_end, lead_res, lead_timing)),
-                tail_rest,
-                tail_tables,
-                tail_cs,
-            )
-        } else {
-            let (out, prepped) = if has_tupscale || self.threads <= 1 {
-                let out = prefix::run_prefix(
-                    prefix_inp,
-                    &mut self.barriers,
-                    &mut self.transfer,
-                    first,
-                    &mut stats,
-                );
-                (out, crate::encode::PreppedPasses::default())
-            } else {
-                let (prepped, out) = nxkit_metal::thread::Pool::side().join(
-                    || {
-                        crate::encode::prepare_mega_passes(
-                            &prep_sh,
-                            &scratch,
-                            self.threads,
-                            &mut self.preprep_scratches,
-                        )
-                    },
-                    || {
-                        nxkit_metal::autorelease_pool(|| {
-                            prefix::run_prefix(
-                                prefix_inp,
-                                &mut self.barriers,
-                                &mut self.transfer,
-                                first,
-                                &mut stats,
-                            )
-                        })
-                    },
-                );
-                (out, prepped)
-            };
-            let need_fences = out.barrier_plan.fence_count as usize;
-            let pool = &mut self.fence_pools[region];
-            while pool.len() < need_fences {
-                pool.push(self.ctx.new_fence()?);
-            }
-            (
-                out,
-                prepped,
-                None,
-                rest,
-                &self.chunk_tables[..],
-                &mut self.chunk_scratches[..],
-            )
+            (out, prepped)
         };
+        let need_fences = out.barrier_plan.fence_count as usize;
+        let pool = &mut self.fence_pools[region];
+        while pool.len() < need_fences {
+            pool.push(self.ctx.new_fence()?);
+        }
+        let (prefix_out, prepped, tail_rest, tail_tables, tail_cs) = (
+            out,
+            prepped,
+            rest,
+            &self.chunk_tables[..],
+            &mut self.chunk_scratches[..],
+        );
         let shared = Shared {
             barriers: &prefix_out.barrier_plan,
             fences: &self.fence_pools[region],
@@ -534,28 +416,15 @@ impl Gpu {
         }
         let adj_weights = crate::encode::preprep_weights(&weights, &prepped);
         let eff_weights = adj_weights.as_deref().unwrap_or(&weights);
-        let (base_idx, pass_offset, chunk_weights, chunk_ends) =
-            if let Some((lead_end, _, _)) = &early_lead {
-                let (cw, ce) = chunks::rechunk_tail(
-                    plan,
-                    &prefix_out.pass_merge,
-                    &prefix_out.kpass_plan.is_kpass,
-                    eff_weights,
-                    *lead_end,
-                    ends.len().saturating_sub(1),
-                );
-                (2usize, *lead_end, cw, ce)
-            } else {
-                let (cw, ce) = chunks::rechunk(
-                    plan,
-                    &prefix_out.pass_merge,
-                    &prefix_out.kpass_plan.is_kpass,
-                    eff_weights,
-                    &ends,
-                    ahead.is_some(),
-                );
-                (1usize, 0usize, cw, ce)
-            };
+        let num_cbs = 1 + tail_rest.len() as u32;
+        let (chunk_weights, chunk_ends) = chunks::rechunk(
+            plan,
+            &prefix_out.pass_merge,
+            &prefix_out.kpass_plan.is_kpass,
+            eff_weights,
+            &ends,
+            ahead.is_some(),
+        );
         let mut start = 0;
         let (chunk_cbs, tail_cbs) = tail_rest.split_at_mut(chunk_ends.len().min(tail_rest.len()));
         let items: Vec<_> = chunk_cbs
@@ -570,25 +439,19 @@ impl Gpu {
             .enumerate()
             .map(|(i, (((cb, r), tables), cs))| {
                 let w: u64 = chunk_weights[r.clone()].iter().map(|w| u64::from(*w)).sum();
-                let abs_r = (pass_offset + r.start)..(pass_offset + r.end);
                 (
                     w,
-                    (base_idx + i, cb, &prefix_out.pass_merge.order[abs_r], tables, cs),
+                    (1 + i, cb, &prefix_out.pass_merge.order[r], tables, cs),
                 )
             })
             .collect();
         mark(t0, "pre-chunks");
         let t_chunks = Instant::now();
-        let stream_chunks = if early_lead.is_none() {
-            // Nothing more is encoded into the first command buffer in this case: the part before the first cut is committed as soon
-            // as the thread that ends its last command buffer is done.
-            if let Some(a) = &ahead {
-                a.finish(0, first);
-            }
-            ahead.is_some()
-        } else {
-            false
-        };
+        // The upload buffer (`first`) commits immediately; balanced or lead chunks stream via `ahead`.
+        if let Some(a) = &ahead {
+            a.finish(0, first);
+        }
+        let stream_chunks = ahead.is_some();
         let run_chunk_job = |(index, cb, indices, tables, cs): (
             usize,
             &mut CommandBuffer,
@@ -629,7 +492,7 @@ impl Gpu {
                 },
             )
         });
-        let (parallel_res, mut copied_back) = chunks::run_chunks_with_copyback(
+        let (parallel_res, copied_back) = chunks::run_chunks_with_copyback(
             self.threads,
             t_chunks,
             stream_chunks,
@@ -644,11 +507,6 @@ impl Gpu {
             pools,
             &mut stats,
         );
-        if let Some((_, (lead_stats, lead_copied), lead_timing)) = early_lead {
-            stats.add(&lead_stats);
-            copied_back.extend(lead_copied);
-            CHUNKS.with(|c| c.borrow_mut().insert(0, lead_timing));
-        }
         let (mirrored, mirrored_ranges) = chunks::finish_copyback(
             self,
             parallel_res,

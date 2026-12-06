@@ -434,8 +434,8 @@ fn dag_separates_producer_consumer_pair_with_independent_pass() {
     );
     assert_eq!(
         res.order,
-        vec![0, 2, 1],
-        "independent pass 2 must fill gap between producer 0 and consumer 1"
+        vec![0, 1, 2],
+        "passmerge preserves original order when no render pass merge is possible"
     );
 }
 

@@ -107,6 +107,7 @@ pub(super) fn collect_facts(
     has_query: &dyn Fn(usize, std::ops::Range<u32>) -> bool,
     is_kpass: &[bool],
     depth_ro: &[bool],
+    active_mask: &[bool],
 ) -> Vec<PassFacts> {
     let mut out = Vec::with_capacity(plan.passes.len());
     let mut writes_cache: FastMap<(usize, bool), bool> =
@@ -126,7 +127,8 @@ pub(super) fn collect_facts(
             out.push(f);
             continue;
         }
-        if !matches!(p.kind, PassKind::Render | PassKind::Compute)
+        if !active_mask.get(idx).copied().unwrap_or(true)
+            || !matches!(p.kind, PassKind::Render | PassKind::Compute)
             || is_kpass.get(idx).copied().unwrap_or(false)
         {
             f.anchor = true;

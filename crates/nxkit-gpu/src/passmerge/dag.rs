@@ -89,6 +89,25 @@ fn can_defer_for_merge(
     })
 }
 
+pub(super) fn span_has_merge_pair(plan: &PassPlan, facts: &[PassFacts], span: &[usize]) -> bool {
+    for (i, &a) in span.iter().enumerate() {
+        let fa = &facts[a];
+        if fa.kind != PassKind::Render || !fa.eligible || fa.writes_memory {
+            continue;
+        }
+        for &b in &span[(i + 1)..] {
+            let fb = &facts[b];
+            if fb.kind != PassKind::Render || !fb.eligible || fb.has_clear_or_discard {
+                continue;
+            }
+            if super::can_merge(plan, fa, a, fb, b) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Schedules one contiguous span of reorderable non-anchor active passes `span`, returning
 /// `(ordered_heads, hoisted_count, merged_count)`.
 pub(super) fn schedule_span(
@@ -98,7 +117,7 @@ pub(super) fn schedule_span(
     span: &[usize],
 ) -> (Vec<usize>, u32, u32) {
     let m = span.len();
-    if m < 2 {
+    if m < 2 || !span_has_merge_pair(plan, facts, span) {
         return (span.to_vec(), 0, 0);
     }
     let mut adj = vec![Vec::new(); m];
@@ -113,14 +132,12 @@ pub(super) fn schedule_span(
     }
     let mut ready: Vec<usize> = (0..m).filter(|&i| in_deg[i] == 0).collect();
     let mut scheduled = vec![false; m];
-    let mut pred_max_pos: Vec<Option<usize>> = vec![None; m];
     let mut out_heads: Vec<usize> = Vec::with_capacity(m);
     let mut open_head: Option<usize> = None;
     let mut hoisted = 0u32;
     let mut merged = 0u32;
     let mut earliest_unscheduled = 0usize;
 
-    let mut exec_pos = 0usize;
     while !ready.is_empty() {
         // 1. If a mergeable head is open at the tail of `out_heads`, immediately merge any ready partner.
         let chosen_ready_idx = open_head.and_then(|head| {
@@ -140,10 +157,7 @@ pub(super) fn schedule_span(
             merge_into(facts, tails, head, b);
             scheduled[li] = true;
             merged += 1;
-            // Release successors at the same `exec_pos` (same merged render pass).
-            let done_pos = exec_pos.saturating_sub(1);
             for &succ in &adj[li] {
-                pred_max_pos[succ] = Some(pred_max_pos[succ].map_or(done_pos, |p| p.max(done_pos)));
                 in_deg[succ] -= 1;
                 if in_deg[succ] == 0 {
                     ready.push(succ);
@@ -155,14 +169,12 @@ pub(super) fn schedule_span(
             continue;
         }
 
-        // 2. Otherwise pick the ready pass maximizing barrier distance (smallest `pred_max_pos`),
-        //    deferring merge heads when independent passes can run first to enlarge the merge group.
+        // 2. Preserve original order (`li`) unless deferring a merge head unlocks a larger merge group.
         let mut best_rpos = 0usize;
-        let mut best_key = (true, usize::MAX, usize::MAX);
+        let mut best_key = (true, usize::MAX);
         for (rpos, &li) in ready.iter().enumerate() {
             let defer = can_defer_for_merge(plan, facts, span, &adj, &scheduled, &ready, li);
-            let pred_key = pred_max_pos[li].map_or(0, |p| p + 1);
-            let key = (defer, pred_key, li);
+            let key = (defer, li);
             if key < best_key {
                 best_key = key;
                 best_rpos = rpos;
@@ -183,13 +195,11 @@ pub(super) fn schedule_span(
             && !facts[pass_idx].writes_memory)
             .then_some(pass_idx);
         for &succ in &adj[li] {
-            pred_max_pos[succ] = Some(pred_max_pos[succ].map_or(exec_pos, |p| p.max(exec_pos)));
             in_deg[succ] -= 1;
             if in_deg[succ] == 0 {
                 ready.push(succ);
             }
         }
-        exec_pos += 1;
     }
 
     (out_heads, hoisted, merged)

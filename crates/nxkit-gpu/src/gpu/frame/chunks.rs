@@ -223,6 +223,7 @@ pub(super) fn rechunk(
 
 /// Splits `pass_merge.order[lead_end..]` across `tail_parts` chunks using `weights` once the lead prefix has
 /// already been encoded and committed ahead of tail draw preparation. Returns relative weights and end indices.
+#[cfg(test)]
 pub(super) fn rechunk_tail(
     plan: &PassPlan,
     pass_merge: &crate::passmerge::PassMerge,

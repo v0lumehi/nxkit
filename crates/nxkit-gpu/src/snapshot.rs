@@ -239,10 +239,16 @@ impl Snapshot {
         for a in &plan.attachments {
             keep(records, a.tex);
         }
+        let has_plan = !plan.passes.is_empty();
+        if has_plan {
+            for &id in plan.all_reads().iter().chain(plan.all_writes()) {
+                keep(records, id);
+            }
+        }
         let mut last_reads: Option<nxkit_nvn::frame::Span> = None;
         for c in &frame.cmds {
             match *c {
-                nxkit_nvn::frame::Cmd::Draw { reads, .. } if reads.len > 0 => {
+                nxkit_nvn::frame::Cmd::Draw { reads, .. } if !has_plan && reads.len > 0 => {
                     if Some(reads) != last_reads {
                         last_reads = Some(reads);
                         for &id in frame.list(reads) {
@@ -250,7 +256,7 @@ impl Snapshot {
                         }
                     }
                 }
-                nxkit_nvn::frame::Cmd::Dispatch { reads, writes } => {
+                nxkit_nvn::frame::Cmd::Dispatch { reads, writes } if !has_plan => {
                     for &id in frame.list(reads).iter().chain(frame.list(writes)) {
                         keep(records, id);
                     }

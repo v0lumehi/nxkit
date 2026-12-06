@@ -458,3 +458,85 @@ fn live_snapshot_is_not_replay_while_from_parts_is_replay() {
     into.capture_into(&frame, &plan, &detail, &table, &descriptors, &[], u64::MAX);
     assert!(!into.is_replay());
 }
+
+#[test]
+fn capture_into_uses_pass_plan_reads_and_writes_when_plan_is_nonempty() {
+    use nxkit_nvn::frame::{Cmd, DrawState, RtSet, Span};
+    let mut table = ResourceTable::new();
+    let descriptors = Descriptors::new();
+    let desc = TextureDesc {
+        target: Target::D2,
+        format: 0x25,
+        flags: 0,
+        samples: 0,
+        width: 8,
+        height: 8,
+        depth: 1,
+        levels: 1,
+        stride: 0,
+        packaged_block: None,
+    };
+    let t1 = table.create(desc, GpuAddr::new(0x1000).unwrap()).unwrap();
+    let t2 = table.create(desc, GpuAddr::new(0x1_0000).unwrap()).unwrap();
+    let t3 = table.create(desc, GpuAddr::new(0x2_0000).unwrap()).unwrap();
+
+    let mut frame = Frame::new();
+    let r1 = Span { start: frame.lists.len() as u32, len: 1 };
+    frame.lists.push(t2);
+    let mut rt = RtSet::default();
+    rt.color[0] = Some(t1);
+    frame.cmds.push(Cmd::SetRenderTargets(rt));
+    frame.cmds.push(Cmd::Draw {
+        state: DrawState {
+            color_write: 1,
+            ..Default::default()
+        },
+        reads: r1,
+    });
+    let r2 = Span { start: frame.lists.len() as u32, len: 1 };
+    frame.lists.push(t3);
+    let w1 = Span { start: frame.lists.len() as u32, len: 1 };
+    frame.lists.push(t1);
+    frame.cmds.push(Cmd::Dispatch {
+        reads: r2,
+        writes: w1,
+    });
+
+    let mut plan = PassPlan::default();
+    let mut analyser = nxkit_nvn::analyse::Analyser::new();
+    analyser.analyse(&frame, &table, &mut plan).unwrap();
+    assert!(!plan.passes.is_empty());
+
+    // Strip Cmd::Draw / Cmd::Dispatch reads from a cloned frame so capture_into proves it sourced t1/t2/t3 via plan.
+    let mut empty_cmds_frame = Frame::new();
+    empty_cmds_frame.cmds.push(Cmd::Draw {
+        state: Default::default(),
+        reads: Span::default(),
+    });
+
+    let mut snap = Snapshot::capture(
+        &empty_cmds_frame,
+        &plan,
+        &FrameDetail::default(),
+        &table,
+        &descriptors,
+        &[],
+        u64::MAX,
+    );
+    assert!(snap.record(t1).is_ok());
+    assert!(snap.record(t2).is_ok());
+    assert!(snap.record(t3).is_ok());
+
+    snap.capture_into(
+        &empty_cmds_frame,
+        &plan,
+        &FrameDetail::default(),
+        &table,
+        &descriptors,
+        &[],
+        u64::MAX,
+    );
+    assert!(snap.record(t1).is_ok());
+    assert!(snap.record(t2).is_ok());
+    assert!(snap.record(t3).is_ok());
+}

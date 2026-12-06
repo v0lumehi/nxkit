@@ -41,13 +41,13 @@ pub(super) fn stream_enabled() -> bool {
 }
 
 /// The share of the weight of a frame that its lead chunk takes at least: one in this many.
-pub(super) const LEAD_SHARE: u64 = 48;
+pub(super) const LEAD_SHARE: u64 = 16;
 
 /// Minimum passes guaranteed in the lead chunk before mega-pass capping triggers.
 const LEAD_MIN_PASSES: usize = 1;
 
-/// Maximum passes allowed in the streamed lead chunk so GPU work always starts promptly.
-const LEAD_MAX_PASSES: usize = 3;
+/// Maximum passes allowed in the streamed lead chunk so GPU work keeps busy across chunk commit.
+const LEAD_MAX_PASSES: usize = 12;
 
 /// The frames with fewer passes than this are not streamed: their encode is short.
 pub(super) const STREAM_MIN_PASSES: usize = 8;

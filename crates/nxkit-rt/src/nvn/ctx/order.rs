@@ -381,13 +381,16 @@ impl Gpu {
         };
         if held {
             crate::nvn::flushstat::release_begins();
+            let hitch = super::hitch_on();
+            let t0 = hitch.then(std::time::Instant::now);
             let mut front = self.lock();
             let from = front.frame().cmds.len();
             let mut gate = self.gate();
             // The signal may release held submits into the frame: they are work now.
             let r = self.pump(&mut front, &mut gate);
             drop(gate);
-            return r.and(self.flush_released(&mut front, from));
+            let pump_ns = t0.map(|t| t.elapsed().as_nanos() as u64);
+            return r.and(self.flush_released_timed(&mut front, from, pump_ns));
         }
         Ok(())
     }
@@ -396,7 +399,17 @@ impl Gpu {
     /// commands bring at least [`ReleaseFlush::min_work`] draws, dispatches and copies, the frame goes to the backend now
     /// ([`FlushReason::Release`]) and does not wait for the present. Nothing that is still held runs. The fence of the
     /// released submits is the number of this flush. The present then flushes what comes after.
+    #[cfg(test)]
     pub(super) fn flush_released(&self, front: &mut Front, from: usize) -> AbiResult<()> {
+        self.flush_released_timed(front, from, None)
+    }
+
+    fn flush_released_timed(
+        &self,
+        front: &mut Front,
+        from: usize,
+        pump_ns: Option<u64>,
+    ) -> AbiResult<()> {
         let cfg = self.release_flush;
         if !cfg.on {
             return Ok(());
@@ -408,7 +421,7 @@ impl Gpu {
         note(format_args!(
             "RELEASE FLUSH: the released submits brought {work} draws, dispatches and copies"
         ));
-        self.flush_locked(front, FlushReason::Release)?;
+        self.flush_locked_timed(front, FlushReason::Release, pump_ns)?;
         self.released_since_present.store(true, Ordering::Release);
         Ok(())
     }

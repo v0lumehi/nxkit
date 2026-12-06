@@ -64,6 +64,11 @@ mod vwatch;
 mod worker;
 pub(crate) use vpools::VMode;
 
+pub(super) fn hitch_on() -> bool {
+    static HITCH: OnceLock<bool> = OnceLock::new();
+    *HITCH.get_or_init(|| nxkit_nvn::diag::on("hitch"))
+}
+
 /// Guest memory for the front end: the range that the host named with `nxkit_abi::guest::set_range`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GuestMemory;
@@ -406,6 +411,16 @@ impl Gpu {
     /// Ends the open frame and hands it to the backend, with the lock held by the caller. An empty frame ends nothing.
     /// The result is the fence of the work that was flushed, which is the last fence when the frame was empty.
     pub(crate) fn flush_locked(&self, front: &mut Front, reason: FlushReason) -> AbiResult<Fence> {
+        self.flush_locked_timed(front, reason, None)
+    }
+
+    pub(super) fn flush_locked_timed(
+        &self,
+        front: &mut Front,
+        reason: FlushReason,
+        pump_ns: Option<u64>,
+    ) -> AbiResult<Fence> {
+        let hitch = reason == FlushReason::Release && hitch_on();
         if super::gateseq::active() {
             super::gateseq::note(format_args!(
                 "FLUSH {reason:?} begins: {} cmds in the frame, held ops {}",
@@ -448,10 +463,13 @@ impl Gpu {
             ));
         }
         super::flushstat::flush(fence.0, reason);
+        let t_end = hitch.then(std::time::Instant::now);
         front.end_frame(reason)?;
+        let end_frame_ns = t_end.map(|t| t.elapsed().as_nanos() as u64);
         if !forced.is_empty() {
             self.backend.forced_waits(fence, &forced);
         }
+        let t_own = hitch.then(std::time::Instant::now);
         let (frame, plan, table, descriptors) =
             front.take_flush_parts(self.backend.take_recycled_frame());
         let vpools = self.vpool_snapshot();
@@ -463,9 +481,16 @@ impl Gpu {
         let sent = self
             .backend
             .flush_frame_owned(frame, plan, reason, fence, cx);
+        let flush_owned_ns = t_own.map(|t| t.elapsed().as_nanos() as u64);
         front.begin_frame();
         self.flushed.store(fence.0, Ordering::Release);
         self.predecode_gen.fetch_add(1, Ordering::Release);
+        if hitch {
+            let p_ms = pump_ns.unwrap_or(0) as f64 / 1e6;
+            let e_ms = end_frame_ns.unwrap_or(0) as f64 / 1e6;
+            let f_ms = flush_owned_ns.unwrap_or(0) as f64 / 1e6;
+            eprintln!("DIAG hitch rt-release: pump {p_ms:.2} ms, end_frame {e_ms:.2} ms, flush_owned {f_ms:.2} ms");
+        }
         sent?;
         Ok(fence)
     }

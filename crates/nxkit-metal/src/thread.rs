@@ -154,6 +154,12 @@ impl Pool {
         SIDE.get_or_init(|| Pool::new("nxkit-side"))
     }
 
+    /// A third pool for parallel work nested inside [`Pool::side`] (`upload || plan` in prefix), forming a strict DAG.
+    pub fn aux() -> &'static Pool {
+        static AUX: std::sync::OnceLock<Pool> = std::sync::OnceLock::new();
+        AUX.get_or_init(|| Pool::new("nxkit-aux"))
+    }
+
     /// Runs `task` on the calling thread and on up to `helpers` pool threads at the same time, and returns when every
     /// one of them is done. The task decides itself how to share the work, for example through a queue. A panic of
     /// the task on any thread reaches the caller.

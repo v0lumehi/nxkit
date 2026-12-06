@@ -9,38 +9,53 @@ use std::collections::{HashMap, HashSet};
 
 use super::frag_fp16_rewrite;
 use super::frag_fp16_scan::{
-    collect_v_idents, find_as_type_calls, has_ident_call, is_ident_byte, is_v_ident,
-    parse_float_decl, parse_temp_vec_def, parse_v_assign, scan_float_lits, scan_t_idents,
-    scan_v_idents, split_top_level_commas,
+    collect_v_idents, find_as_type_calls, has_helper_fn_call, has_ident_call, is_ident_byte,
+    is_v_ident, parse_float_decl, parse_half_decl, parse_temp_vec_def, parse_v_assign,
+    scan_float_lits, scan_t_idents, scan_v_idents, split_top_level_commas,
 };
 
 /// Minimum scalar `float` declarations in `dm_body_main0` for lowering.
-const MIN_FLOAT_SCALARS: usize = 500;
+const MIN_FLOAT_SCALARS: usize = 250;
 /// Minimum scalar `half` candidates after FP32 slicing to apply lowering.
-const MIN_HALF_SCALARS: usize = 100;
+const MIN_HALF_SCALARS: usize = 64;
 
 /// Lower an eligible fragment shader's `dm_body_main0` temporaries from FP32 to FP16.
 ///
 /// Returns `None` when the shader is ineligible or produces too few `half`
 /// scalar candidates.
 pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
-    if msl.contains("dm_gmem") || !msl.contains("dm_body_main0(") {
+    if !msl.contains("dm_body_main0(") {
         return None;
     }
 
     let lines: Vec<&str> = msl.lines().collect();
     let body_start = find_body_start(&lines)?;
     let frag_start = find_frag_start(&lines, body_start)?;
-    let last_loop_close = find_last_loop_close(&lines, body_start, frag_start)?;
+    if lines[body_start..frag_start]
+        .iter()
+        .any(|l| l.contains("dm_gmem"))
+    {
+        return None;
+    }
+    let last_loop_close = find_last_loop_close(&lines, body_start, frag_start);
 
     let depth_texs = collect_depth_textures(&lines);
     let mut float_scalars = HashSet::new();
     let mut float_vecs = HashMap::new();
+    let mut existing_half = HashMap::new();
     let mut decl_line_idx = HashSet::new();
     let mut temp_defs = HashMap::new();
+    let mut helper_temps = HashSet::new();
 
     for (i, &line) in lines.iter().enumerate().take(frag_start).skip(body_start) {
         let s = line.trim();
+        if has_helper_fn_call(s)
+            && let Some((lhs_part, _)) = s.split_once('=')
+        {
+            scan_t_idents(lhs_part, |tn| {
+                helper_temps.insert(tn);
+            });
+        }
         if let Some((name, rhs)) = parse_temp_vec_def(s) {
             temp_defs.insert(name, rhs);
             continue;
@@ -56,6 +71,14 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                     float_scalars.insert(lhs);
                 } else {
                     float_vecs.insert(lhs, width);
+                }
+            }
+        } else if let Some((width, rest)) = parse_half_decl(s) {
+            decl_line_idx.insert(i);
+            for part in split_top_level_commas(rest) {
+                let lhs = part.split('=').next().unwrap_or("").trim();
+                if is_v_ident(lhs) {
+                    existing_half.insert(lhs, width);
                 }
             }
         }
@@ -93,12 +116,18 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                 collect_v_idents(inner, &mut seeds_copy);
             }
         }
-        if s.contains("as_type<half") || s.contains("simd_shuffle") {
+        if s.contains("as_type<half")
+            || s.contains("simd_shuffle")
+            || has_helper_fn_call(s)
+        {
             scan_v_idents(s, |v| {
                 if is_float_var(v) {
                     true_bitcast_pin.insert(v);
                 }
             });
+        }
+        if s.starts_with("out.") {
+            collect_v_idents(s, &mut epilogue_pin);
         }
 
         let Some((_, lhs_v, rhs)) = parse_v_assign(s) else {
@@ -119,7 +148,7 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
             }
         }
 
-        if i >= last_loop_close && is_float_var(lhs_v) {
+        if last_loop_close.is_some_and(|lc| i >= lc) && is_float_var(lhs_v) {
             epilogue_pin.insert(lhs_v);
         }
         if has_rounding_call(rhs) {
@@ -146,6 +175,14 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
             }
         }
 
+        if !helper_temps.is_empty() && is_float_var(lhs_v) {
+            scan_t_idents(rhs, |tn| {
+                if helper_temps.contains(tn) {
+                    true_bitcast_pin.insert(lhs_v);
+                }
+            });
+        }
+
         if has_texture_op(rhs) {
             scan_t_idents(rhs, |tn| {
                 if let Some(def) = temp_defs.get(tn) {
@@ -153,16 +190,16 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                 }
             });
             collect_texture_arg_vars(rhs, &mut seeds_bwd);
-            if depth_texs.iter().any(|dt| rhs.contains(dt)) {
+            if !rhs.contains(".sample_compare(") && depth_texs.iter().any(|dt| rhs.contains(dt)) {
                 seeds_fwd.insert(lhs_v);
             }
             continue;
         }
 
-        if !rhs.contains("as_type<") {
+        if !is_dw_float_load(rhs_trim) {
             scan_v_idents(rhs, |rv| {
-                if is_float_var(rv) {
-                    adj_rev.entry(lhs_v).or_default().push(rv);
+                adj_rev.entry(lhs_v).or_default().push(rv);
+                if !rhs.contains("as_type<") && is_float_var(rv) {
                     adj_fwd.entry(rv).or_default().push(lhs_v);
                 }
             });
@@ -235,6 +272,7 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
         &float_vecs,
         &half_all,
         &half_vecs,
+        &existing_half,
     ))
 }
 
@@ -304,18 +342,26 @@ fn collect_depth_textures<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn is_dw_float_load(rhs: &str) -> bool {
-    let Some(inner) = rhs
+    if let Some(inner) = rhs
         .strip_prefix("as_type<float>(dw")
         .and_then(|r| r.strip_suffix(')'))
-    else {
-        return false;
-    };
-    let Some((digits, comp)) = inner.split_once('.') else {
-        return false;
-    };
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && matches!(comp, "x" | "y" | "z" | "w")
+        && let Some((digits, comp)) = inner.split_once('.')
+    {
+        return !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && matches!(comp, "x" | "y" | "z" | "w");
+    }
+    if let Some(inner) = rhs
+        .strip_prefix("as_type<float>(lm")
+        .and_then(|r| r.strip_suffix("])"))
+        && let Some((arr_idx, elem_idx)) = inner.split_once('[')
+    {
+        return !arr_idx.is_empty()
+            && arr_idx.bytes().all(|b| b.is_ascii_digit())
+            && !elem_idx.is_empty()
+            && elem_idx.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
 }
 
 fn parse_ternary_copy(rhs: &str) -> Option<(&str, &str)> {

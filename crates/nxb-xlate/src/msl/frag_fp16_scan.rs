@@ -38,6 +38,50 @@ pub(super) fn parse_float_decl(s: &str) -> Option<(u8, &str)> {
     Some((w, rest))
 }
 
+pub(super) fn parse_half_decl(s: &str) -> Option<(u8, &str)> {
+    if !s.ends_with(';') {
+        return None;
+    }
+    let (w, prefix_len) = if s.starts_with("half ") {
+        (1, 5)
+    } else if s.starts_with("half2 ") {
+        (2, 6)
+    } else if s.starts_with("half3 ") {
+        (3, 6)
+    } else if s.starts_with("half4 ") {
+        (4, 6)
+    } else {
+        return None;
+    };
+    let rest = s[prefix_len..s.len() - 1].trim_start();
+    if rest.is_empty() {
+        return None;
+    }
+    Some((w, rest))
+}
+
+pub(super) fn has_helper_fn_call(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'f'
+            && bytes[i + 1] == b'n'
+            && (i == 0 || !is_ident_byte(bytes[i - 1]))
+            && bytes[i + 2].is_ascii_digit()
+        {
+            let mut j = i + 3;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'(') {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 pub(super) fn parse_v_assign(s: &str) -> Option<(&str, &str, &str)> {
     if !s.ends_with(';') || !s.starts_with('v') {
         return None;

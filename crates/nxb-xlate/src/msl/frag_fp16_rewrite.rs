@@ -18,8 +18,17 @@ pub(super) fn rewrite_body(
     float_vecs: &HashMap<&str, u8>,
     half_all: &HashSet<&str>,
     half_vecs: &HashMap<&str, u8>,
+    existing_half: &HashMap<&str, u8>,
 ) -> String {
     let mut out: Vec<String> = lines.iter().map(|&l| l.to_string()).collect();
+    let mut all_half = half_all.clone();
+    all_half.extend(existing_half.keys().copied());
+    let mut all_half_vecs = half_vecs.clone();
+    for (&k, &w) in existing_half {
+        if w > 1 {
+            all_half_vecs.insert(k, w);
+        }
+    }
 
     for &i in decl_line_idx {
         let orig = lines[i];
@@ -61,23 +70,29 @@ pub(super) fn rewrite_body(
         let s = orig.trim();
         let indent = &orig[..orig.len() - orig.trim_start().len()];
         if let Some((lhs_full, lhs_v, rhs)) = parse_v_assign(s) {
-            if half_all.contains(lhs_v) {
-                let new_rhs =
-                    wrap_for_half(rhs, lhs_v, float_scalars, float_vecs, half_all, half_vecs);
+            if all_half.contains(lhs_v) {
+                let new_rhs = wrap_for_half(
+                    rhs,
+                    lhs_v,
+                    float_scalars,
+                    float_vecs,
+                    &all_half,
+                    &all_half_vecs,
+                );
                 out[i] = format!("{indent}{lhs_full} = {new_rhs};");
             } else {
-                let new_rhs = wrap_vars_as_float(rhs, half_all);
+                let new_rhs = wrap_vars_as_float(rhs, &all_half);
                 out[i] = format!("{indent}{lhs_full} = {new_rhs};");
             }
         } else {
             let mut has_half = false;
             scan_v_idents(s, |v| {
-                if half_all.contains(v) {
+                if all_half.contains(v) {
                     has_half = true;
                 }
             });
             if has_half {
-                out[i] = format!("{indent}{}", wrap_vars_as_float(s, half_all));
+                out[i] = format!("{indent}{}", wrap_vars_as_float(s, &all_half));
             }
         }
     }
@@ -111,6 +126,7 @@ fn wrap_for_half(
     let e = wrap_cbuf_loads(&e);
     let e = wrap_stage_inputs(&e);
     let e = wrap_fb_reads(&e);
+    let e = unwrap_float_v_casts(&e, float_scalars, float_vecs, half_all);
     let mut e = wrap_fp32_vars_as_half(&e, float_scalars, float_vecs, half_all);
     for (idx, val) in placeholders.into_iter().enumerate() {
         let key = format!("__AST_{idx}__");
@@ -296,6 +312,51 @@ fn wrap_fb_reads(s: &str) -> String {
             out.push(ch);
             i += ch.len_utf8();
         }
+    }
+    out
+}
+
+fn unwrap_float_v_casts(
+    s: &str,
+    float_scalars: &HashSet<&str>,
+    float_vecs: &HashMap<&str, u8>,
+    half_all: &HashSet<&str>,
+) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if s[i..].starts_with("float(") && (i == 0 || !is_ident_byte(bytes[i - 1])) {
+            let v_start = i + 6;
+            if bytes.get(v_start) == Some(&b'v') {
+                let mut j = v_start + 1;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if j > v_start + 1 {
+                    let base = &s[v_start..j];
+                    let mut end = j;
+                    if bytes.get(j) == Some(&b'[')
+                        && matches!(bytes.get(j + 1), Some(b'0'..=b'3'))
+                        && bytes.get(j + 2) == Some(&b']')
+                    {
+                        end = j + 3;
+                    }
+                    if bytes.get(end) == Some(&b')')
+                        && (half_all.contains(base)
+                            || float_scalars.contains(base)
+                            || float_vecs.contains_key(base))
+                    {
+                        out.push_str(&s[v_start..end]);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
     }
     out
 }

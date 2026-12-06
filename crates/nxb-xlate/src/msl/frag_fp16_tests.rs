@@ -29,22 +29,37 @@ fn make_shader(extra_decls: &str, body_stmts: &str, tail_stmts: &str, count: usi
 }
 
 #[test]
-fn skips_gmem_and_no_loop_and_small_shaders() {
-    let gmem = make_shader("", "        v10 = v0 * 0.5f;\n", "    v1 = v10;\n", 520)
-        .replace("dm_body_main0(", "dm_gmem_helper();\nvoid dm_body_main0(");
-    assert!(try_lower_frag_fp16(&gmem).is_none());
-
-    let no_loop = "void dm_body_main0() {\n    float v0;\n    v0 = 1.0f;\n}\n";
-    assert!(try_lower_frag_fp16(no_loop).is_none());
+fn skips_body_gmem_and_small_shaders_allows_helper_gmem_and_loop_free() {
+    let gmem_in_body = make_shader("", "        v10 = dm_gmem_load();\n", "    v1 = v10;\n", 300);
+    assert!(try_lower_frag_fp16(&gmem_in_body).is_none());
 
     let small = make_shader("", "        v10 = v0 * 0.5f;\n", "    v1 = v10;\n", 100);
     assert!(try_lower_frag_fp16(&small).is_none());
+
+    // Helper dm_gmem outside dm_body_main0 + lm0 float load lowers safely, pinning helper args & out.*.
+    let mut helper_gmem = String::from(
+        "static int fn1(int a, thread uint (&lm0)[7]) { return a + int(dm_gmem_addr); }\n\
+         void dm_body_main0(thread main0_out& out) {\n\
+         uint lm0[7] = {};\n",
+    );
+    for i in 0..260 {
+        let _ = writeln!(helper_gmem, "    float v{i};");
+    }
+    let _ = writeln!(helper_gmem, "    int v900;");
+    let _ = writeln!(helper_gmem, "    v900 = fn1(1, lm0);");
+    let _ = writeln!(helper_gmem, "    v10 = as_type<float>(lm0[5]);");
+    let _ = writeln!(helper_gmem, "    v11 = v10 * 0.5f;");
+    let _ = writeln!(helper_gmem, "    out.out0.x = v11;");
+    helper_gmem.push_str("}\n");
+    let out = try_lower_frag_fp16(&helper_gmem).expect("helper dm_gmem & loop-free must lower");
+    assert!(out.contains("half v10;"), "{out}");
+    assert!(out.contains("out.out0.x = v11;"), "{out}");
 }
 
 #[test]
-fn lowers_eligible_loop_body_and_pins_epilogue_and_coords() {
-    // v600=vpos, v601=vc0, v602=vc1, v603=vr, v604=floor_arg
-    let extra = "    float v600, v601, v602, v604;\n    float4 v603;\n";
+fn lowers_loop_body_while_pinning_coords_and_post_loop_epilogue() {
+    // v600=vpos, v601=vc0, v602=vc1, v603=vr, v604=floor_arg, v605=out_var
+    let extra = "    float v600, v601, v602, v604, v605;\n    float4 v603;\n";
     let body = concat!(
         "        v600 = in.position.x;\n",
         "        v601 = v600 * 0.5f;\n",
@@ -56,11 +71,11 @@ fn lowers_eligible_loop_body_and_pins_epilogue_and_coords() {
         "        v202 = float(floor(v604));\n",
         "        v206 = fb0.x * 0.5f;\n",
     );
-    let tail = "    v204 = v201 + 1.0f;\n";
-    let src = make_shader(extra, body, tail, 520);
+    let tail = "    v204 = v201 + 1.0f;\n    v605 = v204 * 0.5f;\n    out.out0.x = v605;\n";
+    let src = make_shader(extra, body, tail, 300);
     let out = try_lower_frag_fp16(&src).expect("should lower eligible shader");
 
-    // Loop ALU lowers to half, clamping tiny literals.
+    // Loop shading ALU lower to half, clamping tiny literals.
     assert!(out.contains("half v200;"), "{out}");
     assert!(out.contains("half v201;"), "{out}");
     assert!(out.contains("6.1035e-5h"), "{out}");
@@ -73,8 +88,11 @@ fn lowers_eligible_loop_body_and_pins_epilogue_and_coords() {
     assert!(out.contains("half4(fb0).x"), "{out}");
 
     // Sample coord chain, floor() arg, and post-loop epilogue stay float.
-    assert!(out.contains("float v600, v601, v602, v604;"), "{out}");
+    assert!(out.contains("float v600, v601, v602, v604, v605;"), "{out}");
+    assert!(out.contains("float v204;"), "{out}");
     assert!(out.contains("v204 = float(v201) + 1.0f;"), "{out}");
+    assert!(out.contains("v605 = v204 * 0.5f;"), "{out}");
+    assert!(out.contains("out.out0.x = v605;"), "{out}");
 }
 
 #[test]
@@ -122,4 +140,23 @@ fn wraps_subscript_inside_half_cast_when_vec_is_fp32() {
     let out = try_lower_frag_fp16(&src).expect("should lower");
     assert!(out.contains("float4 v600;"), "{out}");
     assert!(out.contains("v200 = half(v600[2]) * 0.5h;"), "{out}");
+}
+
+#[test]
+fn pins_coord_selectors_across_bool_comparisons() {
+    let extra = "    float v600, v601, v602;\n    bool v610;\n";
+    let body = concat!(
+        "        v600 = v10 * 0.25f;\n",
+        "        v601 = v600 + 0.001f;\n",
+        "        v610 = (v601 >= 0.5f);\n",
+        "        v602 = (v610 ? v11 : 0.0f);\n",
+        "        float2 t0 = float2(v602, v12);\n",
+        "        v200 = t0_tex.sample(s0, t0).x;\n",
+    );
+    let src = make_shader(extra, body, "    v201 = v200;\n", 300);
+    let out = try_lower_frag_fp16(&src).expect("should lower");
+    assert!(out.contains("float v600, v601, v602;"), "{out}");
+    assert!(out.contains("float v10;"), "{out}");
+    assert!(out.contains("v600 = v10 * 0.25f;"), "{out}");
+    assert!(out.contains("v601 = v600 + 0.001f;"), "{out}");
 }

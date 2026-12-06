@@ -550,7 +550,8 @@ impl Gpu {
                 );
             }
             let skip_empty = self.released_since_present.swap(false, Ordering::AcqRel)
-                && front.frame_is_empty();
+                && front.frame_is_empty()
+                && !self.backend.wants_present_flush();
             if !skip_empty {
                 front.present(present.texture);
                 super::frametime::sub(0, || self.flush_locked(&mut front, FlushReason::Present))?;

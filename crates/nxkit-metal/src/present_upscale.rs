@@ -47,6 +47,8 @@ impl PresentUpscale {
 
 /// The presents between two new scalers.
 pub const REMAKE_PRESENTS: u64 = 30;
+/// Maximum distinct `(content, format, output)` scalers retained across dynamic-resolution transitions.
+const MAX_CACHED_SCALERS: usize = 4;
 
 /// True when a picture of `content` pixels is shown larger than it is: at least as large on both sides and larger
 /// on one.
@@ -103,7 +105,7 @@ struct Scaler {
 /// The upscaler of one present path. Only the thread that presents uses it.
 pub struct PresentUpscaler {
     mode: PresentUpscale,
-    scaler: Option<Scaler>,
+    scalers: Vec<Scaler>,
     refused: Option<Key>,
     made_at: Option<u64>,
     made: u32,
@@ -125,7 +127,7 @@ impl PresentUpscaler {
         eprintln!("nxkit-metal: present upscaling: {}", mode.name());
         Self {
             mode,
-            scaler: None,
+            scalers: Vec::new(),
             refused: None,
             made_at: None,
             made: 0,
@@ -162,23 +164,31 @@ impl PresentUpscaler {
             format: src.desc().format,
             output,
         };
-        let current = self.scaler.as_ref().map(|s| s.key);
-        match step(current, self.refused, self.made_at, self.presents, key) {
-            Step::Use => {}
-            Step::Skip => return None,
-            Step::Make => self.make(ctx, key)?,
+        if self.scalers.first().is_some_and(|s| s.key.output != output) {
+            self.scalers.clear();
+        }
+        if let Some(pos) = self.scalers.iter().position(|s| s.key == key) {
+            if pos + 1 < self.scalers.len() {
+                let s = self.scalers.remove(pos);
+                self.scalers.push(s);
+            }
+        } else {
+            match step(None, self.refused, self.made_at, self.presents, key) {
+                Step::Use => {}
+                Step::Skip => return None,
+                Step::Make => self.make(ctx, key)?,
+            }
         }
         if let Err(e) = self.run(ctx, cmd, src, rect) {
             eprintln!("nxkit-metal: present upscaling: {e}, this size is scaled by nearest pixel");
             self.refused = Some(key);
-            self.scaler = None;
+            self.scalers.pop();
             return None;
         }
-        self.scaler.as_ref().map(|s| s.output.clone())
+        self.scalers.last().map(|s| s.output.clone())
     }
 
     fn make(&mut self, ctx: &Context, key: Key) -> Option<()> {
-        self.scaler = None;
         self.made_at = Some(self.presents);
         self.made += 1;
         let t0 = Instant::now();
@@ -216,7 +226,10 @@ impl PresentUpscaler {
                     self.made,
                     t0.elapsed().as_secs_f64() * 1e3
                 );
-                self.scaler = Some(s);
+                if self.scalers.len() >= MAX_CACHED_SCALERS {
+                    self.scalers.remove(0);
+                }
+                self.scalers.push(s);
                 Some(())
             }
             Err(e) => {
@@ -237,7 +250,7 @@ impl PresentUpscaler {
         src: &Texture,
         rect: [u32; 4],
     ) -> crate::error::Result<()> {
-        let Some(s) = self.scaler.as_ref() else {
+        let Some(s) = self.scalers.last() else {
             return Ok(());
         };
         if self.table.is_none() {
@@ -436,5 +449,42 @@ mod tests {
         for (p, px) in pts.iter().zip(out.debug_read(&ctx, &pts).unwrap()) {
             assert!(px[1] > 200 && px[0] < 40 && px[2] < 40, "{p:?}: {px:?}");
         }
+    }
+
+    #[test]
+    fn alternating_drs_sizes_reuse_cached_scalers_without_rebuilding() {
+        let Ok(ctx) = Context::system_default() else {
+            eprintln!("skipped: no Metal device");
+            return;
+        };
+        let mut fx = PresentUpscaler::new(&ctx, PresentUpscale::MetalFx);
+        if fx.mode() == PresentUpscale::Off {
+            eprintln!("skipped: no MetalFX spatial scaler");
+            return;
+        }
+        let mut ring = crate::FrameRing::new(&ctx).unwrap();
+        let mut frame = ring.begin().unwrap();
+        let cmd = frame.commands();
+        let a = cleared(&ctx, cmd, (32, 24), [1.0, 0.0, 0.0, 1.0]);
+        let b = cleared(&ctx, cmd, (40, 30), [0.0, 1.0, 0.0, 1.0]);
+
+        // Warm scaler A on present 1.
+        assert!(fx.encode(&ctx, cmd, &a, [0, 0, 32, 24], (64, 48)).is_some());
+        assert_eq!(fx.made, 1);
+
+        // Advance past REMAKE_PRESENTS so scaler B can be created cleanly.
+        for _ in 0..REMAKE_PRESENTS {
+            assert!(fx.encode(&ctx, cmd, &a, [0, 0, 32, 24], (64, 48)).is_some());
+        }
+        assert!(fx.encode(&ctx, cmd, &b, [0, 0, 40, 30], (64, 48)).is_some());
+        assert_eq!(fx.made, 2);
+
+        // Now alternate back and forth immediately: both must hit cache without rebuilding or skipping!
+        for _ in 0..5 {
+            assert!(fx.encode(&ctx, cmd, &a, [0, 0, 32, 24], (64, 48)).is_some());
+            assert!(fx.encode(&ctx, cmd, &b, [0, 0, 40, 30], (64, 48)).is_some());
+        }
+        assert_eq!(fx.made, 2);
+        frame.submit().unwrap().wait().unwrap();
     }
 }

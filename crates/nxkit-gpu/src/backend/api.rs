@@ -165,6 +165,30 @@ impl Backend for GpuBackend {
         })
     }
 
+    fn submit_range_owned(
+        &self,
+        queue: u64,
+        handle: CommandHandle,
+        start: Vec<u64>,
+        stop: Option<Vec<u64>>,
+        origin_lower_left: bool,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        self.prewalk_seq.fetch_add(1, Ordering::Release);
+        let device = self.device_lower_left.load(Ordering::Acquire);
+        let walker = Arc::clone(&self.walker);
+        let guest = self.guest.clone();
+        Some(Box::new(move || {
+            let mut w = locked(&*walker);
+            w.device_origin(device);
+            w.queue_origin(queue, origin_lower_left);
+            w.submit_range(&mut GuestView(guest), queue, handle.0, &start, stop);
+        }))
+    }
+
+    fn wants_present_flush(&self) -> bool {
+        crate::inspect::wants_present_flush()
+    }
+
     fn prewalk_pieces_owned(
         &self,
         queue: u64,

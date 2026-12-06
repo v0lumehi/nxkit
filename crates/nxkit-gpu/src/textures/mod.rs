@@ -293,6 +293,13 @@ impl TextureStore {
         self.removed_epoch
     }
 
+    /// True when `id` currently maps to `generation` in `entries`.
+    pub(crate) fn is_generation_live(&self, id: TexId, generation: u64) -> bool {
+        self.entries
+            .get(&id)
+            .is_some_and(|r| r.generation == generation)
+    }
+
     /// True when `id` already has a live Metal texture created without `shader_write`.
     /// Upgrading such a texture in place would discard prior-frame contents on `LoadAction::Load`.
     pub(crate) fn has_non_writable(&self, id: TexId) -> bool {

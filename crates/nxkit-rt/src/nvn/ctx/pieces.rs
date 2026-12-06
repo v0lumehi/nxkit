@@ -127,11 +127,46 @@ impl Gpu {
         p: Part<'_>,
     ) -> AbiResult<()> {
         let key = (queue, p.handle.0);
-        let piece = if p.start == [p.handle.0] {
+        if p.start == [p.handle.0] {
             self.queue_flush.submitted();
-            let mut parts = crate::nvn::frametime::sub(2, || {
-                front.decode_pieces(queue as usize, p.handle, p.cuts)
-            })?;
+            let mut decoded = None;
+            let start_owned = p.start.to_vec();
+            let stop_owned = p.stop.map(<[u64]>::to_vec);
+            let start_scoped = start_owned.clone();
+            let stop_scoped = stop_owned.clone();
+            let err = self.submit_worker.run(
+                || {
+                    self.backend.submit_range_owned(
+                        queue,
+                        p.handle,
+                        start_owned,
+                        stop_owned,
+                        p.origin,
+                    )
+                },
+                || {
+                    self.backend.submit_range(
+                        queue,
+                        p.handle,
+                        start_scoped,
+                        stop_scoped,
+                        p.origin,
+                    )
+                },
+                || match crate::nvn::frametime::sub(2, || {
+                    front.decode_pieces(queue as usize, p.handle, p.cuts)
+                }) {
+                    Ok(parts) => {
+                        decoded = Some(parts);
+                        None
+                    }
+                    Err(e) => Some(e),
+                },
+            );
+            if let Some(e) = err {
+                return Err(e.into());
+            }
+            let mut parts = decoded.expect("decode_pieces succeeded");
             if parts.len() != p.cuts.len() + 1 {
                 log_once(
                     "queue-split-parts",
@@ -144,17 +179,19 @@ impl Gpu {
             }
             let first = parts.remove(0);
             gate.pieces.insert(key, parts.into());
-            first
-        } else {
-            let next = gate.pieces.get_mut(&key).and_then(|q| q.pop_front());
-            let Some(next) = next else {
-                log_once(
-                    "queue-split-missing",
-                    format_args!("a part of a split recording has no decoded commands"),
-                );
-                return Ok(());
-            };
-            next
+            if gate.pieces.get(&key).is_some_and(|q| q.is_empty()) {
+                gate.pieces.remove(&key);
+            }
+            front.append_piece(queue as usize, &first);
+            return Ok(());
+        }
+        let next = gate.pieces.get_mut(&key).and_then(|q| q.pop_front());
+        let Some(piece) = next else {
+            log_once(
+                "queue-split-missing",
+                format_args!("a part of a split recording has no decoded commands"),
+            );
+            return Ok(());
         };
         if gate.pieces.get(&key).is_some_and(|q| q.is_empty()) {
             gate.pieces.remove(&key);

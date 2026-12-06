@@ -164,6 +164,11 @@ pub(crate) fn wants_dump() -> bool {
             .is_some_and(|r| r.job.want == Want::DumpFrame)
 }
 
+/// True while a frame capture or non-blocking flicker burst needs `Cmd::Present` to flush through the encoder.
+pub(crate) fn wants_present_flush() -> bool {
+    FLAGS.load(Ordering::Relaxed) & (PENDING | RUNNING | FLICKER) != 0
+}
+
 fn record(rec: PassRec) {
     if let Some(run) = state().run.as_mut() {
         run.passes.push(rec);

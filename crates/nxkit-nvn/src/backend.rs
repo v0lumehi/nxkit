@@ -346,6 +346,25 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// Owned variant of [`Backend::submit_range`] so the front end can overlap range walking on a persistent worker
+    /// thread with front-end piece decoding.
+    fn submit_range_owned(
+        &self,
+        _queue: u64,
+        _handle: CommandHandle,
+        _start: Vec<u64>,
+        _stop: Option<Vec<u64>>,
+        _origin_lower_left: bool,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        None
+    }
+
+    /// True when the backend needs `Cmd::Present` to flush through the encoder even if [`FlushReason::Release`]
+    /// already emptied the frame (for example an active `capture` or `flicker` request).
+    fn wants_present_flush(&self) -> bool {
+        false
+    }
+
     /// Speculatively walks split recording pieces on a background thread while the submit is held.
     fn prewalk_pieces_owned(
         &self,

@@ -258,4 +258,65 @@ mod tests {
         assert_eq!(pool.free_count, 0);
         assert_eq!(pool.free_bytes, 0);
     }
+
+    #[test]
+    fn superseded_private_render_target_is_recycled_by_pool() {
+        let Ok(ctx) = Context::system_default() else {
+            return;
+        };
+        let mut store = TextureStore::new(&ctx);
+        let mut table = ResourceTable::new();
+        let mut stats = crate::stats::EncodeStats::default();
+        let u = Use {
+            attachment: true,
+            ..Use::default()
+        };
+        let id1 = table
+            .create(sample_nvn(256, 256), GpuAddr::new(0x1000_0000).unwrap())
+            .unwrap();
+        let r1 = store
+            .ensure(table.get(id1).unwrap(), 1.0, u, &mut stats)
+            .unwrap();
+        let rid1 = r1.tex.gpu_resource_id();
+        drop(r1);
+        store.mark_written(id1);
+        assert_eq!(stats.textures_created, 1);
+
+        store.end_frame();
+        let id2 = table
+            .create(sample_nvn(128, 128), GpuAddr::new(0x1000_0000).unwrap())
+            .unwrap();
+        let r2 = store
+            .ensure(table.get(id2).unwrap(), 1.0, u, &mut stats)
+            .unwrap();
+        drop(r2);
+        store.mark_written(id2);
+        assert_eq!(stats.textures_created, 2);
+
+        for _ in 0..16 {
+            store.end_frame();
+            drop(store.take_retired());
+            store.reclaim_recycled();
+            if store.pool.free_count > 0 {
+                break;
+            }
+        }
+        assert_eq!(
+            store.pool.free_count, 1,
+            "superseded private render target should move into TexturePool free list",
+        );
+
+        let before = stats.textures_created;
+        let id3 = table
+            .create(sample_nvn(256, 256), GpuAddr::new(0x2000_0000).unwrap())
+            .unwrap();
+        let r3 = store
+            .ensure(table.get(id3).unwrap(), 1.0, u, &mut stats)
+            .unwrap();
+        assert_eq!(r3.tex.gpu_resource_id(), rid1);
+        assert_eq!(
+            stats.textures_created, before,
+            "recreating matching render target after supersede must reuse pooled texture",
+        );
+    }
 }

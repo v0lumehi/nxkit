@@ -23,7 +23,7 @@
 //! The decision is [`superseded`], a pure function over one [`Span`] per Metal texture. The store runs it in the scan
 //! of `end_frame`, every [`SCAN_EVERY`] frames, as a batch.
 
-use super::evict::{MIN_FRAMES, SCAN_EVERY};
+use super::evict::{MIN_FRAMES, SUPERSEDE_EVERY};
 use super::*;
 
 /// How many following ranges of the sorted list the sweep compares with each range. Textures over one address come in
@@ -195,11 +195,11 @@ impl State {
 }
 
 impl TextureStore {
-    /// Drops the Metal textures that another texture overwrote (see the module). Runs every [`SCAN_EVERY`] frames.
-    /// Returns how many Metal textures it dropped. They are in `retired`.
+    /// Drops the Metal textures that another texture overwrote (see the module). Runs every [`SUPERSEDE_EVERY`] frames.
+    /// Returns how many Metal textures it dropped, routing poolable private render targets into [`TexturePool`].
     pub(super) fn supersede_scan(&mut self) -> usize {
         if !self.sup.enabled
-            || !self.frame.is_multiple_of(SCAN_EVERY)
+            || !self.frame.is_multiple_of(SUPERSEDE_EVERY)
             || crate::diag::knob_on(crate::diag::KnobBits::NO_SUPERSEDE)
         {
             return 0;
@@ -241,7 +241,7 @@ impl TextureStore {
         }
         let gone: FastSet<u64> = verdicts.iter().map(|v| v.victim).collect();
         let mut counted: FastSet<u64> = FastSet::default();
-        for (id, generation, bytes) in self.drop_generations(&gone) {
+        for (id, generation, bytes) in self.drop_generations_with(&gone, true) {
             self.sup.ids.insert(id);
             if counted.insert(generation) {
                 self.sup.dropped.count += 1;

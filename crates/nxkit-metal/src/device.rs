@@ -25,24 +25,34 @@ pub(crate) type RawResidency = Retained<ProtocolObject<dyn MTLResidencySet>>;
 const RESIDENCY_SHARD_CAP: usize = 256;
 /// Hard cap on dynamic shards so total queue residency sets (`guest` + dynamic + drawable layer) stay well under Metal 4's limit of 32.
 const MAX_DYNAMIC_SHARDS: usize = 16;
+/// Number of deferred removals in a shard before the hot submit path commits that shard's removals.
+const REMOVAL_FLUSH_THRESHOLD: usize = 64;
 
 struct ResidencyShard {
     raw: RawResidency,
     count: usize,
-    dirty: bool,
+    pending_adds: bool,
+    pending_removes: usize,
     requested: bool,
 }
 
 impl ResidencyShard {
-    fn commit_if_dirty(&mut self) {
-        if self.dirty {
-            self.dirty = false;
-            self.raw.commit();
-            if !self.requested {
-                self.raw.requestResidency();
-                self.requested = true;
-            }
+    fn is_dirty(&self) -> bool {
+        self.pending_adds || self.pending_removes > 0
+    }
+
+    fn commit_if_dirty(&mut self) -> bool {
+        if !self.is_dirty() {
+            return false;
         }
+        self.pending_adds = false;
+        self.pending_removes = 0;
+        self.raw.commit();
+        if !self.requested {
+            self.raw.requestResidency();
+            self.requested = true;
+        }
+        true
     }
 }
 
@@ -67,7 +77,8 @@ fn new_shard(device: &RawDevice, queue: &RawQueue, capacity: usize) -> Result<Re
     Ok(ResidencyShard {
         raw,
         count: 0,
-        dirty: false,
+        pending_adds: false,
+        pending_removes: 0,
         requested: false,
     })
 }
@@ -79,6 +90,7 @@ struct Inner {
     // The residency sets are not safe for concurrent changes, and resources can drop on a Metal thread.
     residency: Mutex<ResidencySets>,
     residency_dirty: AtomicBool,
+    removals_dirty: AtomicBool,
 }
 
 // SAFETY: the device, queue and compiler are documented as thread safe. All changes of the residency set
@@ -124,6 +136,7 @@ impl Context {
                     index: HashMap::new(),
                 }),
                 residency_dirty: AtomicBool::new(false),
+                removals_dirty: AtomicBool::new(false),
             }),
         })
     }
@@ -169,7 +182,7 @@ impl Context {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.guest.raw.addAllocation(allocation);
         state.guest.count += 1;
-        state.guest.dirty = true;
+        state.guest.pending_adds = true;
         self.inner.residency_dirty.store(true, Ordering::Release);
     }
 
@@ -182,11 +195,12 @@ impl Context {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.guest.raw.removeAllocation(allocation);
         state.guest.count = state.guest.count.saturating_sub(1);
-        state.guest.dirty = true;
+        state.guest.pending_removes += 1;
         self.inner.residency_dirty.store(true, Ordering::Release);
     }
 
-    /// Puts an allocation into a bounded dynamic residency shard. The change takes effect at the next `commit_residency`.
+    /// Puts an allocation into a bounded dynamic residency shard. Reuses any shard with pending adds in the current
+    /// frame so large bursts commit only once.
     pub(crate) fn add_allocation(&self, allocation: &ProtocolObject<dyn MTLAllocation>) {
         let mut state = self
             .inner
@@ -200,8 +214,13 @@ impl Context {
         let idx = match state
             .shards
             .iter()
-            .rposition(|s| s.count < RESIDENCY_SHARD_CAP)
-        {
+            .rposition(|s| s.pending_adds)
+            .or_else(|| {
+                state
+                    .shards
+                    .iter()
+                    .rposition(|s| s.count < RESIDENCY_SHARD_CAP)
+            }) {
             Some(i) => i,
             None if state.shards.len() < MAX_DYNAMIC_SHARDS => {
                 match new_shard(&self.inner.device, &self.inner.queue, RESIDENCY_SHARD_CAP) {
@@ -222,12 +241,12 @@ impl Context {
         let shard = &mut state.shards[idx];
         shard.raw.addAllocation(allocation);
         shard.count += 1;
-        shard.dirty = true;
+        shard.pending_adds = true;
         state.index.insert(key, idx);
         self.inner.residency_dirty.store(true, Ordering::Release);
     }
 
-    /// Removes an allocation from its dynamic residency shard.
+    /// Removes an allocation from its dynamic residency shard, deferring kernel commit until enough removals accumulate.
     pub(crate) fn remove_allocation(&self, allocation: &ProtocolObject<dyn MTLAllocation>) {
         let mut state = self
             .inner
@@ -240,14 +259,19 @@ impl Context {
         {
             shard.raw.removeAllocation(allocation);
             shard.count = shard.count.saturating_sub(1);
-            shard.dirty = true;
-            self.inner.residency_dirty.store(true, Ordering::Release);
+            shard.pending_removes += 1;
+            self.inner.removals_dirty.store(true, Ordering::Release);
+            if shard.pending_removes >= REMOVAL_FLUSH_THRESHOLD {
+                self.inner.residency_dirty.store(true, Ordering::Release);
+            }
         }
     }
 
-    /// Applies the pending residency changes across dirty shards only. Call it before a frame that uses a new resource.
+    /// Applies all pending residency additions and removals across dirty shards. Call it before a frame that uses a new resource.
     pub fn commit_residency(&self) {
-        if !self.inner.residency_dirty.swap(false, Ordering::AcqRel) {
+        let urgent = self.inner.residency_dirty.swap(false, Ordering::AcqRel);
+        let deferred = self.inner.removals_dirty.swap(false, Ordering::AcqRel);
+        if !urgent && !deferred {
             return;
         }
         let mut state = self
@@ -258,6 +282,42 @@ impl Context {
         state.guest.commit_if_dirty();
         for shard in &mut state.shards {
             shard.commit_if_dirty();
+        }
+    }
+
+    /// Applies pending residency changes for the hot frame-submit path: commits guest changes and shards with new adds
+    /// immediately, and drains at most one removal-heavy shard when no additions needed committing.
+    pub fn commit_residency_for_submit(&self) {
+        if !self.inner.residency_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let mut state = self
+            .inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.guest.commit_if_dirty();
+        let mut any_add_committed = false;
+        for shard in &mut state.shards {
+            if shard.pending_adds {
+                shard.commit_if_dirty();
+                any_add_committed = true;
+            }
+        }
+        let mut flushed_removal = false;
+        let mut more_heavy_removals = false;
+        for shard in &mut state.shards {
+            if shard.pending_removes >= REMOVAL_FLUSH_THRESHOLD {
+                if !any_add_committed && !flushed_removal {
+                    shard.commit_if_dirty();
+                    flushed_removal = true;
+                } else {
+                    more_heavy_removals = true;
+                }
+            }
+        }
+        if more_heavy_removals {
+            self.inner.residency_dirty.store(true, Ordering::Release);
         }
     }
 

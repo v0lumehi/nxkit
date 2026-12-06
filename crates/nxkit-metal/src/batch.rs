@@ -377,7 +377,7 @@ impl Split {
             });
         let opts = MTL4CommitOptions::new();
         opts.addFeedbackHandler(&handler);
-        self.ctx.commit_residency();
+        self.ctx.commit_residency_for_submit();
         if let Some(h) = self.hooks {
             (h.committed)(number, uptime_ns());
         }

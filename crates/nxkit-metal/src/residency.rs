@@ -101,44 +101,55 @@ mod tests {
             return;
         };
         let base_count = ctx.resident_count();
+        let base_shards = ctx.residency_shard_count();
         let guest = crate::guest::GuestMemory::allocate(&ctx, 16 * 1024).unwrap();
         assert_eq!(ctx.resident_count(), base_count + 1);
 
-        let mut guards = Vec::new();
-        for _ in 0..300 {
+        // (a) A large single-frame burst without committing in between packs into one shard.
+        let mut burst = Vec::new();
+        for _ in 0..600 {
             let b = ctx
                 .device()
                 .newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
                 .unwrap();
-            guards.push((
-                ctx.make_resident(ProtocolObject::from_ref(&*b)),
-                b,
-            ));
+            burst.push((ctx.make_resident(ProtocolObject::from_ref(&*b)), b));
         }
-        ctx.commit_residency();
-        assert_eq!(ctx.resident_count(), base_count + 301);
+        ctx.commit_residency_for_submit();
+        assert_eq!(ctx.resident_count(), base_count + 601);
+        assert_eq!(
+            ctx.residency_shard_count(),
+            base_shards,
+            "single burst without intervening commits should reuse one active shard",
+        );
+
+        // (b) Committing after >256 buffers then adding 100 more opens a second shard (<= 16).
+        for _ in 0..100 {
+            let b = ctx
+                .device()
+                .newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
+                .unwrap();
+            burst.push((ctx.make_resident(ProtocolObject::from_ref(&*b)), b));
+        }
+        ctx.commit_residency_for_submit();
+        assert_eq!(ctx.resident_count(), base_count + 701);
         let shard_count = ctx.residency_shard_count();
         assert!(
             (2..=16).contains(&shard_count),
-            "300 dynamic allocations should span 2..=16 shards, got {shard_count}",
+            "post-commit additions after a >256 shard should span 2..=16 shards, got {shard_count}",
         );
 
-        // Drop a middle batch and add a new one, ensuring counts remain exact across shards.
-        guards.drain(20..50);
-        for _ in 0..10 {
-            let b = ctx
-                .device()
-                .newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
-                .unwrap();
-            guards.push((
-                ctx.make_resident(ProtocolObject::from_ref(&*b)),
-                b,
-            ));
-        }
+        // (c) Small removal stays deferred across commit_residency_for_submit until commit_residency runs.
+        burst.drain(20..30);
+        ctx.commit_residency_for_submit();
+        assert_eq!(
+            ctx.resident_count(),
+            base_count + 1 + 700,
+            "small removal (<64) should stay deferred during submit commit",
+        );
         ctx.commit_residency();
-        assert_eq!(ctx.resident_count(), base_count + 1 + 280);
+        assert_eq!(ctx.resident_count(), base_count + 1 + 690);
 
-        drop(guards);
+        drop(burst);
         drop(guest);
         ctx.commit_residency();
         assert_eq!(ctx.resident_count(), base_count);

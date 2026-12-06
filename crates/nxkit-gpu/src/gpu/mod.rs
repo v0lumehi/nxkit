@@ -287,6 +287,8 @@ pub struct Gpu {
     /// Persistent per-pool-id resolution cache keyed by `scale`.
     pool_cache: FastMap<u32, CachedPoolTex>,
     pool_cache_scale: u32,
+    /// Last `store.removed_epoch()` seen by [`Gpu::prune_handle_caches`].
+    handle_trimmed_epoch: u64,
     /// True once any frame has bound `tex_pool` so [`pool_prepare`] begins maintaining pool marks and releases.
     ever_read_pool: bool,
     /// Reusable scratch collections for [`Gpu::fit_handles`].
@@ -372,6 +374,7 @@ impl Gpu {
             handle_cache_stamp: (0, 0),
             pool_cache: FastMap::with_capacity_and_hasher(256, Default::default()),
             pool_cache_scale: 0,
+            handle_trimmed_epoch: 0,
             ever_read_pool: false,
             fit_scratch: Default::default(),
         })
@@ -528,6 +531,20 @@ impl Gpu {
     /// Marks a texture id as presented so copyback suppresses it even if no `Cmd::Present` was flushed with the draws.
     pub(crate) fn note_presented_tex(&mut self, id: TexId) {
         self.copyback.note_presented_tex(id);
+    }
+
+    /// Drops retired `tex_view` entries from `handle_cache` and `pool_cache` so `TexturePool::reclaim` sees unique textures.
+    pub(super) fn prune_handle_caches(&mut self) {
+        let epoch = self.store.removed_epoch();
+        if self.handle_trimmed_epoch == epoch {
+            return;
+        }
+        self.handle_trimmed_epoch = epoch;
+        let store = &self.store;
+        self.handle_cache
+            .retain(|_, c| store.is_generation_live(c.id, c.generation));
+        self.pool_cache
+            .retain(|_, c| store.is_generation_live(c.id, c.generation));
     }
 
     /// Like [`Gpu::texture`], and whether its size is the NVN size times the render scale.

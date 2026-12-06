@@ -14,8 +14,11 @@
 
 use super::*;
 
-/// The frames between two scans of the store.
+/// The frames between two eviction scans of the store.
 pub(super) const SCAN_EVERY: u64 = 60;
+
+/// The frames between two supersede scans of overlapping textures (`4` keeps transient RT turnover low while amortizing sweeps).
+pub(super) const SUPERSEDE_EVERY: u64 = 4;
 
 /// The least number of idle frames that the setting may have: the ring runs up to this many frames ahead.
 pub(super) const MIN_FRAMES: u64 = 8;
@@ -157,6 +160,16 @@ impl TextureStore {
     /// that is used again gets a new texture in the same shape. Returns the id, the generation and the
     /// `allocatedSize` of each removed entry.
     pub(super) fn drop_generations(&mut self, gens: &FastSet<u64>) -> Vec<(TexId, u64, u64)> {
+        self.drop_generations_with(gens, false)
+    }
+
+    /// Like [`Self::drop_generations`], optionally routing unique/poolable `Storage::Private` textures into
+    /// [`TexturePool`] (`recycle = true`) instead of dropping them.
+    pub(super) fn drop_generations_with(
+        &mut self,
+        gens: &FastSet<u64>,
+        recycle: bool,
+    ) -> Vec<(TexId, u64, u64)> {
         let ids: Vec<TexId> = self
             .entries
             .iter()
@@ -167,9 +180,15 @@ impl TextureStore {
         for id in ids {
             if let Some(r) = self.entries.remove(&id) {
                 self.removed_epoch = self.removed_epoch.wrapping_add(1);
-                self.pool.dec_ref(r.generation);
+                let last_ref = self.pool.dec_ref(r.generation);
                 out.push((id, r.generation, r.tex.allocated_bytes()));
-                self.retired.push(r.tex);
+                if recycle && last_ref {
+                    if let Some(tex) = self.pool.retire(self.frame, r) {
+                        self.retired.push(tex);
+                    }
+                } else {
+                    self.retired.push(r.tex);
+                }
             }
         }
         self.usage.retain(|g, _| !gens.contains(g));

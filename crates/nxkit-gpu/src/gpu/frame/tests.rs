@@ -264,3 +264,141 @@ fn handle_cache_reuses_and_invalidates_on_epoch_and_generation_changes() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn prune_handle_caches_releases_retired_views_for_texture_pool_recycling() {
+    let Ok(ctx) = nxkit_metal::Context::system_default() else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("nxkit_hprune_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let g = Arc::new(nxkit_metal::GuestMemory::allocate(&ctx, 1024 * 1024).unwrap());
+    let space = nxkit_metal::GuestSpace::over(&g).unwrap();
+    let mut gpu = Gpu::with_config(
+        &ctx,
+        space,
+        GpuConfig {
+            shader_dir: tmp.clone(),
+            ..GpuConfig::default()
+        },
+    )
+    .unwrap();
+    // Use a 2-mip private render target with non-identity swizzle so `store.view` returns a distinct `tex_view`
+    // holding a clone of the parent `Texture` (`is_identity == false`).
+    let mut desc = nxkit_nvn::layout::TextureDesc {
+        target: nxkit_nvn::layout::Target::D2,
+        format: 0x25,
+        flags: 0,
+        samples: 0,
+        width: 32,
+        height: 32,
+        depth: 1,
+        levels: 2,
+        stride: 0,
+        packaged_block: None,
+    };
+    let addr = nxkit_nvn::space::GpuAddr::new(g.real_base()).unwrap();
+    let mut table = nxkit_nvn::resource::ResourceTable::new();
+    let id1 = table.create(desc, addr).unwrap();
+    let rec1 = *table.get(id1).unwrap();
+    let mut tic = nxkit_nvn::tic::Tic::for_texture(
+        &desc,
+        addr,
+        nxkit_nvn::tic::TextureView::identity(),
+    )
+    .unwrap();
+    tic.view.swizzle = [3, 2, 4, 5];
+    let slot = nxkit_nvn::descriptors::TextureSlot {
+        texture: id1,
+        header: tic,
+    };
+    struct PoolAndHandleView {
+        id: TexId,
+        rec: nxkit_nvn::resource::TextureRecord,
+        slot: nxkit_nvn::descriptors::TextureSlot,
+    }
+    impl crate::snapshot::EncodeView for PoolAndHandleView {
+        fn record(&self, id: TexId) -> nxkit_nvn::error::Result<&nxkit_nvn::resource::TextureRecord> {
+            if id == self.id {
+                Ok(&self.rec)
+            } else {
+                Err(nxkit_nvn::error::NvnError::UnknownTexture(id.0))
+            }
+        }
+        fn resolve(
+            &self,
+            _handle: u64,
+        ) -> nxkit_nvn::error::Result<(&nxkit_nvn::descriptors::TextureSlot, Option<&nxkit_nvn::tic::Tsc>)>
+        {
+            Ok((&self.slot, None))
+        }
+        fn texture_slot(&self, _id: u32) -> nxkit_nvn::error::Result<&nxkit_nvn::descriptors::TextureSlot> {
+            Ok(&self.slot)
+        }
+        fn texture_limit(&self) -> Option<u32> {
+            None
+        }
+        fn sampler_epoch(&self) -> u64 {
+            1
+        }
+        fn desc_epoch(&self) -> u64 {
+            1
+        }
+        fn samplers(&self) -> Vec<(u32, nxkit_nvn::tic::Tsc)> {
+            Vec::new()
+        }
+    }
+
+    let view = PoolAndHandleView {
+        id: id1,
+        rec: rec1,
+        slot,
+    };
+    let detail = FrameDetail {
+        draws: vec![Arc::new(crate::detail::DrawDetail {
+            textures: vec![crate::detail::TextureBind {
+                stage: crate::detail::Stage::Fragment,
+                slot: 0,
+                handle: 1,
+            }],
+            ..crate::walk::empty_draw()
+        })],
+        ..FrameDetail::default()
+    };
+    let mut stats = EncodeStats::default();
+    let u = crate::textures::Use {
+        attachment: true,
+        ..Default::default()
+    };
+    let res1 = gpu.store.ensure(&rec1, 1.0, u, &mut stats).unwrap();
+    assert_eq!(stats.textures_created, 1);
+    let mut texs = FastMap::default();
+    texs.insert(id1, res1);
+    let mut any_up = false;
+    gpu.resolve_handles(&view, &detail, &[1], 1.0, &mut texs, &mut any_up, &mut stats);
+    drop(texs);
+    assert!(gpu.handle_cache.get(&1).and_then(|c| c.tex_view.as_ref()).is_some());
+    assert!(gpu.pool_cache.get(&1).and_then(|c| c.tex_view.as_ref()).is_some());
+
+    // Retiring `id1` leaves views in `handle_cache`, `pool_cache`, and `store.views`.
+    gpu.texture_destroyed(id1);
+    gpu.store.trim_views();
+    // Without `prune_handle_caches()`, the stale `tex_view` clones still prevent recycling.
+    gpu.store.reclaim_recycled();
+    // After pruning, `reclaim_recycled()` promotes the texture to `free` and reuses it on next ensure.
+    gpu.prune_handle_caches();
+    gpu.store.reclaim_recycled();
+    assert!(gpu.handle_cache.is_empty());
+    assert!(gpu.pool_cache.is_empty());
+
+    desc.width = 32;
+    let id2 = table.create(desc, addr).unwrap();
+    let rec2 = *table.get(id2).unwrap();
+    let _res2 = gpu.store.ensure(&rec2, 1.0, u, &mut stats).unwrap();
+    assert_eq!(
+        stats.textures_created, 1,
+        "retired texture should be recycled via TexturePool once stale cached views are pruned"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -559,7 +559,7 @@ impl Gpu {
 
         // ICBs and argument buffers made during the encode join the residency set before the commit.
         let t_commit = Instant::now();
-        self.ctx.commit_residency();
+        self.ctx.commit_residency_for_submit();
         let t_submit = Instant::now();
         let submitted = batch.submit()?;
         PHASES.with(|p| {
@@ -575,6 +575,7 @@ impl Gpu {
         self.store.end_frame();
         drop(self.store.take_retired());
         self.store.trim_views_periodic();
+        self.prune_handle_caches();
         self.store.reclaim_recycled();
         passdiag::finish_frame_diags(
             self,

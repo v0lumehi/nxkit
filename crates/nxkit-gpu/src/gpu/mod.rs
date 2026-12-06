@@ -525,6 +525,11 @@ impl Gpu {
         self.store.get(id).map(|r| r.tex.clone())
     }
 
+    /// Marks a texture id as presented so copyback suppresses it even if no `Cmd::Present` was flushed with the draws.
+    pub(crate) fn note_presented_tex(&mut self, id: TexId) {
+        self.copyback.note_presented_tex(id);
+    }
+
     /// Like [`Gpu::texture`], and whether its size is the NVN size times the render scale.
     /// The Metal texture of the id and its effective render scale (`1.0` when unscaled).
     pub fn texture_scaled(&self, id: TexId) -> Option<(Texture, f32)> {

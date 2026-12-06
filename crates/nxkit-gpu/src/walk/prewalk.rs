@@ -58,6 +58,14 @@ pub(super) struct PreWalked {
     records: u32,
 }
 
+/// One speculative piece of a split recording walked in advance (`Walker::prewalk_pieces`).
+pub(super) struct PrePiece {
+    pub(super) handle: u64,
+    pub(super) start: Vec<u64>,
+    pub(super) stop: Option<Vec<u64>>,
+    pub(super) pw: PreWalked,
+}
+
 impl PreWalked {
     /// True if any sorted disjoint span overlaps any interval in `sorted_ranges`.
     pub(super) fn overlaps_any(&self, sorted_ranges: &[(u64, u64)]) -> bool {
@@ -101,6 +109,41 @@ impl Walker {
             _ => self.prewalk_spans.push((start, end)),
         }
     }
+    /// Packs the results of a completed speculative walk into a [`PreWalked`].
+    fn finish_prewalk(
+        &mut self,
+        handles: Vec<CommandHandle>,
+        origin_lower_left: bool,
+        in_state: State,
+        out_state: State,
+        saved_out: FrameDetail,
+        records_before: u64,
+    ) -> PreWalked {
+        let mut spans = std::mem::take(&mut self.prewalk_spans);
+        sort_and_merge(&mut spans);
+        let updates = std::mem::take(&mut self.prewalk_updates);
+        let unique_ubos = std::mem::take(&mut *self.prewalk_ubos.borrow_mut());
+        let detail = std::mem::replace(&mut self.out, saved_out);
+        let records = (self.counters.records - records_before) as u32;
+        self.counters.records = records_before;
+        let ubo_draws = Self::build_ubo_draws(&detail, unique_ubos.len());
+        PreWalked {
+            handles,
+            origin_lower_left,
+            in_state,
+            out_state,
+            prog_epoch: self.prog_epoch,
+            updated_epoch: self.updated_epoch,
+            needs_snaps: self.prewalk_needs_snaps.get(),
+            spans,
+            updates,
+            unique_ubos,
+            ubo_draws,
+            detail,
+            records,
+        }
+    }
+
     /// Speculatively walks `handles` for a held submit on `queue` without mutating guest memory or queue state.
     /// Aborts immediately if a recording mutates memory (`UpdateUniform`) or uses transform feedback.
     pub(crate) fn prewalk<M: GuestMem>(
@@ -142,34 +185,83 @@ impl Walker {
         self.bypass = saved_bypass;
         self.origin_lower_left = saved_origin;
         self.snaps.get_mut().clear();
-        let spans = std::mem::take(&mut self.prewalk_spans);
-        let updates = std::mem::take(&mut self.prewalk_updates);
-        let unique_ubos = std::mem::take(&mut *self.prewalk_ubos.borrow_mut());
-        let mut spans = spans;
-        sort_and_merge(&mut spans);
-        let detail = std::mem::replace(&mut self.out, saved_out);
-        let records = (self.counters.records - records_before) as u32;
-        self.counters.records = records_before;
+        let pw = self.finish_prewalk(
+            handles.to_vec(),
+            origin_lower_left,
+            in_state,
+            st,
+            saved_out,
+            records_before,
+        );
         if !aborted {
-            let ubo_draws = Self::build_ubo_draws(&detail, unique_ubos.len());
-            self.prewalked.insert(
-                queue,
-                PreWalked {
-                    handles: handles.to_vec(),
-                    origin_lower_left,
-                    in_state,
-                    out_state: st,
-                    prog_epoch: self.prog_epoch,
-                    updated_epoch: self.updated_epoch,
-                    needs_snaps: self.prewalk_needs_snaps.get(),
-                    spans,
-                    updates,
-                    unique_ubos,
-                    ubo_draws,
-                    detail,
-                    records,
-                },
+            self.prewalked.insert(queue, pw);
+        }
+    }
+
+    /// Speculatively walks split recording pieces on `queue` in order without mutating guest memory or queue state.
+    pub(crate) fn prewalk_pieces<M: GuestMem>(
+        &mut self,
+        mem: &mut M,
+        queue: u64,
+        pieces: &[(CommandHandle, Vec<u64>, Option<Vec<u64>>)],
+        origin_lower_left: bool,
+    ) {
+        self.drain_invalidations();
+        self.prewalked_pieces.remove(&queue);
+        if self.feedback.active() || pieces.is_empty() {
+            return;
+        }
+        let mut st = self.queues.get(&queue).cloned().unwrap_or_default();
+        let mut out_pieces = std::collections::VecDeque::with_capacity(pieces.len());
+        for (handle, start, stop) in pieces {
+            self.snaps.get_mut().clear();
+            let in_state = st.clone();
+            st.origins[0] = origin_lower_left;
+            if *start == [handle.0] {
+                st.copy_strides = [0; 2];
+            }
+            let saved_out = std::mem::take(&mut self.out);
+            let saved_origin = std::mem::replace(&mut self.origin_lower_left, origin_lower_left);
+            let records_before = self.counters.records;
+            let saved_bypass = std::mem::replace(&mut self.bypass, true);
+            self.stop = stop.clone();
+            self.at.clear();
+            self.stopped = false;
+            self.prewalking = true;
+            self.prewalk_aborted = false;
+            self.prewalk_needs_snaps.set(false);
+            self.prewalk_spans.clear();
+            self.prewalk_updates.clear();
+            self.prewalk_ubos.borrow_mut().clear();
+            self.resume(mem, &mut st, start, 0);
+            let aborted = self.prewalk_aborted;
+            self.stop = None;
+            self.stopped = false;
+            self.prewalking = false;
+            self.prewalk_aborted = false;
+            self.bypass = saved_bypass;
+            self.origin_lower_left = saved_origin;
+            self.snaps.get_mut().clear();
+            let pw = self.finish_prewalk(
+                vec![*handle],
+                origin_lower_left,
+                in_state,
+                st.clone(),
+                saved_out,
+                records_before,
             );
+            if aborted {
+                break;
+            }
+            out_pieces.push_back(PrePiece {
+                handle: handle.0,
+                start: start.clone(),
+                stop: stop.clone(),
+                pw,
+            });
+        }
+        if !out_pieces.is_empty() {
+            self.prewalked_pieces.insert(queue, out_pieces);
         }
     }
 
@@ -196,15 +288,74 @@ impl Walker {
         handles: &[CommandHandle],
         started: Instant,
     ) -> bool {
-        let Some(mut pw) = self.prewalked.remove(&queue) else {
+        let Some(pw) = self.prewalked.remove(&queue) else {
             return false;
         };
+        if pw.handles != handles {
+            return false;
+        }
+        self.apply_prewalked_entry(mem, queue, pw, handles.len() as u32, started)
+    }
+
+    /// Consumes the next speculative piece walk on `queue` when `(handle, start, stop)` and preconditions match.
+    pub(super) fn apply_prewalked_piece<M: GuestMem>(
+        &mut self,
+        mem: &mut M,
+        queue: u64,
+        handle: u64,
+        start: &[u64],
+        stop: Option<&[u64]>,
+        started: Instant,
+    ) -> bool {
+        let matches = self
+            .prewalked_pieces
+            .get(&queue)
+            .and_then(|q| q.front())
+            .is_some_and(|p| p.handle == handle && p.start == start && p.stop.as_deref() == stop);
+        if !matches {
+            self.prewalked_pieces.remove(&queue);
+            return false;
+        }
+        let Some(piece) = self
+            .prewalked_pieces
+            .get_mut(&queue)
+            .and_then(|q| q.pop_front())
+        else {
+            return false;
+        };
+        if self
+            .prewalked_pieces
+            .get(&queue)
+            .is_some_and(std::collections::VecDeque::is_empty)
+        {
+            self.prewalked_pieces.remove(&queue);
+        }
+        let applied = self.apply_prewalked_entry(
+            mem,
+            queue,
+            piece.pw,
+            u32::from(start == [handle]),
+            started,
+        );
+        if !applied {
+            self.prewalked_pieces.remove(&queue);
+        }
+        applied
+    }
+
+    fn apply_prewalked_entry<M: GuestMem>(
+        &mut self,
+        mem: &mut M,
+        queue: u64,
+        mut pw: PreWalked,
+        recordings: u32,
+        started: Instant,
+    ) -> bool {
         let state_matches = self.queues.get(&queue).map_or_else(
             || pw.in_state == State::default(),
             |cur| *cur == pw.in_state,
         );
-        if pw.handles != handles
-            || pw.origin_lower_left != self.origin_lower_left
+        if pw.origin_lower_left != self.origin_lower_left
             || pw.prog_epoch != self.prog_epoch
             || self.feedback.active()
             || !state_matches
@@ -320,7 +471,7 @@ impl Walker {
         self.queues.insert(queue, pw.out_state);
         let c = &mut self.counters;
         c.submits += 1;
-        c.recordings += handles.len() as u32;
+        c.recordings += recordings;
         c.records += u64::from(pw.records);
         c.draws += draws_added;
         c.dispatches += dispatches_added;

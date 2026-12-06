@@ -259,7 +259,7 @@ impl GuestMemory {
         .ok_or_else(|| create("guest buffer", "newBufferWithBytesNoCopy returned nil"))?;
         check_outside_window("guest buffer", buffer.gpuAddress(), len)?;
         let map = AddressMap::new(addr, buffer.gpuAddress(), len)?;
-        ctx.add_allocation(ProtocolObject::from_ref(&*buffer));
+        ctx.add_guest_allocation(ProtocolObject::from_ref(&*buffer));
         if commit {
             ctx.commit_residency();
         }
@@ -337,7 +337,7 @@ impl GuestMemory {
 impl Drop for GuestMemory {
     fn drop(&mut self) {
         self.ctx
-            .remove_allocation(ProtocolObject::from_ref(&*self.buffer));
+            .remove_guest_allocation(ProtocolObject::from_ref(&*self.buffer));
         if self.commits {
             self.ctx.commit_residency();
         }

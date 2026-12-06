@@ -11,6 +11,7 @@ use nxkit_nvn::tic::Tsc;
 struct Spy {
     waits: Mutex<Vec<(Fence, u64)>>,
     idle: AtomicU64,
+    presents: AtomicU64,
     /// The flushes that reached the backend: reason, fence and commands of the frame.
     flushes: Mutex<Vec<(FlushReason, Fence, usize)>>,
     /// The window of the virtual memory pools.
@@ -42,6 +43,7 @@ impl Backend for Spy {
         Ok(())
     }
     fn present(&self, _: Present) -> BackendResult<()> {
+        self.presents.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
     fn wait_fence(&self, fence: Fence, timeout_ns: u64) -> WaitResult {
@@ -172,6 +174,75 @@ fn a_release_that_brought_a_lot_of_work_flushes_the_frame_and_the_fences_follow(
     );
     let stats = g.lock().flushes();
     assert_eq!((stats.release, stats.present), (1, 1));
+}
+
+#[test]
+fn present_skips_empty_flush_after_release_flush_only_when_frame_is_empty() {
+    let spy = Arc::new(Spy::default());
+    let mut g = gpu_with(spy.clone());
+    g.release_flush = order::ReleaseFlush {
+        on: true,
+        min_work: 4,
+    };
+    let desc = nxkit_nvn::layout::TextureDesc {
+        target: nxkit_nvn::layout::Target::D2,
+        format: 0x06,
+        flags: 0,
+        samples: 0,
+        width: 64,
+        height: 64,
+        depth: 1,
+        levels: 1,
+        stride: 0,
+        packaged_block: None,
+    };
+    let tex = g
+        .with_front(|f| {
+            let at = nxkit_nvn::space::GpuAddr::new(0x10_0000_0000)?;
+            Ok(f.create_texture_shared_at(desc, at)?.0)
+        })
+        .expect("texture");
+    let present = Present {
+        window: 1,
+        texture: tex,
+        interval: 1,
+        crop: nxkit_nvn::backend::Rect::default(),
+    };
+
+    // 1. Release flush followed by present with no further work: present skips empty flush.
+    work(&g, 5);
+    g.flush_released(&mut g.lock(), 0).expect("release flush");
+    g.present(present).expect("present");
+    assert_eq!(sent(&spy), vec![(FlushReason::Release, 1, 5)]);
+    assert_eq!(spy.presents.load(Ordering::Relaxed), 1);
+
+    // 2. Release flush followed by more work before present: present still flushes FlushReason::Present.
+    work(&g, 5);
+    g.flush_released(&mut g.lock(), 0).expect("release flush");
+    work(&g, 2);
+    g.present(present).expect("present");
+    assert_eq!(
+        sent(&spy),
+        vec![
+            (FlushReason::Release, 1, 5),
+            (FlushReason::Release, 2, 5),
+            (FlushReason::Present, 3, 3),
+        ]
+    );
+    assert_eq!(spy.presents.load(Ordering::Relaxed), 2);
+
+    // 3. No prior release flush, empty frame at present: present flushes FlushReason::Present.
+    g.present(present).expect("present");
+    assert_eq!(
+        sent(&spy),
+        vec![
+            (FlushReason::Release, 1, 5),
+            (FlushReason::Release, 2, 5),
+            (FlushReason::Present, 3, 3),
+            (FlushReason::Present, 4, 1),
+        ]
+    );
+    assert_eq!(spy.presents.load(Ordering::Relaxed), 3);
 }
 
 #[test]

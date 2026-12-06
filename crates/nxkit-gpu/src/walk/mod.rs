@@ -237,6 +237,8 @@ pub(crate) struct Walker {
     prewalk_ubos: std::cell::RefCell<Vec<SnapKey>>,
     /// Cached speculative walk per held queue, consumed by [`Walker::submit`] if all preconditions match.
     prewalked: FastMap<u64, prewalk::PreWalked>,
+    /// Cached speculative piece walks per held queue, consumed by [`Walker::submit_range`] in order.
+    prewalked_pieces: FastMap<u64, std::collections::VecDeque<prewalk::PrePiece>>,
     has_snapshots: std::cell::Cell<bool>,
 }
 
@@ -279,6 +281,7 @@ impl Walker {
             prewalk_updates: Vec::new(),
             prewalk_ubos: std::cell::RefCell::new(Vec::new()),
             prewalked: FastMap::default(),
+            prewalked_pieces: FastMap::default(),
             has_snapshots: std::cell::Cell::new(false),
         }
     }
@@ -291,12 +294,14 @@ impl Walker {
     pub(crate) fn program_set(&mut self, program: u64, keys: &[StageKey]) {
         self.prog_epoch = self.prog_epoch.wrapping_add(1);
         self.prewalked.clear();
+        self.prewalked_pieces.clear();
         self.programs.set(program, keys);
     }
 
     pub(crate) fn program_released(&mut self, program: u64) {
         self.prog_epoch = self.prog_epoch.wrapping_add(1);
         self.prewalked.clear();
+        self.prewalked_pieces.clear();
         self.programs.release(program);
     }
 
@@ -362,7 +367,8 @@ impl Walker {
     /// Walks the records of the recording at `handle` on `queue` from the place `start` up to the place `stop` (the
     /// end when None). A place is the call records that lead to a record, from the top level inwards, and last the
     /// record (`nxkit_nvn::decode::queue_marks_at`). The queue gate runs a submit in such parts when a wait inside it
-    /// holds the rest: the state of the queue goes on from part to part. Templates are not used for such a walk.
+    /// holds the rest: the state of the queue goes on from part to part. Nested calls that do not contain `stop` use
+    /// the template cache.
     pub(crate) fn submit_range<M: GuestMem>(
         &mut self,
         mem: &mut M,
@@ -371,7 +377,11 @@ impl Walker {
         start: &[u64],
         stop: Option<Vec<u64>>,
     ) {
+        let started = std::time::Instant::now();
         self.drain_invalidations();
+        if self.apply_prewalked_piece(mem, queue, handle, start, stop.as_deref(), started) {
+            return;
+        }
         let (draws, dispatches) = (self.out.draws.len(), self.out.dispatches.len());
         self.snaps.get_mut().clear();
         let mut st = self.queues.remove(&queue).unwrap_or_default();
@@ -383,10 +393,8 @@ impl Walker {
         self.stop = stop;
         self.at.clear();
         self.stopped = false;
-        let bypass = std::mem::replace(&mut self.bypass, true);
         self.track.reset();
         self.resume(mem, &mut st, start, 0);
-        self.bypass = bypass;
         self.stop = None;
         self.stopped = false;
         self.queues.insert(queue, st);
@@ -431,6 +439,7 @@ impl Walker {
     pub(crate) fn take(&mut self) -> FrameDetail {
         self.frame_snaps.get_mut().clear();
         self.prewalked.clear();
+        self.prewalked_pieces.clear();
         let mut out = std::mem::take(&mut self.out);
         out.has_snapshots = self.has_snapshots.replace(false);
         out.mark_known_if_empty();

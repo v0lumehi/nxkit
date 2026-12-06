@@ -383,3 +383,77 @@ fn targeted_ubo_draws_refresh_only_affected_draws_and_matches_direct_submit() {
         &0xaaaa_0002_u32.to_le_bytes()
     );
 }
+
+#[test]
+fn prewalk_pieces_followed_by_submit_range_matches_direct_walk_and_drains() {
+    use nxkit_nvn::backend::{ShaderKey, StageKey};
+    use nxkit_nvn::ext::DrawKind;
+
+    let map = AddressMap::new(0x1000, 0x2000, 0x400).unwrap();
+    let mut w_pre = Walker::new(Default::default(), map);
+    let mut w_dir = Walker::new(Default::default(), map);
+    let mut mem_pre = VecMem::new(0x1000, 0x400);
+    let mut mem_dir = VecMem::new(0x1000, 0x400);
+    let sk = [StageKey {
+        index: 0,
+        key: Some(ShaderKey([1; 8])),
+        code: 0,
+        code_len: 0,
+    }];
+    w_pre.program_set(0x2000, &sk);
+    w_dir.program_set(0x2000, &sk);
+
+    let prog = Ext::new(ExtCode::Program, 0).u64(0x2000).u32(0b01);
+    let bind = Ext::new(ExtCode::UniformBuffer, 0).u64(0x2200).u64(16);
+    let upd = Ext::new(ExtCode::UpdateUniform, 4)
+        .u64(0x2240)
+        .u64(16)
+        .u64(0)
+        .u32(0x1122_3344);
+    let wait = Ext::new(ExtCode::WaitEvent, 0)
+        .u64(0x2300)
+        .u64(0x0000_0003);
+    let draw = Ext::new(ExtCode::Draw, DrawKind::Arrays as u16)
+        .u32(4)
+        .u32(0)
+        .u32(3);
+    let recs = [
+        Record::Ext(prog),
+        Record::Ext(bind),
+        Record::Ext(draw),
+        Record::Ext(wait),
+        Record::Ext(upd),
+        Record::Ext(draw),
+        Record::End,
+    ];
+    write_records(&mut mem_pre, 0x1000, &recs);
+    write_records(&mut mem_dir, 0x1000, &recs);
+
+    let mut at = Vec::new();
+    nxkit_nvn::decode::queue_marks_at(&mem_pre, 0x1000, &mut at).unwrap();
+    assert_eq!(at.len(), 1);
+    let place = at[0].1.clone();
+    let h = CommandHandle(0x1000);
+    let pieces = vec![
+        (h, vec![0x1000], Some(place.clone())),
+        (h, place.clone(), None),
+    ];
+
+    w_pre.prewalk_pieces(&mut mem_pre, 1, &pieces, true);
+    assert_eq!(w_pre.prewalked_pieces.get(&1).map(|q| q.len()), Some(2));
+
+    w_pre.submit_range(&mut mem_pre, 1, 0x1000, &[0x1000], Some(place.clone()));
+    assert_eq!(w_pre.prewalked_pieces.get(&1).map(|q| q.len()), Some(1));
+    w_pre.submit_range(&mut mem_pre, 1, 0x1000, &place, None);
+    assert!(!w_pre.prewalked_pieces.contains_key(&1));
+
+    w_dir.submit_range(&mut mem_dir, 1, 0x1000, &[0x1000], Some(place.clone()));
+    w_dir.submit_range(&mut mem_dir, 1, 0x1000, &place, None);
+
+    let d_pre = w_pre.take();
+    let d_dir = w_dir.take();
+    assert_eq!(d_pre.draws, d_dir.draws);
+    let mut buf = [0u8; 4];
+    mem_pre.read(0x1240, &mut buf).unwrap();
+    assert_eq!(u32::from_le_bytes(buf), 0x1122_3344);
+}

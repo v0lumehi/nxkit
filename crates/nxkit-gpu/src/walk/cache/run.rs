@@ -48,6 +48,10 @@ impl Walker {
         if !ranges.is_empty() && !self.prewalked.is_empty() {
             self.prewalked.retain(|_, pw| !pw.overlaps_any(&ranges));
         }
+        if !ranges.is_empty() && !self.prewalked_pieces.is_empty() {
+            self.prewalked_pieces
+                .retain(|_, pieces| !pieces.iter().any(|p| p.pw.overlaps_any(&ranges)));
+        }
         for (start, end) in ranges.drain(..) {
             self.cache.invalidate(start, end);
         }
@@ -155,10 +159,15 @@ impl Walker {
     ) {
         // A recording walked while a transform feedback capture is on makes its draws captures with the steps of
         // that state (`walk::feedback`): it is walked as it is, neither from a template nor into one.
-        if !self.cache_on || self.bypass || self.feedback.active() {
+        let stop_inside = self
+            .stop
+            .as_ref()
+            .is_some_and(|s| s.len() > self.at.len() && s.starts_with(&self.at));
+        if !self.cache_on || self.bypass || self.feedback.active() || stop_inside {
             self.walk_records(mem, st, handle, depth);
             return;
         }
+        let saved_stop = self.stop.take();
         if let Some(i) = self.find(st, handle, depth)
             && let Some(mut t) = self.cache.take(handle, i)
         {
@@ -173,6 +182,7 @@ impl Walker {
                 self.play(mem, st, &mut t);
             }
             self.cache.put(handle, t);
+            self.stop = saved_stop;
             return;
         }
         let keep = !self.cache.cold.contains_key(&handle);
@@ -180,6 +190,7 @@ impl Walker {
             self.counters.cold_walks += 1;
         }
         self.build(mem, st, handle, depth, keep);
+        self.stop = saved_stop;
     }
 
     /// Plays the template, takes everything back, walks the recording without templates and compares. The uncached

@@ -346,6 +346,16 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// Speculatively walks split recording pieces on a background thread while the submit is held.
+    fn prewalk_pieces_owned(
+        &self,
+        _queue: u64,
+        _pieces: Vec<(CommandHandle, Vec<u64>, Option<Vec<u64>>)>,
+        _origin_lower_left: bool,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        None
+    }
+
     /// A texture was created in guest memory (`nvnTextureInitialize`).
     fn texture_created(&self, record: &TextureRecord);
 

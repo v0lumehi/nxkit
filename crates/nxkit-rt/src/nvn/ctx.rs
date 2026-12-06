@@ -210,6 +210,8 @@ pub(crate) struct Gpu {
     gate: Mutex<gate::Gate>,
     /// Whether a CPU event signal that released a lot of work flushes the frame at once, and how much work is a lot.
     release_flush: order::ReleaseFlush,
+    /// Whether a `FlushReason::Release` flushed work since the last `present` call.
+    released_since_present: AtomicBool,
     /// Whether the gate splits submits at their waits (`pieces`).
     queue_split: bool,
     /// The submits that went into the frame and those that a flush took along, for `nvnQueueFlush` (`qflush`).
@@ -264,6 +266,7 @@ impl Gpu {
                 on: env.release_flush,
                 min_work: env.release_flush_min,
             },
+            released_since_present: AtomicBool::new(false),
             queue_split: env.queue_split,
             queue_flush: super::qflush::QueueFlush::default(),
             pending_writes: Mutex::new(Vec::new()),
@@ -546,8 +549,12 @@ impl Gpu {
                     format_args!("a held submit failed at the present: {e}"),
                 );
             }
-            front.present(present.texture);
-            super::frametime::sub(0, || self.flush_locked(&mut front, FlushReason::Present))?;
+            let skip_empty = self.released_since_present.swap(false, Ordering::AcqRel)
+                && front.frame_is_empty();
+            if !skip_empty {
+                front.present(present.texture);
+                super::frametime::sub(0, || self.flush_locked(&mut front, FlushReason::Present))?;
+            }
         }
         let r = super::frametime::sub(1, || self.backend.present(present));
         super::gateseq::end_frame();

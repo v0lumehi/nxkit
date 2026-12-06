@@ -129,7 +129,9 @@ impl Gpu {
         let key = (queue, p.handle.0);
         let piece = if p.start == [p.handle.0] {
             self.queue_flush.submitted();
-            let mut parts = front.decode_pieces(queue as usize, p.handle, p.cuts)?;
+            let mut parts = crate::nvn::frametime::sub(2, || {
+                front.decode_pieces(queue as usize, p.handle, p.cuts)
+            })?;
             if parts.len() != p.cuts.len() + 1 {
                 log_once(
                     "queue-split-parts",
@@ -164,7 +166,7 @@ impl Gpu {
             p.stop.map(<[u64]>::to_vec),
             p.origin,
         ) {
-            walk();
+            crate::nvn::frametime::sub(3, walk);
         }
         front.append_piece(queue as usize, &piece);
         Ok(())

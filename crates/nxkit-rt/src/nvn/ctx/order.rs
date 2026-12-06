@@ -156,32 +156,68 @@ impl Gpu {
             );
         }
         let r = crate::nvn::frametime::sub(6, || self.pump(&mut front, &mut gate));
-        let pre =
-            if r.is_ok() && gate.on && gate.held.iter().filter(|h| h.queue == queue).count() == 1 {
-                gate.held.iter().find(|h| h.queue == queue).and_then(|h| {
-                    if let Op::Submit { handles, origin } = &h.op {
-                        Some((handles.clone(), *origin))
-                    } else {
-                        None
+        enum PreTarget {
+            Whole {
+                handles: Vec<CommandHandle>,
+                origin: bool,
+            },
+            Pieces {
+                pieces: Vec<(CommandHandle, Vec<u64>, Option<Vec<u64>>)>,
+                pre_handles: Vec<CommandHandle>,
+                origin: bool,
+            },
+        }
+        let pre = if r.is_ok() && gate.on {
+            let held_q: Vec<&Held> = gate.held.iter().filter(|h| h.queue == queue).collect();
+            if held_q.len() == 1
+                && let Op::Submit { handles, origin } = &held_q[0].op
+            {
+                Some(PreTarget::Whole {
+                    handles: handles.clone(),
+                    origin: *origin,
+                })
+            } else if !held_q.is_empty()
+                && held_q.iter().all(|h| matches!(h.op, Op::Piece { .. }))
+            {
+                let mut origin = false;
+                let mut pieces = Vec::with_capacity(held_q.len());
+                let mut pre_handles = Vec::new();
+                for (i, h) in held_q.iter().enumerate() {
+                    if let Op::Piece {
+                        handle,
+                        start,
+                        stop,
+                        origin: orig,
+                        ..
+                    } = &h.op
+                    {
+                        if i == 0 {
+                            origin = *orig;
+                        }
+                        if *start == [handle.0] {
+                            pre_handles.push(*handle);
+                        }
+                        pieces.push((*handle, start.clone(), stop.clone()));
                     }
+                }
+                Some(PreTarget::Pieces {
+                    pieces,
+                    pre_handles,
+                    origin,
                 })
             } else {
                 None
-            };
+            }
+        } else {
+            None
+        };
         drop(gate);
-        if let Some((pre_handles, pre_origin)) = pre {
-            if let Some(bg) = self
-                .backend
-                .prewalk_owned(queue, pre_handles.clone(), pre_origin)
-            {
-                let qos = nxkit_hos::sys::current_qos();
-                self.prewalk_worker.spawn_bg(Box::new(move || {
-                    if let Some(q) = qos {
-                        nxkit_hos::sys::set_current_qos(q);
-                    }
-                    bg();
-                }));
-                drop(front);
+        if let Some(target) = pre {
+            let qos = nxkit_hos::sys::current_qos();
+            let spawn_predecode = |pre_handles: Vec<CommandHandle>| {
+                if pre_handles.is_empty() {
+                    return;
+                }
                 let front_arc = std::sync::Arc::clone(&self.front);
                 let waiters = std::sync::Arc::clone(&self.front_waiters);
                 let dirty = std::sync::Arc::clone(&self.writes_dirty);
@@ -201,13 +237,54 @@ impl Gpu {
                         let _ = guard.predecode_on_cancellable(q, &pre_handles, &waiters);
                     }));
                 });
-            } else {
-                let _ = crate::nvn::frametime::sub(7, || {
-                    front.predecode_on(queue as usize, &pre_handles)
-                });
-                drop(front);
-                if let Some(deferred) = self.backend.prewalk(queue, &pre_handles, pre_origin) {
-                    deferred();
+            };
+            match target {
+                PreTarget::Whole {
+                    handles: pre_handles,
+                    origin: pre_origin,
+                } => {
+                    if let Some(bg) =
+                        self.backend
+                            .prewalk_owned(queue, pre_handles.clone(), pre_origin)
+                    {
+                        self.prewalk_worker.spawn_bg(Box::new(move || {
+                            if let Some(q) = qos {
+                                nxkit_hos::sys::set_current_qos(q);
+                            }
+                            bg();
+                        }));
+                        drop(front);
+                        spawn_predecode(pre_handles);
+                    } else {
+                        let _ = crate::nvn::frametime::sub(7, || {
+                            front.predecode_on(queue as usize, &pre_handles)
+                        });
+                        drop(front);
+                        if let Some(deferred) =
+                            self.backend.prewalk(queue, &pre_handles, pre_origin)
+                        {
+                            deferred();
+                        }
+                    }
+                }
+                PreTarget::Pieces {
+                    pieces,
+                    pre_handles,
+                    origin: pre_origin,
+                } => {
+                    if let Some(bg) = self
+                        .backend
+                        .prewalk_pieces_owned(queue, pieces, pre_origin)
+                    {
+                        self.prewalk_worker.spawn_bg(Box::new(move || {
+                            if let Some(q) = qos {
+                                nxkit_hos::sys::set_current_qos(q);
+                            }
+                            bg();
+                        }));
+                    }
+                    drop(front);
+                    spawn_predecode(pre_handles);
                 }
             }
         }
@@ -294,7 +371,9 @@ impl Gpu {
         note(format_args!(
             "RELEASE FLUSH: the released submits brought {work} draws, dispatches and copies"
         ));
-        self.flush_locked(front, FlushReason::Release).map(|_| ())
+        self.flush_locked(front, FlushReason::Release)?;
+        self.released_since_present.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Runs every held op now (`nvnQueueFinalize`).

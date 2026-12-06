@@ -11,10 +11,12 @@ impl GpuBackend {
     ) -> BackendResult<()> {
         // The number goes first, so that a present without a texture still counts as one of the game's presents.
         let number = self.presented.fetch_add(1, Ordering::AcqRel) + 1;
-        let (texture, tex_scale) = self
-            .lock_gpu()
-            .texture_scaled(present.texture)
-            .ok_or_else(|| BackendError("the presented texture has no Metal texture".into()))?;
+        let (texture, tex_scale) = {
+            let mut gpu = self.lock_gpu();
+            gpu.note_presented_tex(present.texture);
+            gpu.texture_scaled(present.texture)
+        }
+        .ok_or_else(|| BackendError("the presented texture has no Metal texture".into()))?;
         self.diag.ready(number);
         if crate::diag("present") && number % 120 == 1 {
             eprintln!(

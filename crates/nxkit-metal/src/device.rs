@@ -1,5 +1,6 @@
 //! The device, the Metal 4 command queue, the compiler and the residency set.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,14 +21,64 @@ pub(crate) type RawQueue = Retained<ProtocolObject<dyn MTL4CommandQueue>>;
 pub(crate) type RawCompiler = Retained<ProtocolObject<dyn MTL4Compiler>>;
 pub(crate) type RawResidency = Retained<ProtocolObject<dyn MTLResidencySet>>;
 
+/// Maximum allocations per dynamic residency shard before overflowing or opening a new shard.
+const RESIDENCY_SHARD_CAP: usize = 256;
+/// Hard cap on dynamic shards so total queue residency sets (`guest` + dynamic + drawable layer) stay well under Metal 4's limit of 32.
+const MAX_DYNAMIC_SHARDS: usize = 16;
+
+struct ResidencyShard {
+    raw: RawResidency,
+    count: usize,
+    dirty: bool,
+    requested: bool,
+}
+
+impl ResidencyShard {
+    fn commit_if_dirty(&mut self) {
+        if self.dirty {
+            self.dirty = false;
+            self.raw.commit();
+            if !self.requested {
+                self.raw.requestResidency();
+                self.requested = true;
+            }
+        }
+    }
+}
+
+struct ResidencySets {
+    guest: ResidencyShard,
+    shards: Vec<ResidencyShard>,
+    index: HashMap<usize, usize>,
+}
+
+fn alloc_key(allocation: &ProtocolObject<dyn MTLAllocation>) -> usize {
+    std::ptr::from_ref(allocation).cast::<()>() as usize
+}
+
+fn new_shard(device: &RawDevice, queue: &RawQueue, capacity: usize) -> Result<ResidencyShard> {
+    let desc = MTLResidencySetDescriptor::new();
+    // SAFETY: `capacity` is a small bounded hint (`RESIDENCY_SHARD_CAP`).
+    unsafe { desc.setInitialCapacity(capacity as _) };
+    let raw = device
+        .newResidencySetWithDescriptor_error(&desc)
+        .map_err(|e| create("residency set", e.localizedDescription()))?;
+    queue.addResidencySet(&raw);
+    Ok(ResidencyShard {
+        raw,
+        count: 0,
+        dirty: false,
+        requested: false,
+    })
+}
+
 struct Inner {
     device: RawDevice,
     queue: RawQueue,
     compiler: RawCompiler,
-    residency: RawResidency,
+    // The residency sets are not safe for concurrent changes, and resources can drop on a Metal thread.
+    residency: Mutex<ResidencySets>,
     residency_dirty: AtomicBool,
-    // The residency set is not safe for concurrent changes, and a texture can drop on a Metal thread.
-    residency_lock: Mutex<()>,
 }
 
 // SAFETY: the device, queue and compiler are documented as thread safe. All changes of the residency set
@@ -60,17 +111,18 @@ impl Context {
         let compiler = device
             .newCompilerWithDescriptor_error(&MTL4CompilerDescriptor::new())
             .map_err(|e| create("MTL4Compiler", e.localizedDescription()))?;
-        let residency = device
-            .newResidencySetWithDescriptor_error(&MTLResidencySetDescriptor::new())
-            .map_err(|e| create("residency set", e.localizedDescription()))?;
-        queue.addResidencySet(&residency);
+        let guest = new_shard(&device, &queue, RESIDENCY_SHARD_CAP)?;
+        let initial = new_shard(&device, &queue, RESIDENCY_SHARD_CAP)?;
         Ok(Self {
             inner: Arc::new(Inner {
                 device,
                 queue,
                 compiler,
-                residency,
-                residency_lock: Mutex::new(()),
+                residency: Mutex::new(ResidencySets {
+                    guest,
+                    shards: vec![initial],
+                    index: HashMap::new(),
+                }),
                 residency_dirty: AtomicBool::new(false),
             }),
         })
@@ -108,32 +160,127 @@ impl Context {
         self.inner.device.currentAllocatedSize() as u64
     }
 
-    /// Puts an allocation into the residency set. The change takes effect at the next `commit_residency`.
+    /// Puts a long-lived guest memory buffer into the separate guest residency set. Takes effect at the next `commit_residency`.
+    pub(crate) fn add_guest_allocation(&self, allocation: &ProtocolObject<dyn MTLAllocation>) {
+        let mut state = self
+            .inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.guest.raw.addAllocation(allocation);
+        state.guest.count += 1;
+        state.guest.dirty = true;
+        self.inner.residency_dirty.store(true, Ordering::Release);
+    }
+
+    /// Removes a guest memory buffer from the separate guest residency set.
+    pub(crate) fn remove_guest_allocation(&self, allocation: &ProtocolObject<dyn MTLAllocation>) {
+        let mut state = self
+            .inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.guest.raw.removeAllocation(allocation);
+        state.guest.count = state.guest.count.saturating_sub(1);
+        state.guest.dirty = true;
+        self.inner.residency_dirty.store(true, Ordering::Release);
+    }
+
+    /// Puts an allocation into a bounded dynamic residency shard. The change takes effect at the next `commit_residency`.
     pub(crate) fn add_allocation(&self, allocation: &ProtocolObject<dyn MTLAllocation>) {
-        let _g = self.inner.residency_lock.lock();
-        self.inner.residency.addAllocation(allocation);
+        let mut state = self
+            .inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = alloc_key(allocation);
+        if state.index.contains_key(&key) {
+            return;
+        }
+        let idx = match state
+            .shards
+            .iter()
+            .rposition(|s| s.count < RESIDENCY_SHARD_CAP)
+        {
+            Some(i) => i,
+            None if state.shards.len() < MAX_DYNAMIC_SHARDS => {
+                match new_shard(&self.inner.device, &self.inner.queue, RESIDENCY_SHARD_CAP) {
+                    Ok(shard) => {
+                        state.shards.push(shard);
+                        state.shards.len() - 1
+                    }
+                    Err(_) => state.shards.len() - 1,
+                }
+            }
+            None => state
+                .shards
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, s)| s.count)
+                .map_or(0, |(i, _)| i),
+        };
+        let shard = &mut state.shards[idx];
+        shard.raw.addAllocation(allocation);
+        shard.count += 1;
+        shard.dirty = true;
+        state.index.insert(key, idx);
         self.inner.residency_dirty.store(true, Ordering::Release);
     }
 
-    /// Removes an allocation from the residency set.
+    /// Removes an allocation from its dynamic residency shard.
     pub(crate) fn remove_allocation(&self, allocation: &ProtocolObject<dyn MTLAllocation>) {
-        let _g = self.inner.residency_lock.lock();
-        self.inner.residency.removeAllocation(allocation);
-        self.inner.residency_dirty.store(true, Ordering::Release);
-    }
-
-    /// Applies the pending residency changes. Call it before a frame that uses a new resource.
-    pub fn commit_residency(&self) {
-        let _g = self.inner.residency_lock.lock();
-        if self.inner.residency_dirty.swap(false, Ordering::AcqRel) {
-            self.inner.residency.commit();
-            self.inner.residency.requestResidency();
+        let mut state = self
+            .inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = alloc_key(allocation);
+        if let Some(idx) = state.index.remove(&key)
+            && let Some(shard) = state.shards.get_mut(idx)
+        {
+            shard.raw.removeAllocation(allocation);
+            shard.count = shard.count.saturating_sub(1);
+            shard.dirty = true;
+            self.inner.residency_dirty.store(true, Ordering::Release);
         }
     }
 
-    /// The number of allocations in the residency set.
+    /// Applies the pending residency changes across dirty shards only. Call it before a frame that uses a new resource.
+    pub fn commit_residency(&self) {
+        if !self.inner.residency_dirty.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let mut state = self
+            .inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.guest.commit_if_dirty();
+        for shard in &mut state.shards {
+            shard.commit_if_dirty();
+        }
+    }
+
+    /// The number of allocations across the guest and dynamic residency sets.
     pub fn resident_count(&self) -> usize {
-        self.inner.residency.allocationCount()
+        let state = self
+            .inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dynamic: usize = state.shards.iter().map(|s| s.raw.allocationCount()).sum();
+        state.guest.raw.allocationCount() + dynamic
+    }
+
+    /// Number of dynamic residency shards, for tests.
+    #[cfg(test)]
+    pub(crate) fn residency_shard_count(&self) -> usize {
+        self.inner
+            .residency
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .shards
+            .len()
     }
 
     /// Adds the residency set of a `CAMetalLayer` to the queue.

@@ -193,13 +193,18 @@ impl CopyBack {
             .map(|(_, _, flags)| flags)
     }
 
+    /// Remembers a single presented texture id outside `Frame` (e.g. when `FlushReason::Release` flushed the draws).
+    pub(crate) fn note_presented_tex(&mut self, id: TexId) {
+        if self.presented.insert(id) {
+            self.pool_gen = self.pool_gen.wrapping_add(1);
+        }
+    }
+
     /// Remembers the textures that the frame presents.
     pub(crate) fn note_presented(&mut self, frame: &Frame) {
         for c in &frame.cmds {
-            if let Cmd::Present(id) = c
-                && self.presented.insert(*id)
-            {
-                self.pool_gen = self.pool_gen.wrapping_add(1);
+            if let Cmd::Present(id) = c {
+                self.note_presented_tex(*id);
             }
         }
     }

@@ -93,4 +93,54 @@ mod tests {
         // SAFETY: a null pointer is checked and refused before it is used.
         assert!(unsafe { ctx.make_resident_raw(std::ptr::null_mut()) }.is_err());
     }
+
+    #[test]
+    fn residency_shards_and_guest_pool_stay_consistent() {
+        let Ok(ctx) = Context::system_default() else {
+            eprintln!("skipped: no Metal device");
+            return;
+        };
+        let base_count = ctx.resident_count();
+        let guest = crate::guest::GuestMemory::allocate(&ctx, 16 * 1024).unwrap();
+        assert_eq!(ctx.resident_count(), base_count + 1);
+
+        let mut guards = Vec::new();
+        for _ in 0..300 {
+            let b = ctx
+                .device()
+                .newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
+                .unwrap();
+            guards.push((
+                ctx.make_resident(ProtocolObject::from_ref(&*b)),
+                b,
+            ));
+        }
+        ctx.commit_residency();
+        assert_eq!(ctx.resident_count(), base_count + 301);
+        let shard_count = ctx.residency_shard_count();
+        assert!(
+            (2..=16).contains(&shard_count),
+            "300 dynamic allocations should span 2..=16 shards, got {shard_count}",
+        );
+
+        // Drop a middle batch and add a new one, ensuring counts remain exact across shards.
+        guards.drain(20..50);
+        for _ in 0..10 {
+            let b = ctx
+                .device()
+                .newBufferWithLength_options(4096, MTLResourceOptions::StorageModeShared)
+                .unwrap();
+            guards.push((
+                ctx.make_resident(ProtocolObject::from_ref(&*b)),
+                b,
+            ));
+        }
+        ctx.commit_residency();
+        assert_eq!(ctx.resident_count(), base_count + 1 + 280);
+
+        drop(guards);
+        drop(guest);
+        ctx.commit_residency();
+        assert_eq!(ctx.resident_count(), base_count);
+    }
 }

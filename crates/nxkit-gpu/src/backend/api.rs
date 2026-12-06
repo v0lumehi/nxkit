@@ -165,6 +165,31 @@ impl Backend for GpuBackend {
         })
     }
 
+    fn prewalk_pieces_owned(
+        &self,
+        queue: u64,
+        pieces: Vec<(CommandHandle, Vec<u64>, Option<Vec<u64>>)>,
+        origin_lower_left: bool,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        let device = self.device_lower_left.load(Ordering::Acquire);
+        let seq = self.prewalk_seq.load(Ordering::Acquire);
+        let walker = Arc::clone(&self.walker);
+        let guest = self.guest.clone();
+        let prewalk_seq = Arc::clone(&self.prewalk_seq);
+        Some(Box::new(move || {
+            if prewalk_seq.load(Ordering::Acquire) != seq {
+                return;
+            }
+            let mut w = locked(&*walker);
+            if prewalk_seq.load(Ordering::Acquire) != seq {
+                return;
+            }
+            w.device_origin(device);
+            w.queue_origin(queue, origin_lower_left);
+            w.prewalk_pieces(&mut GuestView(guest), queue, &pieces, origin_lower_left);
+        }))
+    }
+
     fn flush_frame(
         &self,
         frame: &Frame,

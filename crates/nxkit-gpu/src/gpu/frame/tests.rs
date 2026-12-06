@@ -402,3 +402,43 @@ fn prune_handle_caches_releases_retired_views_for_texture_pool_recycling() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn rechunk_tail_covers_remaining_passes_contiguously() {
+    use super::chunks::rechunk_tail;
+    use nxkit_nvn::passes::{Boundary, Pass, PassKind, PassPlan, PassStats};
+
+    let passes = (0..12)
+        .map(|i| {
+            Pass::from_parts(
+                if i % 4 == 0 {
+                    PassKind::Compute
+                } else {
+                    PassKind::Render
+                },
+                Boundary::Start,
+                (i as u32 * 10)..(i as u32 * 10 + 10),
+                0..0,
+                0..0,
+                0..0,
+            )
+        })
+        .collect();
+    let plan = PassPlan::from_parts(passes, Vec::new(), Vec::new(), Vec::new(), PassStats::default());
+    let pass_merge = crate::passmerge::PassMerge::identity(12);
+    let is_kpass = vec![false; 12];
+    let weights = vec![30u32; 12];
+    let lead_end = 2usize;
+    let (cw, ce) = rechunk_tail(&plan, &pass_merge, &is_kpass, &weights, lead_end, 3);
+    assert_eq!(cw.len(), 10);
+    assert_eq!(ce.len(), 3);
+    let mut covered = Vec::new();
+    let mut start = 0usize;
+    for e in ce {
+        assert!(e >= start && e <= 10);
+        covered.extend_from_slice(&pass_merge.order[lead_end + start..lead_end + e]);
+        start = e;
+    }
+    assert_eq!(start, 10);
+    assert_eq!(covered, (2..12).collect::<Vec<_>>());
+}

@@ -28,6 +28,7 @@ pub(crate) struct StageInputs<'a> {
 }
 
 /// What the argument buffers need besides the bindings.
+#[derive(Clone, Copy)]
 pub(crate) struct Env<'a> {
     pub(crate) handles: &'a crate::fastmap::FastMap<u64, Resolved>,
     /// The views of [`Handles::fits`].

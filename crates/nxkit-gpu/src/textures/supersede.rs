@@ -23,8 +23,11 @@
 //! The decision is [`superseded`], a pure function over one [`Span`] per Metal texture. The store runs it in the scan
 //! of `end_frame`, every [`SCAN_EVERY`] frames, as a batch.
 
-use super::evict::{MIN_FRAMES, SUPERSEDE_EVERY};
+use super::evict::SUPERSEDE_EVERY;
 use super::*;
+
+/// Minimum frames a superseded texture must stay unused before pool recycling (`BATCHES_IN_FLIGHT = 3`).
+pub(super) const SUPERSEDE_MIN_FRAMES: u64 = 4;
 
 /// How many following ranges of the sorted list the sweep compares with each range. Textures over one address come in
 /// clusters (about 200 shapes is realistic), which this covers. At the bound the sweep stops for that range: the
@@ -69,7 +72,7 @@ fn overwrites(y: &Span, x: &Span, now: u64) -> Option<u64> {
     if x.memoryless || y.memoryless || y.pinned || x.generation == y.generation {
         return None;
     }
-    if now.saturating_sub(y.last_frame) < MIN_FRAMES || written <= y.last_frame {
+    if now.saturating_sub(y.last_frame) < SUPERSEDE_MIN_FRAMES || written <= y.last_frame {
         return None;
     }
     if x.start >= y.end || y.start >= x.end {
@@ -348,8 +351,8 @@ mod tests {
             span(1, 0x1000, 0x2000, 10, None),
             span(2, 0x1000, 0x2000, 20, Some(20)),
         ];
-        assert_eq!(gone(&s, 10 + MIN_FRAMES - 1), Vec::<u64>::new());
-        assert_eq!(gone(&s, 10 + MIN_FRAMES), vec![1]);
+        assert_eq!(gone(&s, 10 + SUPERSEDE_MIN_FRAMES - 1), Vec::<u64>::new());
+        assert_eq!(gone(&s, 10 + SUPERSEDE_MIN_FRAMES), vec![1]);
     }
 
     #[test]

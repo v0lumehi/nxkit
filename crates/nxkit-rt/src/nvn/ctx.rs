@@ -220,11 +220,13 @@ pub(crate) struct Gpu {
     pending_writes: Mutex<Vec<(u64, u64)>>,
     /// The memory spans of recordings that ended since the last [`Gpu::lock`] (`nvnCommandBufferEndRecording`): the front
     /// end drops the summaries it kept of recordings in them.
-    pending_recorded: Mutex<Vec<std::ops::Range<u64>>>,
+    pending_recorded: Arc<Mutex<Vec<std::ops::Range<u64>>>>,
     /// True when `pending_writes` or `pending_recorded` may hold a range. Keeps the common case of [`Gpu::lock`] to one
     /// atomic load.
     writes_dirty: Arc<AtomicBool>,
     front_waiters: Arc<AtomicU32>,
+    /// Incremented on every frame flush so any background predecode retry loop for a previous frame stops at once.
+    predecode_gen: Arc<AtomicU64>,
     /// The virtual memory pools (`vpools`).
     vpools: vpools::VPools,
     /// Persistent workers for speculative prewalk, predecode, and submit walks.
@@ -270,12 +272,13 @@ impl Gpu {
             queue_split: env.queue_split,
             queue_flush: super::qflush::QueueFlush::default(),
             pending_writes: Mutex::new(Vec::new()),
-            pending_recorded: Mutex::new(Vec::new()),
+            pending_recorded: Arc::new(Mutex::new(Vec::new())),
             prewalk_worker: worker::PrewalkWorker::new("nxkit-prewalk"),
             predecode_worker: worker::PrewalkWorker::new("nxkit-predecode"),
             submit_worker: worker::SubmitWorker::new(),
             writes_dirty: Arc::new(AtomicBool::new(false)),
             front_waiters: Arc::new(AtomicU32::new(0)),
+            predecode_gen: Arc::new(AtomicU64::new(0)),
             vpools,
             textures: Registry::new(),
             programs: Registry::new(),
@@ -462,6 +465,7 @@ impl Gpu {
             .flush_frame_owned(frame, plan, reason, fence, cx);
         front.begin_frame();
         self.flushed.store(fence.0, Ordering::Release);
+        self.predecode_gen.fetch_add(1, Ordering::Release);
         sent?;
         Ok(fence)
     }

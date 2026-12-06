@@ -27,6 +27,7 @@ use crate::translate;
 use crate::upload::Transfer;
 
 /// What the encoding tasks of one frame read. Nothing in it changes while the tasks run.
+#[derive(Clone, Copy)]
 pub(crate) struct Shared<'a> {
     pub(crate) ctx: &'a Context,
     pub(crate) frame: &'a Frame,

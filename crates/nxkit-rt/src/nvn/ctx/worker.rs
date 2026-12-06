@@ -1,6 +1,7 @@
 //! Persistent worker threads owned by the NVN context for running background prewalk and submit walks.
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -8,7 +9,7 @@ type Job = Box<dyn FnOnce() + Send + 'static>;
 type PanicPayload = Box<dyn Any + Send + 'static>;
 
 struct Shared {
-    job: Option<Job>,
+    jobs: VecDeque<(u64, Job)>,
     closed: bool,
 }
 
@@ -17,7 +18,7 @@ struct Inner {
     work: Condvar,
 }
 
-/// Runs a held submit's speculative work asynchronously on one persistent thread owned by `Gpu`.
+/// Runs held submits' speculative work asynchronously on one persistent thread owned by `Gpu`, preserving per-queue FIFO.
 pub(super) struct PrewalkWorker {
     name: &'static str,
     inner: Arc<Inner>,
@@ -31,7 +32,7 @@ impl PrewalkWorker {
             name,
             inner: Arc::new(Inner {
                 state: Mutex::new(Shared {
-                    job: None,
+                    jobs: VecDeque::new(),
                     closed: false,
                 }),
                 work: Condvar::new(),
@@ -56,9 +57,15 @@ impl PrewalkWorker {
         true
     }
 
-    /// Queues `job` for asynchronous background execution, replacing any unstarted stale job, or runs it inline if the
-    /// thread cannot spawn.
+    /// Queues `job` for asynchronous background execution on queue 0.
+    #[cfg(test)]
     pub(super) fn spawn_bg(&self, job: Job) {
+        self.spawn_bg_for(0, job);
+    }
+
+    /// Queues `job` for `queue`, replacing any unstarted stale job queued for that same queue without dropping
+    /// pending jobs of other queues.
+    pub(super) fn spawn_bg_for(&self, queue: u64, job: Job) {
         if !self.ensure_started() {
             job();
             return;
@@ -68,7 +75,11 @@ impl PrewalkWorker {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        g.job = Some(job);
+        if let Some((_, slot)) = g.jobs.iter_mut().find(|(q, _)| *q == queue) {
+            *slot = job;
+        } else {
+            g.jobs.push_back((queue, job));
+        }
         self.inner.work.notify_one();
     }
 }
@@ -97,13 +108,13 @@ impl Drop for PrewalkWorker {
 fn loop_fn(inner: &Inner) {
     let mut g = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
-        while g.job.is_none() && !g.closed {
+        while g.jobs.is_empty() && !g.closed {
             g = inner.work.wait(g).unwrap_or_else(PoisonError::into_inner);
         }
-        if g.closed && g.job.is_none() {
+        if g.closed && g.jobs.is_empty() {
             return;
         }
-        let Some(job) = g.job.take() else {
+        let Some((_, job)) = g.jobs.pop_front() else {
             continue;
         };
         drop(g);
@@ -323,6 +334,40 @@ mod tests {
         }
         // Dropping `PrewalkWorker` drains and joins the background job cleanly.
         assert!(ran.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn spawn_bg_for_preserves_other_queues_and_replaces_same_queue() {
+        use std::sync::atomic::AtomicU32;
+        let q1_old = Arc::new(AtomicU32::new(0));
+        let q1_new = Arc::new(AtomicU32::new(0));
+        let q2_done = Arc::new(AtomicU32::new(0));
+        let (tx, rx) = mpsc::channel();
+        {
+            let w = PrewalkWorker::new("nxkit-prewalk-fifo-test");
+            w.spawn_bg_for(
+                0,
+                Box::new(move || {
+                    rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                }),
+            );
+            let q1_old_c = Arc::clone(&q1_old);
+            w.spawn_bg_for(1, Box::new(move || {
+                q1_old_c.fetch_add(1, Ordering::Relaxed);
+            }));
+            let q2_c = Arc::clone(&q2_done);
+            w.spawn_bg_for(2, Box::new(move || {
+                q2_c.fetch_add(1, Ordering::Relaxed);
+            }));
+            let q1_new_c = Arc::clone(&q1_new);
+            w.spawn_bg_for(1, Box::new(move || {
+                q1_new_c.fetch_add(1, Ordering::Relaxed);
+            }));
+            tx.send(()).unwrap();
+        }
+        assert_eq!(q1_old.load(Ordering::Acquire), 0);
+        assert_eq!(q1_new.load(Ordering::Acquire), 1);
+        assert_eq!(q2_done.load(Ordering::Acquire), 1);
     }
 
     #[test]

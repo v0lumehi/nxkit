@@ -221,6 +221,49 @@ pub(super) fn rechunk(
     (cw, ce)
 }
 
+/// Splits `pass_merge.order[lead_end..]` across `tail_parts` chunks using `weights` once the lead prefix has
+/// already been encoded and committed ahead of tail draw preparation. Returns relative weights and end indices.
+pub(super) fn rechunk_tail(
+    plan: &PassPlan,
+    pass_merge: &crate::passmerge::PassMerge,
+    is_kpass: &[bool],
+    weights: &[u32],
+    lead_end: usize,
+    tail_parts: usize,
+) -> (Vec<u32>, Vec<usize>) {
+    let tail_order = pass_merge.order.get(lead_end..).unwrap_or(&[]);
+    if tail_order.is_empty() || tail_parts == 0 {
+        return (Vec::new(), Vec::new());
+    }
+    let cw: Vec<u32> = tail_order
+        .iter()
+        .map(|&idx| {
+            let base = weights.get(idx).copied().unwrap_or(1);
+            let extra: u32 = pass_merge
+                .tails(idx)
+                .iter()
+                .map(|&t| weights.get(t).copied().unwrap_or(0))
+                .sum();
+            base.saturating_add(extra)
+        })
+        .collect();
+    let ck: Vec<PassKind> = tail_order
+        .iter()
+        .map(|&idx| {
+            if is_kpass.get(idx).copied().unwrap_or(false) {
+                PassKind::Compute
+            } else {
+                plan.passes[idx].kind
+            }
+        })
+        .collect();
+    let (mut ce, _) = split_chunks_with_kinds(&cw, &ck, tail_parts, tail_parts + 1, false);
+    while ce.len() < tail_parts {
+        ce.push(tail_order.len());
+    }
+    (cw, ce)
+}
+
 pub(super) fn prepare_chunks(
     ctx: &Context,
     n: usize,

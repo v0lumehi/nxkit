@@ -220,22 +220,53 @@ impl Gpu {
                 }
                 let front_arc = std::sync::Arc::clone(&self.front);
                 let waiters = std::sync::Arc::clone(&self.front_waiters);
-                let dirty = std::sync::Arc::clone(&self.writes_dirty);
+                let pending_recorded = std::sync::Arc::clone(&self.pending_recorded);
+                let gen_arc = std::sync::Arc::clone(&self.predecode_gen);
+                let my_gen = gen_arc.load(Ordering::Acquire);
                 let q = queue as usize;
                 crate::nvn::frametime::sub(7, || {
-                    self.predecode_worker.spawn_bg(Box::new(move || {
-                        if let Some(q_qos) = qos {
-                            nxkit_hos::sys::set_current_qos(q_qos);
-                        }
-                        if waiters.load(Ordering::Acquire) != 0 || dirty.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let mut guard = front_arc.lock().unwrap_or_else(PoisonError::into_inner);
-                        if waiters.load(Ordering::Acquire) != 0 || dirty.load(Ordering::Acquire) {
-                            return;
-                        }
-                        let _ = guard.predecode_on_cancellable(q, &pre_handles, &waiters);
-                    }));
+                    self.predecode_worker.spawn_bg_for(
+                        queue,
+                        Box::new(move || {
+                            const MAX_RETRIES: u32 = 16;
+                            if let Some(q_qos) = qos {
+                                nxkit_hos::sys::set_current_qos(q_qos);
+                            }
+                            for _ in 0..MAX_RETRIES {
+                                if gen_arc.load(Ordering::Acquire) != my_gen {
+                                    break;
+                                }
+                                if waiters.load(Ordering::Acquire) != 0 {
+                                    std::thread::yield_now();
+                                    continue;
+                                }
+                                let mut guard =
+                                    front_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                                if gen_arc.load(Ordering::Acquire) != my_gen
+                                    || waiters.load(Ordering::Acquire) != 0
+                                {
+                                    drop(guard);
+                                    std::thread::yield_now();
+                                    continue;
+                                }
+                                let spans = std::mem::take(
+                                    &mut *pending_recorded
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner),
+                                );
+                                if !spans.is_empty() {
+                                    guard.recorded(&spans);
+                                }
+                                match guard.predecode_on_cancellable(q, &pre_handles, &waiters) {
+                                    Ok(false) => {
+                                        drop(guard);
+                                        std::thread::yield_now();
+                                    }
+                                    Ok(true) | Err(_) => break,
+                                }
+                            }
+                        }),
+                    );
                 });
             };
             match target {
@@ -247,12 +278,15 @@ impl Gpu {
                         self.backend
                             .prewalk_owned(queue, pre_handles.clone(), pre_origin)
                     {
-                        self.prewalk_worker.spawn_bg(Box::new(move || {
-                            if let Some(q) = qos {
-                                nxkit_hos::sys::set_current_qos(q);
-                            }
-                            bg();
-                        }));
+                        self.prewalk_worker.spawn_bg_for(
+                            queue,
+                            Box::new(move || {
+                                if let Some(q) = qos {
+                                    nxkit_hos::sys::set_current_qos(q);
+                                }
+                                bg();
+                            }),
+                        );
                         drop(front);
                         spawn_predecode(pre_handles);
                     } else {
@@ -276,12 +310,15 @@ impl Gpu {
                         .backend
                         .prewalk_pieces_owned(queue, pieces, pre_origin)
                     {
-                        self.prewalk_worker.spawn_bg(Box::new(move || {
-                            if let Some(q) = qos {
-                                nxkit_hos::sys::set_current_qos(q);
-                            }
-                            bg();
-                        }));
+                        self.prewalk_worker.spawn_bg_for(
+                            queue,
+                            Box::new(move || {
+                                if let Some(q) = qos {
+                                    nxkit_hos::sys::set_current_qos(q);
+                                }
+                                bg();
+                            }),
+                        );
                     }
                     drop(front);
                     spawn_predecode(pre_handles);

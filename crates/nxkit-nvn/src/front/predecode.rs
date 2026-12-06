@@ -13,15 +13,17 @@ impl<S: GpuSpace, M: GuestMem> FrontEnd<S, M> {
     pub fn predecode_on(&mut self, queue: usize, handles: &[CommandHandle]) -> Result<()> {
         let cancel = AtomicU32::new(0);
         self.predecode_on_cancellable(queue, handles, &cancel)
+            .map(|_| ())
     }
 
     /// Cancellable variant of [`Self::predecode_on`] that aborts cleanly if `cancel` becomes non-zero.
+    /// Returns `Ok(true)` if every handle decoded to completion, or `Ok(false)` if cancelled mid-way.
     pub fn predecode_on_cancellable(
         &mut self,
         queue: usize,
         handles: &[CommandHandle],
         cancel: &AtomicU32,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         self.cache.scratch.invalidate_readers();
         let cx = Ctx {
             mem: &self.mem,
@@ -31,18 +33,18 @@ impl<S: GpuSpace, M: GuestMem> FrontEnd<S, M> {
         let mut sim = self.queues.entry(queue).or_default().clone();
         for handle in handles {
             if cancel.load(Ordering::Relaxed) != 0 {
-                return Ok(());
+                return Ok(false);
             }
             let Some(i) =
                 summary_in_place_cancel(&mut self.cache, &cx, handle.0, &mut sim, 0, Some(cancel))?
             else {
-                return Ok(());
+                return Ok(false);
             };
             if let Some(s) = self.cache.entry(handle.0, i) {
                 sim.apply(&s.delta);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Takes the ended frame and pass plan out by value for owned backend handoff, reusing capacity from `recycled`.

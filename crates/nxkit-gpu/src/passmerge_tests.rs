@@ -2,11 +2,17 @@ use super::*;
 use nxkit_nvn::frame::Cmd;
 
 fn facts(reads: &[u32], writes: &[u32], shader_reads: &[u32]) -> PassFacts {
+    let sort_vec = |xs: &[u32]| {
+        let mut v: Vec<TexId> = xs.iter().copied().map(TexId).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
     PassFacts {
         eligible: true,
-        all_reads: reads.iter().copied().map(TexId).collect(),
-        all_writes: writes.iter().copied().map(TexId).collect(),
-        shader_reads: shader_reads.iter().copied().map(TexId).collect(),
+        all_reads: sort_vec(reads),
+        all_writes: sort_vec(writes),
+        shader_reads: sort_vec(shader_reads),
         ..Default::default()
     }
 }

@@ -117,14 +117,16 @@ pub(super) fn bid_of(textures: &FastMap<TexId, Res>, id: TexId) -> TexId {
     textures.get(&id).map_or(id, |r| r.barrier_id)
 }
 
-pub(super) fn push_unique<T: PartialEq>(v: &mut Vec<T>, val: T) {
-    if !v.contains(&val) {
-        v.push(val);
-    }
-}
-
 pub(super) fn intersects(a: &[TexId], b: &[TexId]) -> bool {
-    a.iter().any(|x| b.contains(x))
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Equal => return true,
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+        }
+    }
+    false
 }
 
 pub(super) fn same_touched_attachments(a: &[AttachmentPlan], b: &[AttachmentPlan]) -> bool {
@@ -219,7 +221,7 @@ pub(super) fn can_merge(
         return true;
     }
     fa.ro_depth_tex
-        .is_some_and(|d| !fb.shader_reads.contains(&d))
+        .is_some_and(|d| fb.shader_reads.binary_search(&d).is_err())
         && fb.no_depth_ops
         && same_color_attachments(atts_a, atts_b)
 }
@@ -450,6 +452,17 @@ pub(crate) fn plan(
     }
 }
 
+fn extend_sorted_dedup<T: Ord>(dst: &mut Vec<T>, src: Vec<T>) {
+    if src.is_empty() {
+        return;
+    }
+    dst.extend(src);
+    if dst.len() > 1 {
+        dst.sort_unstable();
+        dst.dedup();
+    }
+}
+
 fn merge_into(facts: &mut [PassFacts], tails: &mut FastMap<usize, Vec<usize>>, a: usize, b: usize) {
     let b_att_w = std::mem::take(&mut facts[b].att_writes);
     let b_att_l = std::mem::take(&mut facts[b].att_loads);
@@ -459,24 +472,12 @@ fn merge_into(facts: &mut [PassFacts], tails: &mut FastMap<usize, Vec<usize>>, a
     let b_writes = std::mem::take(&mut facts[b].all_writes);
     let b_wm = facts[b].writes_memory;
     let fa = &mut facts[a];
-    for p in b_att_w {
-        push_unique(&mut fa.att_writes, p);
-    }
-    for p in b_att_l {
-        push_unique(&mut fa.att_loads, p);
-    }
-    for id in b_ww {
-        push_unique(&mut fa.whole_writes, id);
-    }
-    for id in b_wr {
-        push_unique(&mut fa.whole_reads, id);
-    }
-    for id in b_reads {
-        push_unique(&mut fa.all_reads, id);
-    }
-    for id in b_writes {
-        push_unique(&mut fa.all_writes, id);
-    }
+    extend_sorted_dedup(&mut fa.att_writes, b_att_w);
+    extend_sorted_dedup(&mut fa.att_loads, b_att_l);
+    extend_sorted_dedup(&mut fa.whole_writes, b_ww);
+    extend_sorted_dedup(&mut fa.whole_reads, b_wr);
+    extend_sorted_dedup(&mut fa.all_reads, b_reads);
+    extend_sorted_dedup(&mut fa.all_writes, b_writes);
     fa.writes_memory |= b_wm;
     tails.entry(a).or_default().push(b);
 }

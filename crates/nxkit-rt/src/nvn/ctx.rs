@@ -418,7 +418,7 @@ impl Gpu {
         &self,
         front: &mut Front,
         reason: FlushReason,
-        pump_ns: Option<u64>,
+        timings_ns: Option<(u64, u64)>,
     ) -> AbiResult<Fence> {
         let hitch = reason == FlushReason::Release && hitch_on();
         if super::gateseq::active() {
@@ -486,10 +486,12 @@ impl Gpu {
         self.flushed.store(fence.0, Ordering::Release);
         self.predecode_gen.fetch_add(1, Ordering::Release);
         if hitch {
-            let p_ms = pump_ns.unwrap_or(0) as f64 / 1e6;
+            let (lock_ns, pump_ns) = timings_ns.unwrap_or((0, 0));
+            let l_ms = lock_ns as f64 / 1e6;
+            let p_ms = pump_ns as f64 / 1e6;
             let e_ms = end_frame_ns.unwrap_or(0) as f64 / 1e6;
             let f_ms = flush_owned_ns.unwrap_or(0) as f64 / 1e6;
-            eprintln!("DIAG hitch rt-release: pump {p_ms:.2} ms, end_frame {e_ms:.2} ms, flush_owned {f_ms:.2} ms");
+            eprintln!("DIAG hitch rt-release: lock {l_ms:.2} ms, pump {p_ms:.2} ms, end_frame {e_ms:.2} ms, flush_owned {f_ms:.2} ms");
         }
         sent?;
         Ok(fence)

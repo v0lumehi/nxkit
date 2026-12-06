@@ -476,10 +476,11 @@ impl Gpu {
         let fit_scratch = &mut self.fit_scratch;
         let reads_decl = &mut self.reads_decl;
         let reads_scratch = &mut self.reads_scratch;
-        let ((pass_images, clear_fold, first_write, gpu_wrote, dirty), fit_scan_ns, reads_ns) =
+        let ((pass_images, clear_fold, first_write, gpu_wrote, dirty, imgs_ns), fit_scan_ns, reads_ns) =
             jobs::join3(
                 self.threads,
                 || {
+                    let t = Instant::now();
                     let mut pass_images =
                         crate::images::pass_images(frame, plan, ords, image_uses, |ord| {
                             native
@@ -504,7 +505,7 @@ impl Gpu {
                     );
                     let (first_write, gpu_wrote, dirty) =
                         Self::track_writes(frame, plan, textures, &pass_images, &clear_fold);
-                    (pass_images, clear_fold, first_write, gpu_wrote, dirty)
+                    (pass_images, clear_fold, first_write, gpu_wrote, dirty, nanos(t, Instant::now()))
                 },
                 || {
                     let t = Instant::now();
@@ -528,6 +529,14 @@ impl Gpu {
                     nanos(t, Instant::now())
                 },
             );
+        if crate::diag("hitch") {
+            eprintln!(
+                "DIAG hitch pre-encode: imgs {:.2} ms, fits {:.2} ms, reads {:.2} ms",
+                imgs_ns as f64 / 1e6,
+                fit_scan_ns as f64 / 1e6,
+                reads_ns as f64 / 1e6,
+            );
+        }
         let t_fit_apply = Instant::now();
         self.apply_fits(view, textures, handles, stats);
         stats.fit_ns = fit_scan_ns.saturating_add(nanos(t_fit_apply, Instant::now()));

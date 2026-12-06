@@ -13,7 +13,7 @@ fn pairs_intersect(a: &[(TexId, (u16, u16))], b: &[(TexId, (u16, u16))]) -> bool
 
 #[inline]
 fn bids_intersect_pairs(ids: &[TexId], pairs: &[(TexId, (u16, u16))]) -> bool {
-    ids.iter().any(|&id| pairs.iter().any(|&(b, _)| b == id))
+    pairs.iter().any(|&(b, _)| ids.binary_search(&b).is_ok())
 }
 
 /// True when pass `u` and pass `v` (`u < v`) have a subresource-aware RAW, WAR, or WAW texture hazard.

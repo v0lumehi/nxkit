@@ -384,13 +384,15 @@ impl Gpu {
             let hitch = super::hitch_on();
             let t0 = hitch.then(std::time::Instant::now);
             let mut front = self.lock();
+            let lock_ns = t0.map(|t| t.elapsed().as_nanos() as u64);
+            let t_pump = hitch.then(std::time::Instant::now);
             let from = front.frame().cmds.len();
             let mut gate = self.gate();
             // The signal may release held submits into the frame: they are work now.
             let r = self.pump(&mut front, &mut gate);
             drop(gate);
-            let pump_ns = t0.map(|t| t.elapsed().as_nanos() as u64);
-            return r.and(self.flush_released_timed(&mut front, from, pump_ns));
+            let pump_ns = t_pump.map(|t| t.elapsed().as_nanos() as u64);
+            return r.and(self.flush_released_timed(&mut front, from, lock_ns.zip(pump_ns)));
         }
         Ok(())
     }
@@ -408,7 +410,7 @@ impl Gpu {
         &self,
         front: &mut Front,
         from: usize,
-        pump_ns: Option<u64>,
+        timings_ns: Option<(u64, u64)>,
     ) -> AbiResult<()> {
         let cfg = self.release_flush;
         if !cfg.on {
@@ -421,7 +423,7 @@ impl Gpu {
         note(format_args!(
             "RELEASE FLUSH: the released submits brought {work} draws, dispatches and copies"
         ));
-        self.flush_locked_timed(front, FlushReason::Release, pump_ns)?;
+        self.flush_locked_timed(front, FlushReason::Release, timings_ns)?;
         self.released_since_present.store(true, Ordering::Release);
         Ok(())
     }

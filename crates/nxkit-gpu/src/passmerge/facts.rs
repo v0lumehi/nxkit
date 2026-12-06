@@ -5,7 +5,7 @@ use nxkit_nvn::frame::{Cmd, Frame};
 use nxkit_nvn::passes::{Pass, PassKind, PassPlan};
 use nxkit_nvn::resource::TexId;
 
-use super::{PassFacts, bid_of, push_unique};
+use super::{PassFacts, bid_of};
 use crate::barriers::reads::{PassReadMeta, ReadsScratch};
 use crate::clearfold::ClearFold;
 use crate::detail::FrameDetail;
@@ -57,6 +57,13 @@ fn has_gate_or_cond(frame: &Frame, p: &Pass) -> bool {
             .any(|g| g.cmds.start < p.cmds.end && g.cmds.end > p.cmds.start)
 }
 
+fn sort_dedup<T: Ord>(v: &mut Vec<T>) {
+    if v.len() > 1 {
+        v.sort_unstable();
+        v.dedup();
+    }
+}
+
 fn record_shader_and_image_reads(
     reads: &ReadsScratch,
     meta: &PassReadMeta,
@@ -70,27 +77,25 @@ fn record_shader_and_image_reads(
         .chain(reads.mesh_reads(meta))
         .chain(reads.frag_reads(meta))
     {
-        let b = bid_of(textures, id);
-        push_unique(&mut f.shader_reads, b);
-        push_unique(&mut f.whole_reads, b);
-        push_unique(&mut f.all_reads, b);
+        f.shader_reads.push(bid_of(textures, id));
     }
     if let Some(imgs) = imgs {
         for &id in &imgs.reads {
-            let b = bid_of(textures, id);
-            push_unique(&mut f.shader_reads, b);
-            push_unique(&mut f.whole_reads, b);
-            push_unique(&mut f.all_reads, b);
+            f.shader_reads.push(bid_of(textures, id));
         }
         for &id in &imgs.writes {
             let b = bid_of(textures, id);
-            push_unique(&mut f.shader_reads, b);
-            push_unique(&mut f.whole_reads, b);
-            push_unique(&mut f.all_reads, b);
-            push_unique(&mut f.whole_writes, b);
-            push_unique(&mut f.all_writes, b);
+            f.shader_reads.push(b);
+            f.whole_writes.push(b);
+            f.all_writes.push(b);
         }
     }
+    sort_dedup(&mut f.shader_reads);
+    f.whole_reads = f.shader_reads.clone();
+    f.all_reads.extend_from_slice(&f.shader_reads);
+    sort_dedup(&mut f.all_reads);
+    sort_dedup(&mut f.whole_writes);
+    sort_dedup(&mut f.all_writes);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -167,12 +172,14 @@ pub(super) fn collect_facts(
                 {
                     for &id in frame.list(*writes) {
                         let b = bid_of(textures, id);
-                        push_unique(&mut f.whole_writes, b);
-                        push_unique(&mut f.all_writes, b);
+                        f.whole_writes.push(b);
+                        f.all_writes.push(b);
                     }
                 }
             }
             record_shader_and_image_reads(reads, meta, pass_images.get(idx), textures, &mut f);
+        sort_dedup(&mut f.att_writes);
+        sort_dedup(&mut f.att_loads);
             f.anchor = has_gate || pool_fb || has_buffer_copy || f.writes_memory || is_indirect;
             out.push(f);
             continue;
@@ -243,12 +250,12 @@ pub(super) fn collect_facts(
             if ro_depth {
                 f.ro_depth_tex = Some(b);
             } else {
-                push_unique(&mut f.att_writes, (b, sub));
-                push_unique(&mut f.all_writes, b);
+                f.att_writes.push((b, sub));
+                f.all_writes.push(b);
             }
             if a.loads_old() && clear_fold.folded_clear(idx, a.slot).is_none() {
-                push_unique(&mut f.att_loads, (b, sub));
-                push_unique(&mut f.all_reads, b);
+                f.att_loads.push((b, sub));
+                f.all_reads.push(b);
             }
             if a.load != nxkit_nvn::passes::LoadAction::Load
                 || (a.flags_byte() & 0b00_0011) != 0
@@ -261,6 +268,8 @@ pub(super) fn collect_facts(
             f.has_clear_or_discard = true;
         }
         record_shader_and_image_reads(reads, meta, pass_images.get(idx), textures, &mut f);
+        sort_dedup(&mut f.att_writes);
+        sort_dedup(&mut f.att_loads);
         let clean = !has_gate
             && !has_query
             && !bad_att

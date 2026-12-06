@@ -71,6 +71,10 @@ pub(super) struct PassFacts {
     pub(super) eligible: bool,
     pub(super) has_clear_or_discard: bool,
     pub(super) writes_memory: bool,
+    /// Barrier ID of a read-only `Slot::Depth` attachment (when all draws leave depth/stencil unchanged).
+    pub(super) ro_depth_tex: Option<TexId>,
+    /// True when the pass has no touched `Slot::Depth` attachment and all draws disable depth/stencil test/write.
+    pub(super) no_depth_ops: bool,
     /// Barrier IDs and `(level, layer)` of attachments written by this pass.
     pub(super) att_writes: Vec<(TexId, (u16, u16))>,
     /// Barrier IDs and `(level, layer)` of attachments loaded by this pass.
@@ -96,6 +100,8 @@ impl Default for PassFacts {
             eligible: false,
             has_clear_or_discard: false,
             writes_memory: false,
+            ro_depth_tex: None,
+            no_depth_ops: false,
             att_writes: Vec::new(),
             att_loads: Vec::new(),
             whole_writes: Vec::new(),
@@ -124,6 +130,26 @@ pub(super) fn intersects(a: &[TexId], b: &[TexId]) -> bool {
 pub(super) fn same_touched_attachments(a: &[AttachmentPlan], b: &[AttachmentPlan]) -> bool {
     let mut ia = a.iter().filter(|x| !x.is_untouched());
     let mut ib = b.iter().filter(|x| !x.is_untouched());
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return true,
+            (Some(l), Some(r)) => {
+                if l.tex != r.tex || l.slot != r.slot || l.view != r.view {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn same_color_attachments(a: &[AttachmentPlan], b: &[AttachmentPlan]) -> bool {
+    let mut ia = a
+        .iter()
+        .filter(|x| !x.is_untouched() && matches!(x.slot, nxkit_nvn::passes::Slot::Color(_)));
+    let mut ib = b
+        .iter()
+        .filter(|x| !x.is_untouched() && matches!(x.slot, nxkit_nvn::passes::Slot::Color(_)));
     loop {
         match (ia.next(), ib.next()) {
             (None, None) => return true,
@@ -179,15 +205,23 @@ pub(super) fn can_merge(
     fb: &PassFacts,
     b_idx: usize,
 ) -> bool {
-    fa.eligible
-        && fb.eligible
-        && !fb.has_clear_or_discard
-        && !fa.writes_memory
-        && same_touched_attachments(
-            plan.attachments_of(&plan.passes[a_idx]),
-            plan.attachments_of(&plan.passes[b_idx]),
-        )
-        && !intersects(&fb.shader_reads, &fa.all_writes)
+    if !fa.eligible
+        || !fb.eligible
+        || fb.has_clear_or_discard
+        || fa.writes_memory
+        || intersects(&fb.shader_reads, &fa.all_writes)
+    {
+        return false;
+    }
+    let atts_a = plan.attachments_of(&plan.passes[a_idx]);
+    let atts_b = plan.attachments_of(&plan.passes[b_idx]);
+    if same_touched_attachments(atts_a, atts_b) {
+        return true;
+    }
+    fa.ro_depth_tex
+        .is_some_and(|d| !fb.shader_reads.contains(&d))
+        && fb.no_depth_ops
+        && same_color_attachments(atts_a, atts_b)
 }
 
 #[cfg(test)]

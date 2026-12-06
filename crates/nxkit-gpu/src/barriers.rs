@@ -283,7 +283,7 @@ impl BarrierState {
                 if depth_ro.get(index).copied().unwrap_or(false)
                     && tails
                         .iter()
-                        .any(|&ti| !depth_ro.get(ti).copied().unwrap_or(false))
+                        .any(|&ti| !crate::barriers::depth::tail_keeps_depth_ro(plan, depth_ro, ti))
                     && let Some(da) = plan
                         .attachments_of(p)
                         .iter()

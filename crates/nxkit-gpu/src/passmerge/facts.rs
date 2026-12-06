@@ -191,14 +191,19 @@ pub(super) fn collect_facts(
         let mut is_indirect = false;
         let mut has_cap = false;
         let mut has_store_split = false;
+        let mut no_depth_ops = !range.is_empty();
         let mut prev_ptr = 0usize;
         for n in range {
             let Some(d) = detail.draws.get(n as usize) else {
+                no_depth_ops = false;
                 continue;
             };
             is_indirect |= d.args.is_indirect();
             has_cap |= d.capture.is_some();
             has_store_split |= d.raster.discard;
+            no_depth_ops &= !d.depth_stencil.depth_test
+                && !d.depth_stencil.depth_write
+                && !d.depth_stencil.stencil_test;
             let ptr = std::sync::Arc::as_ptr(d) as usize;
             if ptr == prev_ptr {
                 continue;
@@ -224,12 +229,18 @@ pub(super) fn collect_facts(
                 }
             }
         }
+        let mut has_touched_depth = false;
         for a in atts.iter().filter(|a| !a.is_untouched()) {
             let b = bid_of(textures, a.tex);
             let sub = (a.view.level() as u16, a.view.layer() as u16);
+            if a.slot == nxkit_nvn::passes::Slot::Depth {
+                has_touched_depth = true;
+            }
             let ro_depth = a.slot == nxkit_nvn::passes::Slot::Depth
                 && depth_ro.get(idx).copied().unwrap_or(false);
-            if !ro_depth {
+            if ro_depth {
+                f.ro_depth_tex = Some(b);
+            } else {
                 push_unique(&mut f.att_writes, (b, sub));
                 push_unique(&mut f.all_writes, b);
             }
@@ -255,6 +266,7 @@ pub(super) fn collect_facts(
             && !has_store_split
             && !pool_fb
             && !has_buffer_copy;
+        f.no_depth_ops = !has_touched_depth && no_depth_ops;
         f.eligible = clean;
         f.anchor = !clean || f.writes_memory || is_indirect;
         out.push(f);

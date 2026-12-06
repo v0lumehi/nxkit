@@ -29,6 +29,18 @@ fn draw_is_depth_ro(d: &DrawDetail, has_stencil: bool) -> bool {
     d.depth_stencil.front.write_mask == 0 && d.depth_stencil.back.write_mask == 0
 }
 
+/// True when merged tail pass `tail_idx` preserves a head pass's read-only `Slot::Depth` attachment.
+pub(crate) fn tail_keeps_depth_ro(plan: &PassPlan, depth_ro: &[bool], tail_idx: usize) -> bool {
+    if depth_ro.get(tail_idx).copied().unwrap_or(false) {
+        return true;
+    }
+    plan.passes.get(tail_idx).is_some_and(|p| {
+        plan.attachments_of(p)
+            .iter()
+            .all(|a| a.is_untouched() || a.slot != Slot::Depth)
+    })
+}
+
 /// Marks render passes whose `Slot::Depth` attachment is never cleared or written by any command or draw.
 pub(crate) fn readonly_depth_passes(
     frame: &Frame,

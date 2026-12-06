@@ -323,7 +323,7 @@ pub(super) fn setup(sh: &EncodeCtx<'_>, index: usize, pass: &Pass) -> Result<Set
                 .pass_merge
                 .tails(index)
                 .iter()
-                .all(|&ti| sh.depth_ro.get(ti).copied().unwrap_or(false));
+                .all(|&ti| crate::barriers::depth::tail_keeps_depth_ro(sh.plan, sh.depth_ro, ti));
         let s = if depth_ro {
             MStore::DontCare
         } else {

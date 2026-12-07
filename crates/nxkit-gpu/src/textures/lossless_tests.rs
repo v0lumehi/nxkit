@@ -452,3 +452,82 @@ fn shader_img_write_keeps_attachment_unscaled_while_image_write_allows_scaling()
     assert_eq!(copy_res.scale, 2.5);
     assert_eq!((copy_res.desc.width, copy_res.desc.height), (3840, 2160));
 }
+
+#[test]
+fn small_data_render_targets_keep_views_enabled() {
+    let mut table = ResourceTable::new();
+    let fog_curve = table
+        .create(d2_desc(0x25, 256, 3), GpuAddr::new(0x10_0000).unwrap())
+        .unwrap();
+    let tiny_exposure = table
+        .create(d2_desc(0x38, 30, 16), GpuAddr::new(0x20_0000).unwrap())
+        .unwrap();
+    let regular_rt = table
+        .create(d2_desc(0x25, 128, 128), GpuAddr::new(0x30_0000).unwrap())
+        .unwrap();
+    let rt_use = Use {
+        attachment: true,
+        ..Use::default()
+    };
+
+    let (fog_desc, _) = describe(table.get(fog_curve).unwrap(), 1.0, rt_use).unwrap();
+    let (tiny_desc, _) = describe(table.get(tiny_exposure).unwrap(), 1.0, rt_use).unwrap();
+    let (reg_desc, _) = describe(table.get(regular_rt).unwrap(), 1.0, rt_use).unwrap();
+
+    assert!(fog_desc.allow_views && !fog_desc.shader_write);
+    assert!(tiny_desc.allow_views && !tiny_desc.shader_write);
+    assert!(!reg_desc.allow_views && !reg_desc.shader_write);
+}
+
+#[test]
+fn upgrading_gpu_newer_lossless_target_preserves_contents_via_same_size_carry() {
+    let Ok(ctx) = Context::system_default() else {
+        return;
+    };
+    let mut table = ResourceTable::new();
+    let id = table
+        .create(d2_desc(0x25, 128, 128), GpuAddr::new(0x10_0000).unwrap())
+        .unwrap();
+    let mut store = TextureStore::new(&ctx);
+    let mut stats = EncodeStats::default();
+
+    let rt_use = Use {
+        attachment: true,
+        ..Use::default()
+    };
+    store.note(id, rt_use);
+    let first = store
+        .ensure(table.get(id).unwrap(), 1.0, rt_use, &mut stats)
+        .unwrap();
+    assert!(!first.desc.allow_views && !first.desc.shader_write);
+    table.gpu_wrote(id).unwrap();
+
+    let read_use = Use {
+        cpu_read: true,
+        format_view: true,
+        ..Use::default()
+    };
+    store.note(id, read_use);
+    let upgraded = store
+        .ensure(table.get(id).unwrap(), 1.0, read_use, &mut stats)
+        .unwrap();
+    assert!(upgraded.desc.allow_views && !upgraded.desc.shader_write);
+    assert_ne!(upgraded.generation, first.generation);
+
+    let carries = store.take_carries();
+    assert_eq!(carries.len(), 1);
+    assert_eq!(carries[0].0.desc().width, 128);
+    assert_eq!(carries[0].0.desc().height, 128);
+    assert_eq!(carries[0].1.generation, upgraded.generation);
+
+    let cache = nxkit_metal::PipelineCache::new(&ctx, &nxkit_metal::ArchiveConfig::default()).unwrap();
+    let transfer = crate::upload::Transfer::new(&ctx, &cache, nxkit_metal::GobOrder::Tegra).unwrap();
+    let mut ring = nxkit_metal::BatchRing::new(&ctx, 1).unwrap();
+    let mut batch = ring.begin(1).unwrap();
+    let cb = &mut batch.buffers()[0];
+    let (done, failed) = transfer.copy_carries(cb, &carries);
+    assert_eq!(failed, 0);
+    assert_eq!(done, vec![upgraded.barrier_id]);
+    let submitted = batch.submit().unwrap();
+    let _ = submitted.wait();
+}

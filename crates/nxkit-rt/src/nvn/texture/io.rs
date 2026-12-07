@@ -266,27 +266,25 @@ fn read_texels(
         return Ok(());
     };
     let g = gpu(name);
-    let residency = || {
-        g.with_front(|f| {
-            g.backend().settle(f.resources_mut());
-            Ok(f.resources().get(t.id)?.residency)
-        })
-    };
-    if residency()? == Residency::GpuNewer {
-        // The GPU copy is newer: a CPU read in the frame copies it back after the work submitted before this call,
-        // and the flush and the wait make the bytes land in guest memory before they are taken.
-        let fence = {
-            let mut front = g.lock();
+    {
+        let mut front = g.lock();
+        g.backend().settle(front.resources_mut());
+        if front.resources().get(t.id)?.residency == Residency::GpuNewer {
+            // The GPU copy is newer: a CPU read in the frame copies it back after the work submitted before this call,
+            // and the flush and the wait make the bytes land in guest memory before they are taken. Hold `front` until
+            // the readback settles so another guest thread cannot submit a new GPU write to `t.id` between the flush
+            // and the residency check when `enc_thread` is active.
             front.cpu_read(t.id);
-            g.flush_locked(&mut front, FlushReason::CpuWait)?
-        };
-        g.backend().wait_fence(fence, u64::MAX);
-        if residency()? == Residency::GpuNewer {
-            return Err(other(format!(
-                "the GPU wrote texture {:?} (format {:#x}, {}x{}, flags {:#x}, level {} layer {}) and the backend \
-                 could not copy it back, so the CPU cannot read it",
-                t.id, t.desc.format, t.desc.width, t.desc.height, t.desc.flags, p.level, p.layer0,
-            )));
+            let fence = g.flush_locked(&mut front, FlushReason::CpuWait)?;
+            g.backend().wait_fence(fence, u64::MAX);
+            g.backend().settle(front.resources_mut());
+            if front.resources().get(t.id)?.residency == Residency::GpuNewer {
+                return Err(other(format!(
+                    "the GPU wrote texture {:?} (format {:#x}, {}x{}, flags {:#x}, level {} layer {}) and the backend \
+                     could not copy it back, so the CPU cannot read it",
+                    t.id, t.desc.format, t.desc.width, t.desc.height, t.desc.flags, p.level, p.layer0,
+                )));
+            }
         }
     }
     take(&t, &p, dst)

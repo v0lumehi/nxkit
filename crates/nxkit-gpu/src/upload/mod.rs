@@ -195,6 +195,66 @@ impl Transfer {
             .queue_carry(from, to)
     }
 
+    /// Blits same-size carried textures (e.g. lossless-to-viewable upgrades) without requiring `shader_write`.
+    /// Returns the barrier IDs that succeeded and the count of failed carries.
+    pub(crate) fn copy_carries(
+        &self,
+        cb: &mut CommandBuffer,
+        carries: &[(nxkit_metal::Texture, Res)],
+    ) -> (Vec<nxkit_nvn::resource::TexId>, u32) {
+        if carries.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let _gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(mut pass) = cb.begin_compute_pass(self.deswizzler.table()) else {
+            return (Vec::new(), carries.len() as u32);
+        };
+        if pass.encode(&ComputeCommand::WaitForEarlierPasses).is_err() {
+            pass.end();
+            return (Vec::new(), carries.len() as u32);
+        }
+        let mut done = Vec::with_capacity(carries.len());
+        let mut failed = 0u32;
+        for (from, to) in carries {
+            let fd = from.desc();
+            let levels = fd.mip_levels.min(to.desc.mip_levels);
+            let slices = if fd.kind == TextureKind::D3 {
+                1
+            } else {
+                fd.slice_count().min(to.desc.slice_count())
+            };
+            let mut ok = true;
+            'copy: for slice in 0..slices {
+                for level in 0..levels {
+                    let src_region = TextureRegion::whole(level, slice, extent(&fd, level));
+                    if pass
+                        .encode(&ComputeCommand::CopyTexture {
+                            src: from.clone(),
+                            dst: to.tex.clone(),
+                            src_region,
+                            dst_level: level,
+                            dst_slice: slice,
+                            dst_origin: [0, 0, 0],
+                        })
+                        .is_err()
+                    {
+                        ok = false;
+                        break 'copy;
+                    }
+                }
+            }
+            if ok {
+                pass.retain(from.clone());
+                pass.retain(to.tex.clone());
+                done.push(to.barrier_id);
+            } else {
+                failed += 1;
+            }
+        }
+        pass.end();
+        (done, failed)
+    }
+
     /// Encodes the scalings of this frame's scaled uploads. Returns the textures scaled and the textures lost.
     pub(crate) fn flush_scaled(&self, cb: &mut CommandBuffer) -> (u32, u32) {
         self.scaled

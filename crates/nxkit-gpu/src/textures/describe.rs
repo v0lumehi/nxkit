@@ -134,10 +134,15 @@ pub(crate) fn describe(
         format,
         Format::Depth16Unorm | Format::Depth32Float | Format::Stencil8
     );
+    let small_data = d.width < super::MIN_SCALED_SIDE || d.height < super::MIN_SCALED_SIDE;
     let no_shader_write =
         u.attachment && !depth_like && !compressed && !memoryless && !u.image_write && !u.atomic;
-    let no_views =
-        no_shader_write && !u.cpu_read && !u.format_view && kind == TextureKind::D2 && layers == 1;
+    let no_views = no_shader_write
+        && !u.cpu_read
+        && !u.format_view
+        && !small_data
+        && kind == TextureKind::D2
+        && layers == 1;
     let desc = TextureDesc {
         kind,
         width,

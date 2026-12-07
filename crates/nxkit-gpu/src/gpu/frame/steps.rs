@@ -449,10 +449,24 @@ impl Gpu {
         }
 
         zeroer.report();
-        // The scaled textures that became native keep their contents: the same pass scales them down. Their records
-        // stay as they are, since the GPU copy is still the newer one.
+        // Textures whose backing was replaced keep their GPU-rendered contents: same-size upgrades blit via
+        // `CopyTexture` (no `shader_write` needed), while scaled->native transitions downsample via `Resampler`.
+        let (same_size, rescaled): (Vec<_>, Vec<_>) = carries.into_iter().partition(|(from, to)| {
+            let fd = from.desc();
+            fd.width == to.desc.width && fd.height == to.desc.height && fd.depth == to.desc.depth
+        });
+        if !same_size.is_empty() {
+            let (copied, failed) = transfer.copy_carries(first, &same_size);
+            stats.compute_passes += 1;
+            for barrier_id in copied {
+                barriers.seed(barrier_id, Stages::BLIT);
+            }
+            for _ in 0..failed {
+                stats.skip(Skip::Transfer);
+            }
+        }
         let mut carried = Vec::new();
-        for (from, to) in carries {
+        for (from, to) in rescaled {
             if transfer.queue_carry(&from, &to) {
                 carried.push(to.barrier_id);
             } else {

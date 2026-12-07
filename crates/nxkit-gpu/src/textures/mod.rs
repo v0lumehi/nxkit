@@ -222,8 +222,8 @@ pub(crate) struct TextureStore {
     /// The block shadows of compressed attachments by generation, level, layer and view format (`blocks`).
     shadows: Mutex<FastMap<(u64, u32, u32, u32), Texture>>,
     retired: Vec<Texture>,
-    /// The scaled textures that became native this frame with their contents, and the new native texture of each
-    /// (`take_carries`).
+    /// The textures whose Metal backing was replaced this frame (scaled->native transitions or same-size usage
+    /// upgrades) with their previous contents, and the new texture of each (`take_carries`).
     carries: Vec<(Texture, Res)>,
     /// The storage ranges of the textures made so far, for the `contain` diagnostic.
     spans: Mutex<Vec<(u64, u64, TexId, TextureDesc)>>,
@@ -475,108 +475,133 @@ impl TextureStore {
         }
         let key = alias_key(rec.address.get(), &desc);
         let existing_alias = self.aliases.get(&key).filter(|a| a.in_place == in_place);
-        let r = if let Some(alias) = existing_alias.filter(|a| alias_reusable(&a.desc, &desc, u)) {
-            Res {
-                fresh: false,
-                reupload,
-                ensure_sig,
-                last_used: (self.frame, written),
-                ..alias.clone()
-            }
-        } else {
-            if let Some(alias) = existing_alias {
-                desc.shader_write |= alias.desc.shader_write;
-                desc.allow_views |= alias.desc.allow_views;
-                desc.shader_atomic |= alias.desc.shader_atomic;
-            }
-            diag_contain(&self.spans, rec, &desc);
-            diag_split(&self.aliases, rec, &desc);
-            if life_diag(desc.format, desc.width, desc.height, desc.array_layers) {
-                eprintln!(
-                    "DIAG life new metal texture {id:?} at {:#x} {:?} {}x{} gen {} (entry had {:?})",
-                    rec.address.get(),
-                    desc.format,
-                    desc.width,
-                    desc.height,
-                    self.next_generation,
-                    self.entries.get(&id).map(|r| r.generation)
-                );
-            }
-            let mut reused = false;
-            let t_create = std::time::Instant::now();
-            let made = match &place {
-                Some((mem, offset, at)) => {
-                    Texture::over_guest(&self.ctx, mem, *offset, at.stride, desc).map_err(|why| {
-                        // The layout fit, so Metal refused for a reason of its own: the texture keeps the copy from
-                        // now on and is made again in the next frame.
-                        self.no_place.insert(id);
-                        let what = format_args!("in place {id:?} {desc:?}: {why:?}");
-                        nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
-                        nxkit_metal::MetalError::Invalid("texture over guest memory refused")
-                    })
+        let (r, prev_alias) =
+            if let Some(alias) = existing_alias.filter(|a| alias_reusable(&a.desc, &desc, u)) {
+                (
+                    Res {
+                        fresh: false,
+                        reupload,
+                        ensure_sig,
+                        last_used: (self.frame, written),
+                        ..alias.clone()
+                    },
+                    None,
+                )
+            } else {
+                let prev_alias = existing_alias.cloned();
+                if let Some(alias) = existing_alias {
+                    desc.shader_write |= alias.desc.shader_write;
+                    desc.allow_views |= alias.desc.allow_views;
+                    desc.shader_atomic |= alias.desc.shader_atomic;
                 }
-                None if desc.storage == Storage::Private => {
-                    if let Some(tex) = self.pool.take(&desc) {
-                        reused = true;
-                        Ok(tex)
-                    } else {
-                        Texture::new(&self.ctx, desc)
-                    }
-                }
-                None => Texture::new(&self.ctx, desc),
-            };
-            if place.is_some() && made.is_ok() {
-                static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if crate::diag("upload") && crate::diag::first(&SHOWN, 300) {
+                diag_contain(&self.spans, rec, &desc);
+                diag_split(&self.aliases, rec, &desc);
+                if life_diag(desc.format, desc.width, desc.height, desc.array_layers) {
                     eprintln!(
-                        "DIAG upload in place {id:?} {:?} {}x{} at {:#x} stride {}",
+                        "DIAG life new metal texture {id:?} at {:#x} {:?} {}x{} gen {} (entry had {:?})",
+                        rec.address.get(),
                         desc.format,
                         desc.width,
                         desc.height,
-                        rec.address.get(),
-                        in_place.map_or(0, |p| p.stride)
+                        self.next_generation,
+                        self.entries.get(&id).map(|r| r.generation)
                     );
                 }
-                stats.textures_in_place += 1;
-            }
-            stats.texture_create_ns += u64::try_from(t_create.elapsed().as_nanos()).unwrap_or(0);
-            let tex = made.map_err(|e| {
-                let what = format_args!("new {id:?} {desc:?}: {e:?}");
-                nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
-                crate::tex_skip(what)
-            })?;
-            let generation = self.next_generation;
-            self.next_generation += 1;
-            let r = Res {
-                barrier_id: id,
-                tex,
-                desc,
-                generation,
-                scaled,
-                fresh: true,
-                widened,
-                guest_address: rec.address.get(),
-                guest_size: rec.layout.size,
-                scale: effective_scale,
-                in_place,
-                reupload,
-                ensure_sig,
-                last_used: (self.frame, written),
+                let mut reused = false;
+                let t_create = std::time::Instant::now();
+                let made = match &place {
+                    Some((mem, offset, at)) => {
+                        Texture::over_guest(&self.ctx, mem, *offset, at.stride, desc).map_err(
+                            |why| {
+                                // The layout fit, so Metal refused for a reason of its own: the texture keeps the copy from
+                                // now on and is made again in the next frame.
+                                self.no_place.insert(id);
+                                let what = format_args!("in place {id:?} {desc:?}: {why:?}");
+                                nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
+                                nxkit_metal::MetalError::Invalid("texture over guest memory refused")
+                            },
+                        )
+                    }
+                    None if desc.storage == Storage::Private => {
+                        if let Some(tex) = self.pool.take(&desc) {
+                            reused = true;
+                            Ok(tex)
+                        } else {
+                            Texture::new(&self.ctx, desc)
+                        }
+                    }
+                    None => Texture::new(&self.ctx, desc),
+                };
+                if place.is_some() && made.is_ok() {
+                    static SHOWN: std::sync::atomic::AtomicU32 =
+                        std::sync::atomic::AtomicU32::new(0);
+                    if crate::diag("upload") && crate::diag::first(&SHOWN, 300) {
+                        eprintln!(
+                            "DIAG upload in place {id:?} {:?} {}x{} at {:#x} stride {}",
+                            desc.format,
+                            desc.width,
+                            desc.height,
+                            rec.address.get(),
+                            in_place.map_or(0, |p| p.stride)
+                        );
+                    }
+                    stats.textures_in_place += 1;
+                }
+                stats.texture_create_ns +=
+                    u64::try_from(t_create.elapsed().as_nanos()).unwrap_or(0);
+                let tex = made.map_err(|e| {
+                    let what = format_args!("new {id:?} {desc:?}: {e:?}");
+                    nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
+                    crate::tex_skip(what)
+                })?;
+                let generation = self.next_generation;
+                self.next_generation += 1;
+                let r = Res {
+                    barrier_id: id,
+                    tex,
+                    desc,
+                    generation,
+                    scaled,
+                    fresh: true,
+                    widened,
+                    guest_address: rec.address.get(),
+                    guest_size: rec.layout.size,
+                    scale: effective_scale,
+                    in_place,
+                    reupload,
+                    ensure_sig,
+                    last_used: (self.frame, written),
+                };
+                self.aliases.insert(key, r.clone());
+                if !reused {
+                    stats.textures_created += 1;
+                }
+                (r, prev_alias)
             };
-            self.aliases.insert(key, r.clone());
-            if !reused {
-                stats.textures_created += 1;
-            }
-            r
-        };
         self.pool.inc_ref(r.generation);
+        let can_carry = |old: &Res| -> bool {
+            r.fresh
+                && written
+                && old.desc.storage != Storage::Memoryless
+                && r.desc.storage != Storage::Memoryless
+                && old.desc.kind == r.desc.kind
+                && old.desc.format == r.desc.format
+                && ((old.desc.width == r.desc.width
+                    && old.desc.height == r.desc.height
+                    && old.desc.depth == r.desc.depth)
+                    || (old.scaled && !r.scaled))
+        };
         if let Some(old) = self.entries.insert(id, r.clone()) {
             self.removed_epoch = self.removed_epoch.wrapping_add(1);
-            // A scaled texture that becomes native (a CPU read pins it) keeps what the GPU rendered into it.
-            if old.scaled && !r.scaled && r.fresh && written && old.desc.kind == r.desc.kind {
+            // A texture replaced due to rescaling or usage flag upgrade keeps what the GPU rendered into it.
+            if can_carry(&old) {
                 self.carries.push((old.tex.clone(), r.clone()));
             }
             self.retire_entry(old);
+        } else if let Some(old) = prev_alias.as_ref()
+            && can_carry(old)
+        {
+            self.carries.push((old.tex.clone(), r.clone()));
         }
         self.used(r.generation, written);
         self.made_again(id);
@@ -584,9 +609,11 @@ impl TextureStore {
         Ok(r)
     }
 
-    /// The scaled textures that became native since the last call, each with its new texture. The caller scales the
-    /// contents down before the frame uses them. Pokopia renders its fog colour curves into a 256x3 texture once and
-    /// reads them back: at scale 2 the read pinned the texture at its own size, and the new texture held zeros.
+    /// Textures whose Metal backing was replaced since the last call (scaled->native transitions or same-size usage
+    /// upgrades), each paired with its new texture so the caller can preserve GPU-rendered contents before the frame
+    /// uses them. Pokopia renders its fog colour curves into a 256x3 texture once and reads them back: without
+    /// carrying previous contents across scaling or view-flag upgrades, the new texture held zeros and the sky turned
+    /// black.
     pub(crate) fn take_carries(&mut self) -> Vec<(Texture, Res)> {
         std::mem::take(&mut self.carries)
     }

@@ -57,8 +57,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         },
         display_versions: &[("cd57b23fa4bbad65803d9788c01821ee", "1.9.0")],
         fps_target: 60,
-        present_snap: true,
-        pso_mtl4: true,
         screen_aspect: true,
         pad_layout: "full",
         ..Settings::DEFAULT

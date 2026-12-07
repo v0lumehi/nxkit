@@ -11,16 +11,13 @@
 //!   the swap is not overwritten (the swap fails and is tried again).
 //! - Every other mode writes the value with an atomic swap.
 //!
-//! The write runs in the completion of the batch ([`SubmittedBatch::on_complete`]), after the completion of the private
-//! GPU memory (registered before it), and before a wait for the batch returns. It marks the thread internal like the
-//! writer of the counter reports, so under `NXKIT_PRIVATE` the page tracker serves it without a wait. A frame without
-//! a batch is written at once. The gate (`nxkit-rt` `ctx::gate`) still keeps the counters that the signals leave when
-//! their work goes into a frame: it orders the queues on the CPU timeline, before the GPU ran anything.
+//! The write runs in the completion of the batch ([`SubmittedBatch::on_complete`]) before a wait for the batch returns.
+//! A frame without a batch is written at once. The gate (`nxkit-rt` `ctx::gate`) still keeps the counters that
+//! the signals leave when their work goes into a frame: it orders the queues on the CPU timeline, before the GPU ran anything.
 //!
 //! The order with CPU signals: the GPU writes at the completion, which is the time the CPU sees the GPU reach the
 //! signal, so a CPU signal made before it is older and the GPU value wins, as on the console when the GPU executes the
-//! signal after the CPU wrote. Only a wait that returned before the frame was done (`NXKIT_PRIVATE=1`) tells the CPU
-//! that the GPU passed the signal when it did not: a CPU signal after such a wait is newer on the console. A write of the GPU from a frame up to the newest fence a CPU wait returned
+//! signal after the CPU wrote. A write of the GPU from a frame up to the newest fence a CPU wait returned
 //! for, at the time of a CPU signal of the same word, is dropped. An add of the GPU is still added (both adds count on
 //! the console in either order).
 

@@ -63,7 +63,7 @@ impl Registry {
 struct Attached {
     ctx: Context,
     shader_dir: PathBuf,
-    /// The host draws vertex shaders through their `_bp` library (`NXKIT_PULL=1`).
+    /// The host draws vertex shaders through their `_bp` library when pulling.
     pull: bool,
 }
 
@@ -186,7 +186,7 @@ impl ShaderHub {
     }
 
     /// The reflection of `key` and whether the host draws it through its `_bp` library (a vertex shader with a `pull`
-    /// field, with `NXKIT_PULL=1`). The library that the host uses is the one that a swap replaces.
+    /// field, when pulling is enabled). The library that the host uses is the one that a swap replaces.
     fn reflection(a: &Attached, key: &str) -> Result<(Json, bool), String> {
         let path = a.shader_dir.join(format!("{key}_b.json"));
         let text = std::fs::read_to_string(&path)

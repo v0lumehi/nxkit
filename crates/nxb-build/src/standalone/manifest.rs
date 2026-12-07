@@ -137,8 +137,6 @@ fn settings(m: &Manifest) -> Value {
         ("fps_max", n(t.fps_max)),
         ("fps_hold", flag(t.fps_hold)),
         ("texture_pool_mb", n(t.texture_pool_mb)),
-        ("present_snap", flag(t.present_snap)),
-        ("pso_mtl4", flag(t.pso_mtl4)),
         ("enc_thread", flag(t.enc_thread)),
         ("rec_lock", flag(t.rec_lock)),
         ("pace_profile", s(t.pace_profile)),
@@ -148,13 +146,7 @@ fn settings(m: &Manifest) -> Value {
         ("op_mode", s(t.op_mode)),
         ("spatial_audio", flag(t.spatial_audio)),
         ("perf_boost", flag(t.perf_boost)),
-        ("tex_flush_upload", flag(t.tex_flush_upload)),
-        ("tex_dirty_upload", flag(t.tex_dirty_upload)),
-        ("tex_dyn_slots", flag(t.tex_dyn_slots)),
-        ("render_cond", flag(t.render_cond)),
         ("vertex_stream_null_bind", flag(m.vertex_stream_null_bind)),
-        ("vconv_range", flag(t.vconv_range)),
-        ("draw_barriers_game", flag(t.draw_barriers_game)),
         (
             "shader_key_skip",
             obj(vec![
@@ -162,7 +154,6 @@ fn settings(m: &Manifest) -> Value {
                 ("length", n(t.shader_key_skip.1)),
             ]),
         ),
-        ("upscaler_keys", list(t.upscaler_keys)),
         ("shared_font_decode", flag(m.shared_font_decode)),
         ("sf_services", list(&m.sf_services)),
     ];

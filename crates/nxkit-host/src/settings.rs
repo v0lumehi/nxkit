@@ -23,8 +23,6 @@ const TYPED: &[&str] = &[
     "fps_target",
     "fps_max",
     "fps_hold",
-    "present_snap",
-    "pso_mtl4",
     "enc_thread",
     "rec_lock",
     "pace_profile",
@@ -35,15 +33,8 @@ const TYPED: &[&str] = &[
     "render_size",
     "spatial_audio",
     "perf_boost",
-    "tex_flush_upload",
-    "tex_dirty_upload",
-    "tex_dyn_slots",
-    "render_cond",
     "vertex_stream_null_bind",
-    "vconv_range",
-    "draw_barriers_game",
     "shader_key_skip",
-    "upscaler_keys",
     "shared_font",
     "nvn_api",
     "optional_imports",
@@ -52,6 +43,19 @@ const TYPED: &[&str] = &[
     "set_refresh",
     "fps_free",
     "temporal_upscale",
+];
+
+/// Removed `game.json` keys that older `.app` bundles may still carry. Skipped in `extra` so old builds keep loading.
+const LEGACY: &[&str] = &[
+    "present_snap",
+    "pso_mtl4",
+    "tex_flush_upload",
+    "tex_dirty_upload",
+    "tex_dyn_slots",
+    "render_cond",
+    "vconv_range",
+    "draw_barriers_game",
+    "upscaler_keys",
 ];
 
 /// The settings of the title module. The names follow `game.json`.
@@ -81,10 +85,6 @@ pub struct Settings {
     /// Whether the game accepts any frame rate, so that a screen without an even split (144 Hz) gets 72 fps instead
     /// of judder (`fps_free`, optional).
     pub fps_free: bool,
-    /// Whether a frame snaps to the display tick.
-    pub present_snap: bool,
-    /// Whether pipelines come from a Metal 4 archive.
-    pub pso_mtl4: bool,
     /// Whether the encoder runs on its own thread.
     pub enc_thread: bool,
     /// Whether the end of each recording takes the lock of the front end (`rec_lock`). Absent in an older `game.json`:
@@ -109,24 +109,10 @@ pub struct Settings {
     pub spatial_audio: bool,
     /// Whether the performance mode is boosted.
     pub perf_boost: bool,
-    /// Whether texture uploads are flushed at the draw.
-    pub tex_flush_upload: bool,
-    /// Whether texture uploads only copy dirty ranges.
-    pub tex_dirty_upload: bool,
-    /// Whether texture slots are dynamic.
-    pub tex_dyn_slots: bool,
-    /// Whether conditional rendering is on.
-    pub render_cond: bool,
     /// Whether the command buffer ignores a bind of one null range at a vertex stream of 16 or more.
     pub vertex_stream_null_bind: bool,
-    /// Whether the vertex conversion keeps the range.
-    pub vconv_range: bool,
-    /// Whether the game's draws get barriers.
-    pub draw_barriers_game: bool,
     /// The part of a shader key that the pipeline lookup skips, as `(offset, length)`.
     pub shader_key_skip: (u64, u64),
-    /// The keys that mark an upscaler pass.
-    pub upscaler_keys: Vec<String>,
     /// The shared font to load, if the game needs one.
     pub shared_font: Option<String>,
     /// The NVN API version that the game gets, as `(major, minor)`.
@@ -186,7 +172,7 @@ fn extra(v: &Value) -> Vec<(String, Value)> {
     match v {
         Value::Object(m) => m
             .iter()
-            .filter(|(k, _)| !TYPED.contains(&k.as_str()))
+            .filter(|(k, _)| !TYPED.contains(&k.as_str()) && !LEGACY.contains(&k.as_str()))
             .map(|(k, x)| (k.clone(), x.clone()))
             .collect(),
         _ => Vec::new(),
@@ -239,8 +225,6 @@ impl Settings {
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0),
             fps_free: v.get("fps_free").and_then(Value::as_bool).unwrap_or(false),
-            present_snap: flag(v, "present_snap")?,
-            pso_mtl4: flag(v, "pso_mtl4")?,
             enc_thread: flag(v, "enc_thread")?,
             rec_lock: v.get("rec_lock").and_then(Value::as_bool).unwrap_or(true),
             pace_profile: match v.get("pace_profile").and_then(Value::as_str) {
@@ -276,18 +260,11 @@ impl Settings {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             perf_boost: flag(v, "perf_boost")?,
-            tex_flush_upload: flag(v, "tex_flush_upload")?,
-            tex_dirty_upload: flag(v, "tex_dirty_upload")?,
-            tex_dyn_slots: flag(v, "tex_dyn_slots")?,
-            render_cond: flag(v, "render_cond")?,
             vertex_stream_null_bind: flag(v, "vertex_stream_null_bind")?,
-            vconv_range: flag(v, "vconv_range")?,
-            draw_barriers_game: flag(v, "draw_barriers_game")?,
             shader_key_skip: (
                 num(skip, "offset", "settings.shader_key_skip")?,
                 num(skip, "length", "settings.shader_key_skip")?,
             ),
-            upscaler_keys: strings(v, "upscaler_keys")?,
             shared_font,
             nvn_api,
             optional_imports: match v.get("optional_imports") {
@@ -377,10 +354,9 @@ pub fn parse_aoc(v: Option<&Value>) -> Result<Vec<Aoc>> {
 pub(crate) mod samples {
     pub(crate) const SETTINGS: &str = r#"{"args": "", "env": "", "launch_param": "", "display_versions": [{"build_id": "ab", "version": "1.6.0"}],
         "core_preempt": true, "present_display": false, "fps_target": 30, "fps_max": 60, "fps_hold": false,
-        "present_snap": true, "pso_mtl4": true, "enc_thread": false, "screen_aspect": false,
-        "pad_layout": "nintendo", "op_mode": "docked", "perf_boost": false, "tex_flush_upload": false, "tex_dirty_upload": false,
-        "tex_dyn_slots": false, "render_cond": false, "vertex_stream_null_bind": false, "vconv_range": false, "draw_barriers_game": false,
-        "shader_key_skip": {"offset": 8, "length": 4}, "upscaler_keys": ["k"], "nvn_api": {"major": 53, "minor": 12}, "engine_key": 1}"#;
+        "enc_thread": false, "screen_aspect": false,
+        "pad_layout": "nintendo", "op_mode": "docked", "perf_boost": false, "vertex_stream_null_bind": false,
+        "shader_key_skip": {"offset": 8, "length": 4}, "nvn_api": {"major": 53, "minor": 12}, "engine_key": 1}"#;
 }
 
 #[cfg(test)]
@@ -398,7 +374,7 @@ mod tests {
         assert!(s.is_ok(), "{:?}", s.as_ref().err());
         let Ok(s) = s else { return };
         assert_eq!((s.fps_target, s.fps_max), (30, 60));
-        assert!(s.present_snap && s.pso_mtl4 && s.core_preempt);
+        assert!(s.core_preempt && !s.enc_thread);
         assert_eq!(s.pad_layout, "nintendo");
         assert_eq!(s.shader_key_skip, (8, 4));
         assert_eq!(s.nvn_api, Some((53, 12)));
@@ -514,10 +490,23 @@ mod tests {
 
     #[test]
     fn refuses_a_missing_key() {
-        let v = json::parse(&SETTINGS.replace("\"pso_mtl4\": true,", ""));
+        let v = json::parse(&SETTINGS.replace("\"enc_thread\": false,", ""));
         assert!(v.is_ok());
         let Ok(v) = v else { return };
         assert!(Settings::parse(&v).is_err());
+    }
+
+    #[test]
+    fn ignores_legacy_removed_keys() {
+        let with_legacy = SETTINGS.replace(
+            "\"engine_key\": 1",
+            r#""present_snap": true, "pso_mtl4": true, "tex_flush_upload": false, "tex_dirty_upload": false,
+               "tex_dyn_slots": false, "render_cond": false, "vconv_range": false, "draw_barriers_game": false,
+               "upscaler_keys": ["k"]"#,
+        );
+        let v = json::parse(&with_legacy).unwrap();
+        let s = Settings::parse(&v).unwrap();
+        assert!(s.extra.is_empty(), "{:?}", s.extra);
     }
 
     #[test]

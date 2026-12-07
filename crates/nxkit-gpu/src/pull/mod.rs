@@ -7,11 +7,9 @@
 //! layout, so one unspecialized base per shader pair serves every layout the game draws with, and the build's archive
 //! holds it.
 //!
-//! Pulling every draw is off by default until it is verified in a game (Ocarina of Time's title stalled the GPU for up
-//! to 2 s with it, see docs/diagnostics.md): `NXKIT_PULL=1` turns it on. Without it a vertex shader draws with `_b` and
-//! the stage_in vertex layout, except a draw whose attributes stage_in cannot feed as the console does (`draws.rs`,
-//! `nxkit_pipestate::nvn::stage_in_fits`), which takes `_bp`. `NXKIT_DIAG=pull` checks the reads of pulled draws
-//! against guest memory ([`model`]).
+//! By default a vertex shader draws with `_b` and the stage_in vertex layout; a draw whose attributes stage_in cannot
+//! feed as the console does (`draws.rs`, `nxkit_pipestate::nvn::stage_in_fits`) automatically falls back to `_bp`.
+//! `NXKIT_DIAG=pull` checks the reads of pulled draws against guest memory ([`model`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,11 +37,6 @@ pub(crate) const BYTES: usize = ATTR_OFFSET + ATTRIBUTES * 4;
 
 /// One layout block, as `dm_fetch` reads it.
 pub(crate) type Block = [u8; BYTES];
-
-/// Whether the host draws vertex shaders through their `_bp` library: only with `NXKIT_PULL=1`. Read once.
-pub(crate) fn on() -> bool {
-    crate::settings::env().pull
-}
 
 /// The attribute word of `dm_fetch`: the NVN attribute state word, format in bits 0 to 7, offset in 8 to 26, stream
 /// in 27 to 31. 0 (format 0) reads zeros, which is what an input without an attribute gets: the same value as the

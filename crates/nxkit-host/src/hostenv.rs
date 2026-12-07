@@ -23,8 +23,6 @@ pub struct HostEnv {
     /// `NXKIT_STALL_DUMP` (seconds above 0): with no present on screen for that long, the report of every guest
     /// thread is printed, once per stall.
     pub stall_dump: Option<f64>,
-    /// `NXKIT_GUEST_KEEP` (on unless `0`): the kernel pins the pages under the GPU buffer.
-    pub guest_keep: bool,
     /// `NXKIT_PIPELINE_CACHE_DIR` (not empty): the folder of the runtime pipeline cache.
     pub pipeline_cache_dir: Option<PathBuf>,
     /// `NXKIT_SET_REFRESH`: the refresh rate to set, over the `set_refresh` key.
@@ -35,8 +33,6 @@ pub struct HostEnv {
     pub vrr: bool,
     /// `NXKIT_VRR_MIN` (above 0): the lowest rate of the variable refresh.
     pub vrr_min: Option<u32>,
-    /// `NXKIT_ARCHIVE_SHARDS` is `0` or `off`: the shards are ignored and the single archive is loaded.
-    pub archive_shards_off: bool,
     /// `NXKIT_SHARD_LRU`: the shards that stay open, 0 for the default of 32.
     pub shard_lru: usize,
     /// `NXKIT_ENCODE_THREADS`: the encode threads, 0 picks them from the cores.
@@ -156,7 +152,6 @@ impl HostEnv {
                 .var("NXKIT_STALL_DUMP")
                 .ok()
                 .and_then(|v| v.trim().parse::<f64>().ok()),
-            guest_keep: env.var("NXKIT_GUEST_KEEP").map_or(true, |v| v != "0"),
             pipeline_cache_dir: env
                 .var_os("NXKIT_PIPELINE_CACHE_DIR")
                 .filter(|d| !d.is_empty())
@@ -179,9 +174,6 @@ impl HostEnv {
                 .ok()
                 .and_then(|v| v.trim().parse::<u32>().ok())
                 .filter(|hz| *hz > 0),
-            archive_shards_off: env
-                .var("NXKIT_ARCHIVE_SHARDS")
-                .is_ok_and(|v| v == "0" || v == "off"),
             shard_lru: parsed(env, "NXKIT_SHARD_LRU").unwrap_or(0),
             encode_threads: parsed(env, "NXKIT_ENCODE_THREADS").unwrap_or(0),
             scale: parsed(env, "NXKIT_SCALE").unwrap_or(1.0),
@@ -413,17 +405,15 @@ mod tests {
     #[test]
     fn the_keys_parse_as_the_reads_did() {
         let d = HostEnv::default();
-        assert!(d.guest_keep && d.vrr && !d.archive_shards_off && !d.fullscreen);
+        assert!(d.vrr && !d.fullscreen);
         assert_eq!((d.shard_lru, d.encode_threads, d.scale), (0, 0, 1.0));
         let s = HostEnv::from_env(&Env::from_pairs([
             ("NXKIT_SET_REFRESH", " 60"),
             ("NXKIT_TIMED_PRESENT", "0"),
-            ("NXKIT_ARCHIVE_SHARDS", "off"),
             ("NXKIT_SCALE", "2"),
             ("NXKIT_LANGUAGE", "  "),
             ("NXKIT_PIPELINE_CACHE_DIR", ""),
         ]));
-        assert!(s.archive_shards_off);
         assert_eq!(s.set_refresh, Some(60));
         assert_eq!(s.timed_present, Some(false));
         assert_eq!(s.scale, 2.0);

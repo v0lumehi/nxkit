@@ -121,9 +121,10 @@ fn run_inner(args: &[String]) -> Result<(), String> {
     let archive_path = game.root.join("pipelines.mtl4archive");
     let archive = archive_path.is_file().then_some(archive_path);
     let shard_path = game.root.join(SHARD_DIR);
-    let archive_shards = (!run_settings.host.archive_shards_off
-        && shard_path.join(nxkit_abi::shards::INDEX_FILE).is_file())
-    .then_some(shard_path);
+    let archive_shards = shard_path
+        .join(nxkit_abi::shards::INDEX_FILE)
+        .is_file()
+        .then_some(shard_path);
 
     let temporal_upscale = game
         .settings

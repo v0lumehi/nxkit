@@ -14,7 +14,7 @@ use crate::skip::Skip;
 impl TextureStore {
     /// The texture buffer of `rec` in `format`, over its guest bytes, written by shaders when `write`, and the real GPU
     /// address of its first texel (for the atomics, `img_words`). Fails when the store has no pools for the frame
-    /// (the mirror of `NXKIT_PRIVATE=1`, or `NXKIT_TEX_INPLACE=0`), when the bytes lie in no pool buffer or when Metal
+    /// (`NXKIT_TEX_INPLACE=0`), when the bytes lie in no pool buffer or when Metal
     /// refuses the offset (it must be a multiple of `minimumTextureBufferAlignmentForPixelFormat`).
     pub(crate) fn buffer_image(
         &self,

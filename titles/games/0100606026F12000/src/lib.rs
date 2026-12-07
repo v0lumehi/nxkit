@@ -49,7 +49,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         display_versions: &[("84e182f72ee1da4f477804bd05b54c15", "1.0.1")],
         fps_target: 60,
         fps_cvar: Some("t.MaxFPS"),
-        tex_dyn_slots: true,
         pad_layout: "full",
         ..Settings::DEFAULT
     },

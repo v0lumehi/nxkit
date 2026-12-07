@@ -268,9 +268,9 @@ impl Programs {
         r
     }
 
-    /// The pulling `_bp` variant of the vertex shader `key`, also when pulling is off (`NXKIT_PULL`): a draw whose
-    /// attributes the stage_in layout cannot feed takes it (`nxkit_pipestate::nvn::stage_in_fits`). `Skip::Program`
-    /// when the shader has no `_bp` library. The result is cached, also a failure.
+    /// The pulling `_bp` variant of the vertex shader `key`: a draw whose attributes the stage_in layout cannot feed
+    /// takes it (`nxkit_pipestate::nvn::stage_in_fits`). `Skip::Program` when the shader has no `_bp` library. The
+    /// result is cached, also a failure.
     pub(crate) fn pulled(&self, key: &str) -> Result<Arc<StageProgram>, Skip> {
         if let Some(p) = self.stage(key, true).ok().filter(|p| p.pull) {
             return Ok(p);
@@ -346,7 +346,7 @@ impl Programs {
     }
 
     fn load(&self, key: &str, vertex: bool) -> Result<StageProgram, Skip> {
-        self.load_as(key, vertex, vertex && crate::pull::on(), false)
+        self.load_as(key, vertex, false, false)
     }
 
     /// Loads the program of `key`. `pull` asks for the `_bp` library of a vertex shader. Without one the shader stays

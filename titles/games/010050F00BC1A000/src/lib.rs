@@ -48,8 +48,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
             ..Settings::DEFAULT.memory
         },
         display_versions: &[("6bec9b23b09df46c315aa6f4bfacf91c", "1.0.0")],
-        tex_flush_upload: true,
-        tex_dirty_upload: true,
         ..Settings::DEFAULT
     },
     GAME_TSV,

@@ -50,7 +50,7 @@ again, so the lines print again after a new `set`.
 
 ## What needs a new start
 
-- The keys that change what the host builds: for example `NXKIT_PRIVATE`, the pipeline cache keys and `NXKIT_KNOB_FILE`.
+- The keys that change what the host builds: for example the pipeline cache keys and `NXKIT_KNOB_FILE`.
   `set` refuses them and says so.
 - The categories `frame` and `gateseq` of `NXKIT_DIAG`.
 - A change of the Rust code of the host. Make a patch module first if the change fits the hook points. Else build

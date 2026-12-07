@@ -148,7 +148,7 @@ pub struct Plan {
 /// `plan`: the bases of the archive, one per pair, as the host asks for them, and the host looks a base up by exactly
 /// those functions (`nxkit-metal` `cache::specialize`). A vertex shader whose reflection has a `pull` field at slot 16
 /// is drawn through its `_bp` library and the field's `entry` (`main0` without one): it reads its inputs itself, so its
-/// pipelines have no vertex layout (`nxkit-gpu` `pull`, on with `NXKIT_PULL=1`). Every other vertex shader is drawn
+/// pipelines have no vertex layout (`nxkit-gpu` `pull`). Every other vertex shader is drawn
 /// with its `_b` library and its `entry`. A vertex shader with stage inputs and no `pull` field needs the vertex layout
 /// of the draw, which a base cannot have, and is left out (`left[2]`). With `zero` (the device's depth mode is 0 to 1,
 /// `nvnDeviceSetDepthMode`) the vertex function is the reflection's `entry_z` (`main0_z`, which keeps the clip depth),
@@ -218,8 +218,8 @@ pub fn plan_with(
             Some(Value::Bool(b)) => *b,
             _ => false,
         };
-        // The states of `with_inputs` are the ones the host draws with stage inputs, from the `_b` library, which it does
-        // unless pulling is on (`NXKIT_PULL=1`). A pull shader's `_bp` base has no vertex layout and is a plain base.
+        // The states of `with_inputs` are the ones the host draws with stage inputs, from the `_b` library.
+        // A pull shader's `_bp` base has no vertex layout and is a plain base.
         let pull = if with_inputs { None } else { pull_entry(&vj) };
         if has_inputs && pull.is_none() && !with_inputs {
             out.left[2] += 1;

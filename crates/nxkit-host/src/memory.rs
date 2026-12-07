@@ -67,14 +67,11 @@ impl GuestMemory {
     /// Keeps the pages under the GPU buffer where they are, after [`GuestMemory::gpu_memory`].
     ///
     /// The GPU driver wires every page of the buffer while it is resident and keeps using those pages, so a host call
-    /// that puts other pages under the range leaves the GPU on stale ones (measured 2026-11-09). `NXKIT_GUEST_KEEP`
-    /// (on unless `0`) pins the range in the kernel (`nxkit_hos::pinned`): there `MapMemory` copies, and giving memory
-    /// back zeroes it in place.
-    pub fn keep_gpu_pages(&self, env: &crate::hostenv::HostEnv) {
+    /// that puts other pages under the range leaves the GPU on stale ones (measured 2026-11-09). Pinning the range
+    /// in the kernel (`nxkit_hos::pinned`) ensures `MapMemory` copies, and giving memory back zeroes it in place.
+    pub fn keep_gpu_pages(&self) {
         let r = self.gpu_range();
-        if env.guest_keep {
-            nxkit_hos::pinned::set(r.start, r.end());
-        }
+        nxkit_hos::pinned::set(r.start, r.end());
     }
 
     /// Makes the lowest page of the main stack a guard page. It runs after the GPU buffer exists, because Metal

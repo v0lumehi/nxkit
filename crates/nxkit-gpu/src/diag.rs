@@ -85,7 +85,7 @@ const KNOBS: &[&str] = &[
     "rcall",
     // The same as `NXKIT_RENDERCOND_STALE=0`, switched while the game runs: no counter of an earlier report is read.
     "rcnostale",
-    // The same as `NXKIT_RENDERCOND=3d`, switched while the game runs: a false condition leaves out draws and clears only.
+    // Switched while the game runs: a false condition leaves out draws and clears only.
     "rc3d",
     // A Metal texture that the frame made new and that gets no upload is cleared to zero before the frame uses it.
     "freshzero",

@@ -93,8 +93,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         // ([`RENDER_SIZE`]).
         render_size: RENDER_SIZE.value,
         fps_cvar: Some("t.MaxFPS"),
-        tex_flush_upload: true,
-        tex_dirty_upload: true,
         pad_layout: "full",
         // CRIWARE ADX2 mixes 5.1 into a six-channel AudioOut in the SDK's order (L R C LFE Ls Rs), so the game gains
         // from spatial audio. The player can turn it off.

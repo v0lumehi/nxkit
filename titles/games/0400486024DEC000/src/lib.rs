@@ -73,14 +73,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         fps_target: 60,
         fps_max: 120,
         pad_layout: "full",
-        render_cond: true,
-        draw_barriers_game: true,
-        tex_flush_upload: true,
-        tex_dirty_upload: true,
-        // Measured on nxkit (M2 Max, Kokiri Forest, 2026-11-26): encoding on a dedicated thread runs main (~11 ms)
-        // and encode (~11 ms) in parallel instead of serializing to ~20 ms, keeping steady ~47 fps with zero flicker
-        // or blotches.
-        enc_thread: true,
         rec_lock: false,
         // `steady`: the step stays at the target. With `work` a late frame raised the hold to 2 or 3 vsyncs, the GPU
         // lowered its clock for the idle time, and the frames got so slow that the hold never came back (17 fps).
@@ -324,7 +316,7 @@ mod tests {
             (m.reserve, m.app_pool, m.system_resource),
             (0x3_2000_0000, 0x2_4000_0000, 0x300_0000)
         );
-        assert!(m.map_limit && s.settings.value.render_cond);
+        assert!(m.map_limit);
     }
 
     #[test]

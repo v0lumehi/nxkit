@@ -567,16 +567,3 @@ fn the_index_range_skips_restart_indices_but_not_widened_bytes() {
     assert_eq!(index_range(1, &[0xff, 0xff]), None);
     assert_eq!(index_range(0, &[]), None);
 }
-
-/// Pulling stays off unless `NXKIT_PULL=1`.
-#[test]
-fn pulling_is_off_unless_asked_for() {
-    let pull = |v: Option<&str>| {
-        let env = nxkit_abi::env::Env::from_pairs(v.map(|v| ("NXKIT_PULL", v)));
-        crate::settings::GpuEnv::from_env(&env).pull
-    };
-    assert!(!pull(None));
-    assert!(!pull(Some("0")));
-    assert!(!pull(Some("")));
-    assert!(pull(Some("1")));
-}

@@ -189,8 +189,7 @@ pub(crate) struct TextureStore {
     /// The textures dropped because another texture overwrote their memory (`supersede.rs`).
     sup: supersede::State,
     /// The pools of the frame being encoded, which give a pitch-linear texture its guest bytes (`over_guest`). `None`
-    /// outside an encode, in tests that do not set them, and with `NXKIT_PRIVATE=1`, where member pages of a frame
-    /// live in a mirror that changes per frame.
+    /// outside an encode, in tests that do not set them, or when `NXKIT_TEX_INPLACE=0`.
     pools: Option<std::sync::Arc<crate::guestpools::GuestPools>>,
     /// The ids for which Metal refused a texture over guest memory although the layout fit. They keep the copy.
     no_place: FastSet<TexId>,

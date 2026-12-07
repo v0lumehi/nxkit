@@ -164,7 +164,7 @@ pub fn run(opts: &Options) -> Result<()> {
         }
     } else {
         let whole = nxkit_gpu::GuestBuffer::Whole(Arc::new(mem.gpu_memory(&ctx)?));
-        mem.keep_gpu_pages(env);
+        mem.keep_gpu_pages();
         whole
     };
     mem.seal()?;

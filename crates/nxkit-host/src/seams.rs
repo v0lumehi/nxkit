@@ -527,7 +527,7 @@ pub fn mouse_mode() -> MouseMode {
 
 /// The hooks that the display link calls. They connect the encoder of `nxkit-gpu` and the pacing of `nxkit-metal`
 /// to the window: on each display tick they present the frame that the guest finished. `settings` has the pacing and
-/// encoder keys (`fps_target`, `fps_max`, `fps_hold`, `present_snap`, `pso_mtl4`, `enc_thread` and the `tex_*` keys).
+/// encoder keys (`fps_target`, `fps_max`, `fps_hold`, and `enc_thread`).
 ///
 /// `root` is the run folder, which has the shaders. The work is in `frames.rs`.
 pub fn frame_hooks(

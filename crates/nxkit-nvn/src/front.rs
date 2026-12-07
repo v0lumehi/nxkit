@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use crate::analyse::Analyser;
 use crate::cache::{CacheStats, RecCache};
 use crate::cmdbuf::{CommandBuffer, CommandHandle};
-use crate::decode::{Ctx, State, summary, summary_in_place};
+use crate::decode::{Ctx, State, summary_in_place};
 use crate::descriptors::Descriptors;
 use crate::error::{NvnError, Result};
 use crate::frame::{Cmd, CmdStream, Frame};
@@ -314,9 +314,6 @@ impl<S: GpuSpace, M: GuestMem> FrontEnd<S, M> {
             .cache
             .entry(handle.0, i)
             .ok_or(NvnError::BadRecord("summary is missing"))?;
-        if verify_decode() {
-            verify(&cx, handle.0, inherited, s)?;
-        }
         let clock = crate::prof::Clock::start();
         inherited.apply(&s.delta);
         let base = self.frame.cmds.len() as u32;
@@ -560,40 +557,4 @@ fn decode_diag(ns: u64, c: crate::cache::CacheStats, textures: (usize, usize)) {
             textures.1
         );
     }
-}
-
-/// `NXKIT_VERIFY_CACHE=1`: decodes every submitted recording again with an empty cache and
-/// compares it with the summary that the cache gave. This is slow.
-fn verify_decode() -> bool {
-    crate::settings::settings().verify_cache
-}
-
-/// Fails when the cached summary differs from a fresh decode under the same inherited state.
-fn verify<M: GuestMem>(
-    cx: &Ctx<M>,
-    handle: u64,
-    inherited: &State,
-    cached: &crate::decode::Summary,
-) -> Result<()> {
-    let mut fresh = RecCache::new();
-    let i = summary(&mut fresh, cx, handle, inherited, 0)?;
-    let Some(f) = fresh.entry(handle, i) else {
-        return Ok(());
-    };
-    let same = f.stream.cmds == cached.stream.cmds
-        && f.stream.lists == cached.stream.lists
-        && f.stream.rt_sets == cached.stream.rt_sets
-        && f.needs == cached.needs
-        && f.delta == cached.delta
-        && f.draws == cached.draws
-        && f.blockers == cached.blockers;
-    if !same {
-        eprintln!(
-            "nxkit-nvn: NXKIT_VERIFY_CACHE: the cached summary of recording {handle:#x} differs from a fresh decode"
-        );
-        return Err(NvnError::BadRecord(
-            "cached summary differs from a fresh decode",
-        ));
-    }
-    Ok(())
 }

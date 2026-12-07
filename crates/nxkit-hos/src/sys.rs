@@ -488,7 +488,7 @@ impl HostSpace for HostMemory {
     }
 
     fn protect(&self, addr: u64, len: u64, perm: u32) -> bool {
-        // Pages that the page tracker holds (`NXKIT_PRIVATE=track`) are let go before their permission changes.
+        // Drop any host-held page state before changing page permissions.
         nxkit_abi::guest::before_host_access(addr, len, nxkit_abi::guest::ACCESS_FORGET);
         let ps = self.page_size();
         let (start, end) = if perm & 7 != 0 {

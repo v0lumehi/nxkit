@@ -386,7 +386,7 @@ pub struct Frame {
     pub gpu_conds: Vec<GpuCondRange>,
 }
 
-/// True for a command that a false render condition leaves out: draws, clears, and unless `NXKIT_RENDERCOND=3d`,
+/// True for a command that a false render condition leaves out: draws, clears, and unless knob `rc3d` is set,
 /// dispatches, copies and downsamples.
 pub fn conditional(c: &Cmd) -> bool {
     match c {
@@ -398,11 +398,9 @@ pub fn conditional(c: &Cmd) -> bool {
     }
 }
 
-/// `NXKIT_RENDERCOND=3d` or the switch `ONLY_3D` of `rendercond::force`: a render condition leaves out draws and
-/// clears only.
+/// Switch `ONLY_3D` of `rendercond::force` (knob `rc3d`): a render condition leaves out draws and clears only.
 fn only_3d() -> bool {
     crate::rendercond::force::force() & crate::rendercond::force::ONLY_3D != 0
-        || crate::settings::settings().rendercond_3d
 }
 
 impl Frame {

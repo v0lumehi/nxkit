@@ -45,8 +45,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
             ..Settings::DEFAULT.memory
         },
         display_versions: &[("3cfd457814dd647f4cd0f0ae9f9454d2", "1.4.0")],
-        tex_flush_upload: true,
-        tex_dirty_upload: true,
         pad_layout: "full",
         ..Settings::DEFAULT
     },

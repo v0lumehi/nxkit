@@ -18,7 +18,7 @@ pub const RCUNK: u8 = 2;
 pub const RCALL: u8 = 4;
 /// No counter of an earlier report is read, like `NXKIT_RENDERCOND_STALE=0` (knob `rcnostale`).
 pub const NOSTALE: u8 = 8;
-/// A false condition leaves out draws and clears only, like `NXKIT_RENDERCOND=3d` (knob `rc3d`).
+/// A false condition leaves out draws and clears only (knob `rc3d`).
 pub const ONLY_3D: u8 = 16;
 
 static FORCE: AtomicU8 = AtomicU8::new(0);

@@ -51,19 +51,18 @@ pub fn gpu_settings(
 ) -> GpuSettings {
     GpuSettings {
         shader_dir: root.join(SHADERS),
-        // The archive is loaded whenever the build made one: `pso_mtl4` came from the engine's profiles, and a title
-        // without it (Ocarina of Time) left its 4.8 GB archive unused. The setting still turns it on for an app whose
-        // archive sits elsewhere.
+        // The archive is loaded whenever the build made one (`pipelines.mtl4archive` in the run folder).
         archive: {
             let path = root.join(ARCHIVE);
-            (settings.pso_mtl4 || path.is_file()).then_some(path)
+            path.is_file().then_some(path)
         },
         // The shards of a build that made them (an index in the folder): the archive is not read whole, a shard is opened
-        // for the first pipeline in it. `NXKIT_ARCHIVE_SHARDS=0` ignores them and loads the single archive, if any.
+        // for the first pipeline in it.
         archive_shards: {
             let dir = root.join(SHARDS);
-            let on = run.host.archive_shards_off;
-            (!on && dir.join(nxkit_abi::shards::INDEX_FILE).is_file()).then_some(dir)
+            dir.join(nxkit_abi::shards::INDEX_FILE)
+                .is_file()
+                .then_some(dir)
         },
         // `NXKIT_SHARD_LRU` sets how many shards stay open. Zero is 32.
         open_shards: run.host.shard_lru,

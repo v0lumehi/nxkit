@@ -18,8 +18,7 @@ pub(super) fn split_frame(
     let weights = weights_of(plan);
     let kinds: Vec<PassKind> = plan.passes.iter().map(|p| p.kind).collect();
     let parts = draw_count.div_ceil(250).clamp(2.min(max_parts), max_parts);
-    let (ends, stream) =
-        split_chunks_with_kinds(&weights, &kinds, parts, max_parts + 3, stream_enabled());
+    let (ends, stream) = split_chunks_with_kinds(&weights, &kinds, parts, max_parts + 3, true);
     (weights, ends, stream)
 }
 
@@ -32,12 +31,6 @@ pub(super) fn weights_of(plan: &PassPlan) -> Vec<u32> {
             _ => p.cmds.len() as u32 + PASS_BASE_WEIGHT,
         })
         .collect()
-}
-
-/// Whether the encode streams its command buffers (`NXKIT_STREAM_COMMIT`, on unless `0`): the first command buffers of
-/// a frame are committed as soon as they are encoded, while the others are encoded.
-pub(super) fn stream_enabled() -> bool {
-    crate::settings::env().stream_commit
 }
 
 /// The share of the weight of a frame that its lead chunk takes at least: one in this many.

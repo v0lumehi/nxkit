@@ -48,8 +48,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         },
         display_versions: &[("44ae9fd12897c7028bdc393bb0d833d3", "1.0.1")],
         fps_cvar: Some("t.MaxFPS"),
-        tex_flush_upload: true,
-        tex_dirty_upload: true,
         ..Settings::DEFAULT
     },
     GAME_TSV,

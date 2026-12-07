@@ -1,4 +1,4 @@
-//! The background compiles of render and mesh pipelines (`NXKIT_PIPELINE_ASYNC`, on by default).
+//! The background compiles of render and mesh pipelines.
 //!
 //! A draw whose pipeline the cache lacks is left out (`Skip::Pending`) and its pipeline is queued once per key. The
 //! threads take the job that a draw asked for in the latest frame first, the oldest of those first: the pipelines of
@@ -150,12 +150,12 @@ fn set_compile_qos() {
     }
 }
 
-/// Whether a render pipeline that the cache lacks compiles in the background (`NXKIT_PIPELINE_ASYNC=0` turns it off).
+/// Whether a render pipeline that the cache lacks compiles in the background.
 /// The draw is left out until it is ready, a frame or two, instead of stalling the encode for the 5 to 30 ms of the
 /// compile.
 pub(super) fn async_on() -> bool {
     // The unit tests build synchronously, so a call returns its pipeline.
-    !cfg!(test) && crate::settings::env().pipeline_async
+    !cfg!(test)
 }
 
 impl Builds {

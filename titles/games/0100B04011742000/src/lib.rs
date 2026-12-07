@@ -47,8 +47,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         display_versions: &[("c9a3dd7702075ecd90101f4555389582", "16.0.2")],
         present_display: true,
         fps_target: 60,
-        tex_flush_upload: true,
-        tex_dirty_upload: true,
         pad_layout: "full",
         ..Settings::DEFAULT
     },

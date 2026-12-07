@@ -17,8 +17,7 @@
 //! thread, and a few thousand pins are live. One mutex covers the table. The table is a map from `(start, end)` to a
 //! count, and the longest range ever pinned bounds the scan: [`overlaps`] costs `O(log n + k)` for `n` live pins and
 //! `k` pins that start within that length before the end of the query, and [`pinned_pages`] costs the same plus a sort
-//! of the `k` hits. Both are `O(n)` at worst, which is a few thousand steps. `NXKIT_GUEST_KEEP=0` is read by the host
-//! (`nxkit-host`), which then pins nothing.
+//! of the `k` hits. Both are `O(n)` at worst, which is a few thousand steps.
 
 use crate::sync::lock;
 use std::collections::BTreeMap;

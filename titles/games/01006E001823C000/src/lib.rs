@@ -46,7 +46,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         },
         display_versions: &[("6455a932b210658fff0eaccc1d143a22", "1.41")],
         fps_cvar: Some("t.MaxFPS"),
-        tex_dyn_slots: true,
         ..Settings::DEFAULT
     },
     GAME_TSV,

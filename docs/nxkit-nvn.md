@@ -56,7 +56,7 @@ A called recording gets its summary under the state that the caller has at the c
 
 **Appending a hit.** `CmdStream::seal` notes which commands hold a span when the summary is made. `Frame::append` and `CmdStream::splice` then copy the commands in one block and patch only those, and not even those when the frame lists were empty. A stream that nobody sealed (a hand-built one) is appended command by command, with the same result. The frame still holds its own copy of the commands, because the backend reads `Frame::cmds`. Sharing segments of the summaries without a copy would change that type.
 
-**Profile and check.** `NXKIT_DIAG=decodeprof` prints the mean per submit of the lookups, hits, misses, call depth, records and the time of each step ([diagnostics](diagnostics.md)). `NXKIT_VERIFY_CACHE=1` decodes each submitted recording again with an empty cache and fails the submit when the commands, the texture lists, the needs or the state delta differ from the cached summary.
+**Profile.** `NXKIT_DIAG=decodeprof` prints the mean per submit of the lookups, hits, misses, call depth, records and the time of each step ([diagnostics](diagnostics.md)).
 
 `CacheStats` counts hits, misses, invalidations, revalidations, evictions and unresolved handles.
 

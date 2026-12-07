@@ -55,10 +55,6 @@ pub struct Settings {
     pub texture_pool_mb: u32,
     /// `fps_cvar`: the name of the engine variable the host writes `fps_target` into, `None` when the game has none.
     pub fps_cvar: Option<&'static str>,
-    /// `present_snap`: present snapshots by default.
-    pub present_snap: bool,
-    /// `pso_mtl4`: pipelines through `MTL4Compiler` with the archive.
-    pub pso_mtl4: bool,
     /// `enc_thread`: Metal encoding on its own thread.
     pub enc_thread: bool,
     /// `rec_lock`: the end of each recording takes the lock of the front end to invalidate its caches. `false` leaves
@@ -90,22 +86,8 @@ pub struct Settings {
     pub spatial_audio: bool,
     /// `perf_mode`: `true` reports Boost always, `false` follows the operation mode.
     pub perf_boost: bool,
-    /// `tex_flush_upload`.
-    pub tex_flush_upload: bool,
-    /// `tex_dirty_upload`.
-    pub tex_dirty_upload: bool,
-    /// `tex_dyn_slots`.
-    pub tex_dyn_slots: bool,
-    /// `render_cond`.
-    pub render_cond: bool,
-    /// `vconv_range`.
-    pub vconv_range: bool,
-    /// `draw_barriers`: `true` is `game`, `false` is `full`.
-    pub draw_barriers_game: bool,
     /// `shader_key_skip`: (offset, length) of the control bytes the shader keys hash as zeros, (0, 0) for none.
     pub shader_key_skip: (u32, u32),
-    /// The shader keys of the game's own upscaler.
-    pub upscaler_keys: &'static [&'static str],
     /// `device_api`: the NVN API (major, minor) that `nvnDeviceGetInteger` reports. `None`: by the SDK version.
     pub nvn_api: Option<(u32, u32)>,
     /// Imports that may stay 0 (`optional_imports` of `game.json`): the game never calls them, or checks them before it
@@ -138,8 +120,6 @@ impl Settings {
         fps_hold: true,
         texture_pool_mb: 0,
         fps_cvar: None,
-        present_snap: false,
-        pso_mtl4: false,
         enc_thread: true,
         rec_lock: true,
         pace_profile: "hold",
@@ -151,14 +131,7 @@ impl Settings {
         render_size: 0,
         spatial_audio: false,
         perf_boost: false,
-        tex_flush_upload: false,
-        tex_dirty_upload: false,
-        tex_dyn_slots: false,
-        render_cond: false,
-        vconv_range: false,
-        draw_barriers_game: false,
         shader_key_skip: (0, 0),
-        upscaler_keys: &[],
         nvn_api: None,
         optional_imports: &[],
     };

@@ -49,7 +49,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         display_versions: &[("799d1061182c1302e08e706b84ce76e5", "1.0.3")],
         present_display: true,
         fps_target: 60,
-        enc_thread: true,
         ..Settings::DEFAULT
     },
     GAME_TSV,

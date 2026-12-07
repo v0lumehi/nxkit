@@ -49,8 +49,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         },
         display_versions: &[("621ee66a6743d750cb91e4e5e3c94e43", "1.0.1")],
         present_display: true,
-        tex_flush_upload: true,
-        tex_dirty_upload: true,
         ..Settings::DEFAULT
     },
     GAME_TSV,

@@ -34,10 +34,6 @@ pub struct NvnSettings {
     /// Whether `NXKIT_RENDERCOND_STALE` is set. Without it the host takes `rendercond_stale` of `game.json`
     /// ([`crate::rendercond::set_title_stale`]).
     pub rendercond_stale_set: bool,
-    /// `NXKIT_RENDERCOND=3d`: a render condition leaves out draws and clears only.
-    pub rendercond_3d: bool,
-    /// `NXKIT_VERIFY_CACHE=1`: the decoder checks each cached summary against a fresh decode.
-    pub verify_cache: bool,
 }
 
 /// The live settings of the NVN front end (W35).
@@ -102,8 +98,6 @@ impl NvnSettings {
                 _ => StaleMode::SamePlace,
             },
             rendercond_stale_set: env.var("NXKIT_RENDERCOND_STALE").is_ok(),
-            rendercond_3d: env.var("NXKIT_RENDERCOND").is_ok_and(|v| v == "3d"),
-            verify_cache: env.var("NXKIT_VERIFY_CACHE").is_ok_and(|v| v == "1"),
         }
     }
 }
@@ -158,7 +152,7 @@ mod tests {
     fn the_keys_parse_as_the_reads_did() {
         let d = NvnSettings::default();
         assert_eq!(NvnLive::default().diag, Some(Vec::new()));
-        assert!(d.counters && !NvnLive::default().pace_diag && !d.rendercond_3d);
+        assert!(d.counters && !NvnLive::default().pace_diag);
         assert_eq!(d.rendercond_stale, StaleMode::SamePlace);
         let env = Env::from_pairs([
             ("NXKIT_DIAG", "health, stats"),

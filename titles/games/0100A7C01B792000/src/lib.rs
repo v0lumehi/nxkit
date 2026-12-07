@@ -48,7 +48,6 @@ const SETTINGS: Fact<Settings> = Fact::new(
         fps_target: 60,
         fps_max: 120,
         fps_cvar: Some("t.MaxFPS"),
-        tex_dyn_slots: true,
         ..Settings::DEFAULT
     },
     GAME_TSV,

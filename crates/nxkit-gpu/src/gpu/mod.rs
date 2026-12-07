@@ -317,9 +317,10 @@ impl Gpu {
         Ok(Self {
             ctx: ctx.clone(),
             guest,
-            swaps: config.shader_hub.clone().map(|h| {
-                crate::hotswap::Follower::new(h, ctx, &config.shader_dir, crate::pull::on())
-            }),
+            swaps: config
+                .shader_hub
+                .clone()
+                .map(|h| crate::hotswap::Follower::new(h, ctx, &config.shader_dir, false)),
             programs: Programs::new(ctx, config.shader_dir),
             fit_decl: [FastMap::default(), FastMap::default()],
             pool_decl: [FastMap::default(), FastMap::default()],

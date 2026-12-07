@@ -231,16 +231,10 @@ pub struct GpuEnv {
     pub native: Vec<(&'static str, NativeNet)>,
     /// `NXKIT_NATIVE_CACHE` (4): the plans that the native cache keeps.
     pub native_cache: usize,
-    /// `NXKIT_STREAM_COMMIT` (on unless `0`): the first command buffers of a frame commit early.
-    pub stream_commit: bool,
     /// `NXKIT_PIPELINE_THREADS` (above 0): the threads that compile pipelines, else from the cores.
     pub pipeline_threads: Option<usize>,
     /// `NXKIT_PIPELINE_QOS=initiated`: run background compile threads at user-initiated QoS instead of utility (E-cores).
     pub pipeline_qos_utility: bool,
-    /// `NXKIT_PIPELINE_ASYNC` (on unless `0`): pipelines compile in the background.
-    pub pipeline_async: bool,
-    /// `NXKIT_PULL=1`: vertex pulling.
-    pub pull: bool,
     /// `NXKIT_PIPELINE_CACHE` (on unless `0`): the runtime pipeline cache.
     pub pipeline_cache: bool,
     /// `NXKIT_PIPELINE_CACHE_MB` (512).
@@ -317,7 +311,6 @@ impl GpuEnv {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(4),
-            stream_commit: !matches!(env.var("NXKIT_STREAM_COMMIT").as_deref(), Ok("0")),
             pipeline_threads: env
                 .var("NXKIT_PIPELINE_THREADS")
                 .ok()
@@ -326,8 +319,6 @@ impl GpuEnv {
             pipeline_qos_utility: !env
                 .var("NXKIT_PIPELINE_QOS")
                 .is_ok_and(|v| v == "initiated"),
-            pipeline_async: on("NXKIT_PIPELINE_ASYNC"),
-            pull: env.var("NXKIT_PULL").ok().as_deref() == Some("1"),
             pipeline_cache: on("NXKIT_PIPELINE_CACHE"),
             pipeline_cache_mb: num("NXKIT_PIPELINE_CACHE_MB", 512),
             pipeline_cache_cap: env

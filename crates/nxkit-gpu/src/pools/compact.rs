@@ -23,7 +23,6 @@ fn flush_run<B: Backing>(
 
 fn find_compact_runs<B: Backing>(
     old: &[PoolEntry<B>],
-    va_base: u64,
     cfg: SlabCfg,
     max_gap: u64,
     max_buf: u64,
@@ -48,7 +47,7 @@ fn find_compact_runs<B: Backing>(
             flush_run(old, &mut runs, active.take(), idx, unpromotable);
             continue;
         };
-        if s_lo < va_base || s_hi > cfg.va_end {
+        if s_lo < cfg.va_start || s_hi > cfg.va_end {
             flush_run(old, &mut runs, active.take(), idx, unpromotable);
             continue;
         }
@@ -143,7 +142,6 @@ impl<B: Backing> PoolSet<B> {
         }
         !find_compact_runs(
             &st.current.entries,
-            self.va_base,
             cfg,
             max_gap,
             max_buf,
@@ -165,7 +163,6 @@ impl<B: Backing> PoolSet<B> {
         }
         let runs = find_compact_runs(
             &st.current.entries,
-            self.va_base,
             cfg,
             max_gap,
             max_buf,

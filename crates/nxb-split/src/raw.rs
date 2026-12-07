@@ -25,13 +25,21 @@ impl Rel {
     }
 }
 
+fn u64_in(img: &[u8], at: usize) -> Option<u64> {
+    let end = at.checked_add(8)?;
+    let b = img.get(at..end)?;
+    Some(u64::from_le_bytes([
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+    ]))
+}
+
 /// `rel_targets`: a module image's relative relocations (slot to target).
 fn rel_targets(img: &[u8]) -> R<Rel> {
     let m = u32le(img, 4)?;
     let o = (m as i64 + i64::from(u32le(img, m + 4)? as u32 as i32)) as usize;
     let mut t: HashMap<i64, u64> = HashMap::new();
     let mut o = o;
-    while o + 16 <= img.len() {
+    while o.checked_add(16).is_some_and(|e| e <= img.len()) {
         let (tag, v) = (u64le(img, o)? as i64, u64le(img, o + 8)?);
         o += 16;
         if tag == 0 {
@@ -41,8 +49,14 @@ fn rel_targets(img: &[u8]) -> R<Rel> {
     }
     let mut out = Rel::default();
     if let Some(&base) = t.get(&7) {
-        for i in (0..t.get(&8).copied().unwrap_or(0) as usize).step_by(24) {
-            let at = base as usize + i;
+        let sz = t.get(&8).copied().unwrap_or(0) as usize;
+        for i in (0..sz).step_by(24) {
+            let Some(at) = (base as usize).checked_add(i) else {
+                break;
+            };
+            if at.checked_add(24).is_none_or(|e| e > img.len()) {
+                break;
+            }
             let (off, info, add) = (u64le(img, at)?, u64le(img, at + 8)?, u64le(img, at + 16)?);
             if info & 0xffff_ffff == 0x403 {
                 out.put(off, add);
@@ -51,17 +65,27 @@ fn rel_targets(img: &[u8]) -> R<Rel> {
     }
     let mut nxt = 0u64;
     if let Some(&base) = t.get(&36) {
-        for i in (0..t.get(&35).copied().unwrap_or(0) as usize).step_by(8) {
-            let e = u64le(img, base as usize + i)?;
+        let sz = t.get(&35).copied().unwrap_or(0) as usize;
+        for i in (0..sz).step_by(8) {
+            let Some(at) = (base as usize).checked_add(i) else {
+                break;
+            };
+            let Some(e) = u64_in(img, at) else {
+                break;
+            };
             if e & 1 == 0 {
-                out.put(e, u64le(img, e as usize)?);
+                if let Some(v) = usize::try_from(e).ok().and_then(|p| u64_in(img, p)) {
+                    out.put(e, v);
+                }
                 nxt = e + 8;
                 continue;
             }
             for b in 0..63 {
                 if e >> (b + 1) & 1 == 1 {
                     let s = nxt + 8 * b;
-                    out.put(s, u64le(img, s as usize)?);
+                    if let Some(v) = usize::try_from(s).ok().and_then(|p| u64_in(img, p)) {
+                        out.put(s, v);
+                    }
                 }
             }
             nxt += 8 * 63;
@@ -178,15 +202,22 @@ pub fn raw_shaders(d: &[u8], label: &str, known: &HashSet<&[u8]>) -> R<Vec<Found
         }
     }
     for h in find_all(d, b"BNSH\0\0\0\0") {
-        skip.push((h, h + u32le(d, h + 0x1c)?));
+        if let Some(sz) = crate::prim::u32le(d, h + 0x1c) {
+            skip.push((h, h.saturating_add(sz as usize)));
+        }
     }
     let mut ctls = Vec::new();
     for c in find_all(d, &CTL_MAGIC) {
-        if c & 3 != 0 || skip.iter().any(|&(a, b)| a <= c && c < b) {
+        if c & 3 != 0 || c + 0x708 > d.len() || skip.iter().any(|&(a, b)| a <= c && c < b) {
             continue;
         }
-        let n = u32le(d, c + 0x20)?;
-        if !known.contains(d.get(c..c + n).unwrap_or(&d[c.min(d.len())..])) {
+        let Some(n) = crate::prim::u32le(d, c + 0x20) else {
+            continue;
+        };
+        let Some(ctl) = d.get(c..c + n as usize) else {
+            continue;
+        };
+        if !known.contains(ctl) {
             ctls.push(c);
         }
     }
@@ -421,5 +452,21 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].place, "main#RAW@0x4000");
         assert_eq!(found[0].code[0x40], 7);
+    }
+
+    #[test]
+    fn ignores_truncated_bnsh_eof_ctl_and_bss_relr() {
+        let mut img = empty_mod0_image(0x4000);
+        // Dynamic table at 0x50: DT_RELR=0x200, DT_RELRSZ=8 pointing into .bss (past img.len())
+        img[0x50..0x58].copy_from_slice(&36u64.to_le_bytes());
+        img[0x58..0x60].copy_from_slice(&0x200u64.to_le_bytes());
+        img[0x60..0x68].copy_from_slice(&35u64.to_le_bytes());
+        img[0x68..0x70].copy_from_slice(&8u64.to_le_bytes());
+        img[0x200..0x208].copy_from_slice(&0x9000u64.to_le_bytes());
+        // Near-EOF truncated CTL_MAGIC (< 0x708 bytes remaining) and truncated BNSH magic (< 0x20 bytes remaining)
+        img[0x3f00..0x3f04].copy_from_slice(&CTL_MAGIC);
+        img[0x3ff4..0x3ffc].copy_from_slice(b"BNSH\0\0\0\0");
+        let found = raw_shaders(&img, "main", &HashSet::new()).unwrap();
+        assert!(found.is_empty());
     }
 }

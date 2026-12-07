@@ -10,6 +10,7 @@ const MAX_MERGE_EXTRA: u64 = 14u64 << 20;
 
 #[derive(Clone, Copy)]
 pub(super) struct SlabCfg {
+    pub(super) va_start: u64,
     pub(super) va_end: u64,
     pub(super) size: u64,
 }
@@ -170,14 +171,25 @@ impl<B: Backing> PoolSet<B> {
     /// Enables aligned slab backing (e.g. 2 MiB) so pools inside `[va_base, va_base + guest_len)` share whole-slab
     /// buffers, giving contiguous `delta` mappings and full 2 MiB `gmem_map` hint coverage.
     #[must_use]
-    pub fn with_slabs(mut self, guest_len: u64, slab_size: u64) -> Self {
+    pub fn with_slabs(self, guest_len: u64, slab_size: u64) -> Self {
+        let va_base = self.va_base;
+        let va_end = va_base.saturating_add(guest_len);
+        self.with_slabs_range(va_base, va_end, slab_size)
+    }
+
+    /// Enables aligned slab backing only inside `[va_start, va_end)`. Pools outside that range fall back to
+    /// page-rounded buffers so 2 MiB slabs never span across protected boundaries such as module segments.
+    #[must_use]
+    pub fn with_slabs_range(mut self, va_start: u64, va_end: u64, slab_size: u64) -> Self {
+        let va_start = va_start.max(self.va_base);
         if slab_size >= PAGE
             && slab_size.is_power_of_two()
             && slab_size.is_multiple_of(PAGE)
-            && guest_len >= slab_size
+            && va_end >= va_start.saturating_add(slab_size)
         {
             self.slab = Some(SlabCfg {
-                va_end: self.va_base.saturating_add(guest_len),
+                va_start,
+                va_end,
                 size: slab_size,
             });
         }
@@ -318,7 +330,7 @@ impl<B: Backing> PoolSet<B> {
                     let Some(c_end) = end.checked_add(mask).map(|v| v & !mask) else {
                         continue;
                     };
-                    if c_start < self.va_base || c_end > cfg.va_end {
+                    if c_start < cfg.va_start || c_end > cfg.va_end {
                         continue;
                     }
                     let max_span = c_end
@@ -329,7 +341,7 @@ impl<B: Backing> PoolSet<B> {
                         lo,
                         hi,
                         (c_start, c_end),
-                        (self.va_base, cfg.va_end),
+                        (cfg.va_start, cfg.va_end),
                         max_span,
                     ) else {
                         continue;

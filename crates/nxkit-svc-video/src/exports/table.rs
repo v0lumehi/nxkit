@@ -88,6 +88,10 @@ pub(crate) fn table() -> Vec<Export> {
             "_ZN5movie7Decoder12GetLastErrorEv",
             get_last_error as *const () as usize,
         ),
+        Export::new(
+            "_ZN5movie12SetAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
+            set_allocator as *const () as usize,
+        ),
     ]
 }
 
@@ -105,7 +109,8 @@ mod tests {
         assert_eq!(names.len(), n);
         assert!(
             t.iter()
-                .all(|e| e.addr != 0 && e.name.starts_with("_ZN5movie7Decoder"))
+                .all(|e| e.addr != 0 && e.name.starts_with("_ZN5movie"))
         );
+        assert!(names.contains(&"_ZN5movie12SetAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_"));
     }
 }

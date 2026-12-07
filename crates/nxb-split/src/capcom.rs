@@ -3,7 +3,7 @@
 
 use crate::SplitError;
 use crate::rd::{red, sl, u16le, u32le, u64le, zlib_all};
-use crate::shaders::{CTL_MAGIC, Found, GFX_MAGIC, check, memfind, span, sph_stage};
+use crate::shaders::{CTL_MAGIC, Found, GFX_MAGIC, check, memfind, sph_stage};
 
 type R<T> = Result<T, SplitError>;
 
@@ -194,7 +194,20 @@ pub fn sdf_shaders(d: &[u8], label: &str) -> R<Vec<Found>> {
             let what = format!("{label} SDF entry {i} {st}");
             field(o, 8, &what)?;
             let (nctl, ncode) = (u32le(d, o)?, u32le(d, o + 4)?);
-            let b = span(d, o + 8, nctl + ncode, &what)?;
+            let total = nctl.checked_add(ncode);
+            let end = total
+                .and_then(|t| o.checked_add(8)?.checked_add(t))
+                .filter(|&e| e <= d.len());
+            let Some(end) = end else {
+                let preview = &d[o..d.len().min(o + 16)];
+                return red(format!(
+                    "{what}: {:#x} bytes (ctl {nctl:#x} + code {ncode:#x}, sdf v{ver} entries {n}, head {preview:02x?}) at {:#x} lie outside the {:#x} bytes there are",
+                    nctl.saturating_add(ncode),
+                    o + 8,
+                    d.len()
+                ));
+            };
+            let b = &d[o + 8..end];
             let (ctl, code) = (b[..nctl].to_vec(), b[nctl..].to_vec());
             let mut why = check(st, &ctl, &code).map(str::to_string);
             if why.is_none() && st != "cs" && sph_stage(&code) != Some(st) {

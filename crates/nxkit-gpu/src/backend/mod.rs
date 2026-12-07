@@ -77,11 +77,17 @@ struct Pending {
 pub enum GuestBuffer {
     /// One no-copy buffer over the whole guest range (`NXKIT_GPU_BUFFER=whole`). The driver wires all of it.
     Whole(Arc<GuestMemory>),
-    /// One buffer per NVN memory pool (`NXKIT_GPU_BUFFER=pools`, the default). `space` is the CPU view of the guest range, and `pins`
-    /// tells the kernel which pages lie under a buffer.
+    /// One buffer per NVN memory pool (`NXKIT_GPU_BUFFER=pools`, the default). `space` is the CPU view of the guest range,
+    /// `slab_start` is the lowest host address eligible for 2 MiB slab merging, `no_gpu_ranges` lists host `[start, end)`
+    /// intervals (such as file-mapped `Prot::Exec` module segments) that pools must not overlap, and `pins` tells the
+    /// kernel which pages lie under a buffer.
     Pools {
         /// The guest range, with no buffer.
         space: GuestSpace,
+        /// Host address below which 2 MiB slab merging is disabled (e.g. `layout.tls.start`).
+        slab_start: u64,
+        /// Page-rounded host `[start, end)` ranges excluded from GPU pool buffers (e.g. file-mapped code segments).
+        no_gpu_ranges: Vec<(u64, u64)>,
         /// The kernel's pinned set.
         pins: Arc<dyn crate::pools::PagePins>,
     },
@@ -94,6 +100,8 @@ pub struct GpuBackend {
     /// The NVN memory pools. It has a lock of its own, so a registration never waits for an encode. `flush_frame`
     /// takes the snapshot of a frame from it.
     pools: GuestPoolSet,
+    /// Host `[start, end)` ranges that must not be wrapped in GPU pool buffers (file-mapped `Prot::Exec` code).
+    no_gpu_ranges: Vec<(u64, u64)>,
     /// The encoder state. Take it with [`GpuBackend::lock_gpu`], which applies the queued pool ops first.
     gpu: Mutex<Gpu>,
     /// The pool calls that found `gpu` taken (`poolops`). A pool call never waits for an encode.
@@ -184,17 +192,24 @@ impl GpuBackend {
         settings: &GpuSettings,
     ) -> nxkit_metal::Result<Arc<Self>> {
         let is_whole = matches!(&guest, GuestBuffer::Whole(_));
-        let (space, pools) = match guest {
-            GuestBuffer::Whole(guest) => {
-                (GuestSpace::over(&guest)?, crate::guestpools::whole(&guest))
-            }
-            GuestBuffer::Pools { space, pins } => {
-                let pools = crate::guestpools::per_pool(ctx, &space, pins);
+        let (space, pools, no_gpu_ranges) = match guest {
+            GuestBuffer::Whole(guest) => (
+                GuestSpace::over(&guest)?,
+                crate::guestpools::whole(&guest),
+                Vec::new(),
+            ),
+            GuestBuffer::Pools {
+                space,
+                slab_start,
+                no_gpu_ranges,
+                pins,
+            } => {
+                let pools = crate::guestpools::per_pool(ctx, &space, slab_start, pins);
                 eprintln!(
                     "nxkit-gpu: one GPU buffer per memory pool (NXKIT_GPU_BUFFER=pools) over {} MiB of guest range",
                     space.len() >> 20
                 );
-                (space, pools)
+                (space, pools, no_gpu_ranges)
             }
         };
         let events = events::EventSignals::new(space.clone());
@@ -225,6 +240,7 @@ impl GpuBackend {
                 ctx: ctx.clone(),
                 guest: space,
                 pools,
+                no_gpu_ranges,
                 gpu: Mutex::new(gpu),
                 pool_ops: poolops::PoolOps::default(),
                 pool_hint,

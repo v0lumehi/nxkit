@@ -231,10 +231,15 @@ pub(crate) fn analyse(rw: &Rw, scan: &Scan) -> R<Analysis> {
                     tgt = an.jump_zero_extended(&insl, j)?;
                 }
                 let Some(t) = tgt else {
+                    let ctx: Vec<String> = insl[j.saturating_sub(12)..=j]
+                        .iter()
+                        .map(|x| format!("{:#x}: {} {}", x.addr, x.mn, x.op_str()))
+                        .collect();
                     return fail(format!(
-                        "jump table at {:#x} in function {} ({fa:#x}..{fb:#x}): no bounds check guards the dispatch",
+                        "jump table at {:#x} in function {} ({fa:#x}..{fb:#x}): no bounds check guards the dispatch [{}]",
                         ins.addr,
-                        rw.function_name(fa)
+                        rw.function_name(fa),
+                        ctx.join("; ")
                     ));
                 };
                 tm.insert(ins.addr as i64, t.clone());

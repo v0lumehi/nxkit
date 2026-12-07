@@ -23,6 +23,29 @@ impl Backend for GpuBackend {
         map.host_address(gpu_addr, pool.len).map_err(fail)?;
         // A pool of no bytes holds no address. The encoder still hears of it, as before.
         if pool.len > 0 {
+            let page_mask = nxkit_metal::PAGE_SIZE - 1;
+            let p_start = pool.host & !page_mask;
+            let p_end = pool
+                .host
+                .checked_add(pool.len)
+                .and_then(|e| e.checked_add(page_mask))
+                .map(|e| e & !page_mask)
+                .ok_or_else(|| {
+                    fail(format_args!(
+                        "bad pool range {:#x}+{:#x}",
+                        pool.host, pool.len
+                    ))
+                })?;
+            if self
+                .no_gpu_ranges
+                .iter()
+                .any(|&(s, e)| p_start < e && p_end > s)
+            {
+                return Err(fail(format_args!(
+                    "range {:#x}+{:#x} overlaps file-mapped module code",
+                    pool.host, pool.len
+                )));
+            }
             self.pools
                 .register(gpu_addr, pool.len, pool.flags)
                 .map_err(|e| fail(format_args!("bad pool range {:#x}+{:#x}", e.start, e.len)))?;

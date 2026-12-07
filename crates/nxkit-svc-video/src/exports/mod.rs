@@ -518,6 +518,10 @@ extern "C" fn get_last_error(_this: u64) -> u32 {
     0
 }
 
+/// Implements `movie::SetAllocator(AllocateFunction, FreeFunction, ReallocateFunction, void*)`. Host-backed video
+/// decoding allocates through the host allocator rather than guest hooks, so this is a no-op.
+extern "C" fn set_allocator(_alloc: u64, _free: u64, _realloc: u64, _user: u64) {}
+
 mod table;
 
 pub(crate) use table::table;

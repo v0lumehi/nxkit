@@ -43,14 +43,17 @@ pub(crate) fn whole(guest: &Arc<GuestMemory>) -> GuestPoolSet {
 }
 
 /// The set of the per-pool mode over the guest range that starts at the host address `host_base`: every registered pool
-/// gets a no-copy buffer of its own over its pages rounded out to [`crate::pools::PAGE`]. The buffers join the residency
-/// set without a commit. The encoder commits once per frame before it submits, so a new pool is resident before the GPU
-/// work that uses it. `pins` tells the kernel which pages lie under a buffer (`nxkit_hos::pinned`).
+/// gets a no-copy buffer of its own over its pages rounded out to [`crate::pools::PAGE`]. Pools at or above `slab_start`
+/// (typically `layout.tls.start`, aligned up to 2 MiB) may share 2 MiB slab buffers; pools below it (such as writable
+/// module data/BSS) keep individual page-rounded buffers so slabs never cross into file-mapped module segments.
+/// `pins` tells the kernel which pages lie under a buffer (`nxkit_hos::pinned`).
 pub(crate) fn per_pool(
     ctx: &Context,
     space: &nxkit_metal::GuestSpace,
+    slab_start: u64,
     pins: Arc<dyn PagePins>,
 ) -> GuestPoolSet {
+    const SLAB: u64 = 2u64 << 20;
     let (ctx, space2) = (ctx.clone(), space.clone());
     let maker = move |host_start: u64, len: u64| -> Result<Arc<GuestMemory>, String> {
         space2
@@ -58,5 +61,11 @@ pub(crate) fn per_pool(
             .map(Arc::new)
             .map_err(|e| e.to_string())
     };
-    PoolSet::new(GUEST_VA_BASE, space.host_base(), maker, pins).with_slabs(space.len(), 2u64 << 20)
+    let off = slab_start.saturating_sub(space.host_base());
+    let slab_va_start = (GUEST_VA_BASE + off + (SLAB - 1)) & !(SLAB - 1);
+    PoolSet::new(GUEST_VA_BASE, space.host_base(), maker, pins).with_slabs_range(
+        slab_va_start,
+        GUEST_VA_BASE + space.len(),
+        SLAB,
+    )
 }

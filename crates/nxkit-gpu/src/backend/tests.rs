@@ -293,3 +293,44 @@ fn the_depth_mode_of_the_device_reaches_the_pipelines() {
     backend.device_modes(false, false);
     assert!(!backend.lock_gpu().depth_zero_to_one());
 }
+
+#[test]
+fn pools_mode_allows_module_data_below_slab_start_and_rejects_exec_overlap() {
+    let Ok(ctx) = Context::system_default() else {
+        return;
+    };
+    let space = GuestSpace::sparse(8 << 20).unwrap();
+    let base = space.host_base();
+    let exec_range = (base, base + 0x10_0000);
+    let data_pool = base + 0x10_4000;
+    let slab_start = base + 0x20_0000;
+    let backend = GpuBackend::with_guest(
+        &ctx,
+        GuestBuffer::Pools {
+            space,
+            slab_start,
+            no_gpu_ranges: vec![exec_range],
+            pins: Arc::new(crate::guestpools::NoPins),
+        },
+        &GpuSettings::default(),
+    )
+    .unwrap();
+    // Module .data/.bss below `slab_start` registers with an exact 16 KiB buffer.
+    backend
+        .register_pool(PoolInfo {
+            host: data_pool,
+            len: 0x4000,
+            flags: 0,
+        })
+        .unwrap();
+    let snap = backend.pools.current();
+    let loc = snap.resolve(GUEST_VA_BASE + (data_pool - base), 4).unwrap();
+    assert_eq!(snap.entries()[loc.pool as usize].buf.len(), 0x4000);
+    // File-mapped `Prot::Exec` module code is rejected.
+    let err = backend.register_pool(PoolInfo {
+        host: base + 0x4000,
+        len: 0x4000,
+        flags: 0,
+    });
+    assert!(err.is_err());
+}

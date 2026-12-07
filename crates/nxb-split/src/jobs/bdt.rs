@@ -21,7 +21,21 @@ fn entries(index: &dyn Src, rel: &str) -> R<Vec<Entry>> {
     if d.get(..5) != Some(&[b'B', b'H', b'D', b'5', 0xff][..]) {
         return red(format!("{rel}: not a little-endian BHD5 index"));
     }
-    let (nb, tab) = (u32le(&d, 0x10)?, u64le(&d, 0x18)? as usize);
+    if d.len() < 0x20 {
+        return red(format!("{rel}: BHD5 header too short ({} bytes)", d.len()));
+    }
+    let (ver, nb, tab) = (u32le(&d, 4)?, u32le(&d, 0x10)?, u64le(&d, 0x18)? as usize);
+    let table_len = nb.checked_mul(16).ok_or_else(|| {
+        SplitError::Red(format!(
+            "{rel}: BHD5 bucket count overflow (ver {ver}, buckets {nb})"
+        ))
+    })?;
+    if tab.checked_add(table_len).is_none_or(|e| e > d.len()) {
+        return red(format!(
+            "{rel}: BHD5 bucket table {tab:#x}+{table_len:#x} (ver {ver}, buckets {nb}) exceeds {} bytes",
+            d.len()
+        ));
+    }
     let mut out = Vec::new();
     for i in 0..nb {
         let (n, at) = (

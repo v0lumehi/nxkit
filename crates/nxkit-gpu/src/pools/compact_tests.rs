@@ -182,3 +182,28 @@ fn chunk_index_matches_linear_scan_across_boundaries() {
         assert_eq!(got, expected, "mismatch at va={va:#x}");
     }
 }
+
+#[test]
+fn with_slabs_range_keeps_lower_pools_page_rounded_and_uncompacted() {
+    let set = PoolSet::new(VA, HOST, |_, _| Ok(Dummy), Arc::new(TestPins)).with_slabs_range(
+        VA + 2 * SLAB,
+        VA + 16 * SLAB,
+        SLAB,
+    );
+    // Below slab_start (e.g. module writable .data/.bss): exact 16 KiB buffer, never 2 MiB slab.
+    set.register(VA + K16, K16, 0).unwrap();
+    set.register(VA + SLAB + K16, K16, 0).unwrap();
+    // Above slab_start: uses 2 MiB slabs and compacts into a single 4 MiB arena.
+    set.register(VA + 2 * SLAB + K16, K16, 0).unwrap();
+    set.register(VA + 3 * SLAB + K16, K16, 0).unwrap();
+    assert_eq!(set.compact(0, 1024 << 20, 1024 << 20), 1);
+    let snap = set.current();
+    assert_eq!(snap.entries()[0].buf.va_start(), VA + K16);
+    assert_eq!(snap.entries()[0].buf.len(), K16);
+    assert_eq!(snap.entries()[1].buf.va_start(), VA + SLAB + K16);
+    assert_eq!(snap.entries()[1].buf.len(), K16);
+    assert!(!Arc::ptr_eq(&snap.entries()[0].buf, &snap.entries()[1].buf));
+    assert_eq!(snap.entries()[2].buf.va_start(), VA + 2 * SLAB);
+    assert_eq!(snap.entries()[2].buf.len(), 2 * SLAB);
+    assert!(Arc::ptr_eq(&snap.entries()[2].buf, &snap.entries()[3].buf));
+}

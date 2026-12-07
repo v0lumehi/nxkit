@@ -155,11 +155,29 @@ pub fn run(opts: &Options) -> Result<()> {
 
     // The GPU buffer comes first, while no page of the reservation is `PROT_NONE` (Metal refuses such a range).
     let ctx = Context::system_default().map_err(|e| HostError::App(format!("Metal: {e}")))?;
+    let page_mask = crate::layout::PAGE - 1;
+    let no_gpu_ranges: Vec<(u64, u64)> = placed
+        .game
+        .modules
+        .iter()
+        .flat_map(|m| {
+            m.segments
+                .iter()
+                .filter(|s| s.prot == crate::module::Prot::Exec)
+                .map(move |s| {
+                    let start = m.segment_addr(s);
+                    let end = start.saturating_add(s.size).saturating_add(page_mask) & !page_mask;
+                    (start & !page_mask, end)
+                })
+        })
+        .collect();
     // `NXKIT_GPU_BUFFER=pools`: no buffer over the whole range. Each NVN memory pool gets its own, and only its pages
-    // are wired and pinned. Otherwise one buffer over the whole range, wired in full and pinned for the run.
+    // are wired and pinned. Writable module data/BSS pools stay page-rounded; 2 MiB slabs start at `gpu_range().start`.
     let guest_buffer = if run.gpu.gpu_buffer_pools {
         nxkit_gpu::GuestBuffer::Pools {
             space: mem.gpu_space()?,
+            slab_start: mem.gpu_range().start,
+            no_gpu_ranges,
             pins: Arc::new(crate::memory::KernelPins),
         }
     } else {

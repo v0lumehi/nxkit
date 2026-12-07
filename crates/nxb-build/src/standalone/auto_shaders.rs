@@ -213,12 +213,14 @@ fn scan_modules(modules: &[(String, Vec<u8>)], profile: &shaders::Profile) -> Re
         let mut found = Vec::new();
         let mut variations = shaders::BahsVar::new();
         shaders::scan_blob(&image, name, &mut found, &mut variations, 0)
-            .map_err(|e| e.to_string())?;
-        found
-            .extend(nxb_split::misc::main_extras(&image, name, &found).map_err(|e| e.to_string())?);
+            .map_err(|e| format!("{name}: {e}"))?;
+        found.extend(
+            nxb_split::misc::main_extras(&image, name, &found)
+                .map_err(|e| format!("{name}: {e}"))?,
+        );
         let pairs = shaders::var_pairs(profile, &found, &variations);
         results.push(records::FileResult {
-            keys: records::uniq(profile, found, true).map_err(|e| e.to_string())?,
+            keys: records::uniq(profile, found, true).map_err(|e| format!("{name}: {e}"))?,
             pairs,
             ..Default::default()
         });

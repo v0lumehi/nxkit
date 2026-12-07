@@ -150,7 +150,7 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
             GuestSpace::sparse(dump.guest_len).map_err(|e| format!("sparse guest space: {e}"))?;
         write_guest_chunks(&space, &dump.chunks)?;
 
-        let pool_set = per_pool(&ctx, &space, Arc::new(NoPins));
+        let pool_set = per_pool(&ctx, &space, space.host_base(), Arc::new(NoPins));
         for (i, &(addr, len, flags)) in dump.pools.iter().enumerate() {
             if len > 0 {
                 let _ = pool_set.register(addr, len, flags);

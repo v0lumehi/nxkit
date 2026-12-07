@@ -58,9 +58,11 @@ impl GuestMemory {
         self.res.as_gpu_memory(ctx, r.start, r.len)
     }
 
-    /// The CPU view of [`GuestMemory::gpu_range`] without a buffer, for the per-pool mode (`NXKIT_GPU_BUFFER=pools`).
+    /// The CPU view of all guest memory (`layout.all`, including writable module data/BSS) without a Metal buffer, for
+    /// the per-pool mode (`NXKIT_GPU_BUFFER=pools`). Individual NVN memory pools get their own no-copy Metal buffers;
+    /// file-mapped `Prot::Exec` module segments remain excluded by `no_gpu_ranges`.
     pub fn gpu_space(&self) -> Result<nxkit_metal::GuestSpace> {
-        let r = self.gpu_range();
+        let r = self.layout.all;
         self.res.as_guest_space(r.start, r.len)
     }
 

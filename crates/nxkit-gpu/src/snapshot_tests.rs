@@ -481,7 +481,10 @@ fn capture_into_uses_pass_plan_reads_and_writes_when_plan_is_nonempty() {
     let t3 = table.create(desc, GpuAddr::new(0x2_0000).unwrap()).unwrap();
 
     let mut frame = Frame::new();
-    let r1 = Span { start: frame.lists.len() as u32, len: 1 };
+    let r1 = Span {
+        start: frame.lists.len() as u32,
+        len: 1,
+    };
     frame.lists.push(t2);
     let mut rt = RtSet::default();
     rt.color[0] = Some(t1);
@@ -494,9 +497,15 @@ fn capture_into_uses_pass_plan_reads_and_writes_when_plan_is_nonempty() {
         },
         reads: r1,
     });
-    let r2 = Span { start: frame.lists.len() as u32, len: 1 };
+    let r2 = Span {
+        start: frame.lists.len() as u32,
+        len: 1,
+    };
     frame.lists.push(t3);
-    let w1 = Span { start: frame.lists.len() as u32, len: 1 };
+    let w1 = Span {
+        start: frame.lists.len() as u32,
+        len: 1,
+    };
     frame.lists.push(t1);
     frame.cmds.push(Cmd::Dispatch {
         reads: r2,

@@ -309,7 +309,7 @@ the sizes decide.
   of live pool buffers stay. A shrink over a live pool is the game's bug. Over a finalized pool whose buffer an ICB
   still holds, the pages come back when the ICB goes.
 - `MapSharedMemory` (`shared.rs:81`) keeps its log. `UnmapSharedMemory` drops its view as today.
-- `NXKIT_GUEST_KEEP=0` still turns pinning off. `NXKIT_GUEST_WIRE=1` applies in whole mode only.
+- `NXKIT_GUEST_KEEP=0` still turns pinning off in whole mode.
 
 ### B.7 `GuestMemory::allocate` and other users
 

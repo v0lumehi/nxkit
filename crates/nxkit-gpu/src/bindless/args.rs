@@ -475,13 +475,9 @@ fn build_args_in(
                         .iter()
                         .find(|s| s.stage == inp.stage && s.slot == b.reg)
                 };
-                sbuf_word(
-                    env.guest_pools,
-                    bound,
-                    b.rw,
-                    env.statics.1,
-                    &mut |bytes| sink.put_shared(bytes),
-                )?
+                sbuf_word(env.guest_pools, bound, b.rw, env.statics.1, &mut |bytes| {
+                    sink.put_shared(bytes)
+                })?
             }
             BindKind::Img => {
                 note_n(Reason::BindImg, 1);

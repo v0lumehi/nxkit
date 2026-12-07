@@ -48,10 +48,6 @@ pub struct ArchiveConfig {
     pub open_shards: usize,
     /// Collect every pipeline that the cache builds, so `save_archive` can write them.
     pub collect: bool,
-    /// Compile the unspecialized pipeline of a pair of functions that the archive lacks, once, and make every
-    /// pipeline of the pair whose state allows it by specializing that one (`cache::specialize`). Off: such a pair
-    /// compiles each of its states from the functions.
-    pub compile_bases: bool,
     /// Never specialize: look up the exact pipeline in the archive, else compile it from the functions.
     pub exact_only: bool,
     /// Archives that the host wrote in earlier runs (the runtime cache): extra lookup archives for every compile of the
@@ -179,8 +175,6 @@ pub struct PipelineCache {
     /// Metal's capture layer is on: the compiles get no lookup archives (see `new`).
     capture_layer: bool,
     loaded_archive: bool,
-    /// [`ArchiveConfig::compile_bases`].
-    compile_bases: bool,
     /// [`ArchiveConfig::exact_only`].
     exact_only: bool,
     /// The archive of `load`, asked first for a render pipeline.
@@ -262,7 +256,6 @@ impl PipelineCache {
             captured: AtomicU64::new(0),
             options,
             loaded_archive,
-            compile_bases: archive.compile_bases,
             exact_only: archive.exact_only,
             archive: archive_obj,
             _archive_bytes: archive_bytes,
@@ -386,10 +379,9 @@ impl PipelineCache {
     /// first for the exact pipeline of this descriptor: the exact shards of the pair, which hold the states a title
     /// recorded fully specialized, and the runtime archives of earlier runs. Then the unspecialized pipeline of the
     /// pair, specialized to the draw's colour state when the rest of the state is the one the build archived, then the
-    /// exact state in the base archive. Only when all miss does Metal compile the functions (with
-    /// [`ArchiveConfig::compile_bases`] the unspecialized pipeline of a pair the archive lacks is compiled once and
-    /// specialized instead). A description with [`RenderPipelineDesc::persist`] skips the specialization: it is
-    /// compiled, which the serializer captures for the runtime archive.
+    /// exact state in the base archive. Only when all miss does Metal compile the functions. A description with
+    /// [`RenderPipelineDesc::persist`] skips the specialization: it is compiled, which the serializer captures for the
+    /// runtime archive.
     pub fn render_traced(
         &self,
         key: u64,

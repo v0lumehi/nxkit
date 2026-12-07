@@ -69,23 +69,11 @@ impl GuestMemory {
     /// The GPU driver wires every page of the buffer while it is resident and keeps using those pages, so a host call
     /// that puts other pages under the range leaves the GPU on stale ones (measured 2026-11-09). `NXKIT_GUEST_KEEP`
     /// (on unless `0`) pins the range in the kernel (`nxkit_hos::pinned`): there `MapMemory` copies, and giving memory
-    /// back zeroes it in place. `NXKIT_GUEST_WIRE=1` also wires the range with `mlock`, so macOS never compresses guest
-    /// pages when the driver lets go of them for a while. It takes the whole range in RAM at once.
+    /// back zeroes it in place.
     pub fn keep_gpu_pages(&self, env: &crate::hostenv::HostEnv) {
         let r = self.gpu_range();
         if env.guest_keep {
             nxkit_hos::pinned::set(r.start, r.end());
-        }
-        if env.guest_wire {
-            let t0 = std::time::Instant::now();
-            match self.res.lock(r.start, r.len) {
-                Ok(()) => eprintln!(
-                    "nxkit-host: the GPU range is wired ({} MiB, {} ms)",
-                    r.len >> 20,
-                    t0.elapsed().as_millis()
-                ),
-                Err(e) => eprintln!("nxkit-host: the GPU range is not wired: {e}"),
-            }
         }
     }
 

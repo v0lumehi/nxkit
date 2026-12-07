@@ -156,6 +156,7 @@ impl Pool {
 
     /// A third pool for parallel work nested inside [`Pool::side`] (`upload || plan` in prefix), forming a strict DAG.
     pub fn aux() -> &'static Pool {
+        // W26: process-wide secondary worker pool; shared across instances to avoid thread proliferation.
         static AUX: std::sync::OnceLock<Pool> = std::sync::OnceLock::new();
         AUX.get_or_init(|| Pool::new("nxkit-aux"))
     }

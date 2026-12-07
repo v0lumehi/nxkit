@@ -282,8 +282,7 @@ mod tests {
         assert!(!uses2[&id2].format_view);
 
         // Frame 3 (desc_epoch changes and slot 20 now reinterprets format): rescans and picks up id2.
-        view.slots.get_mut(&20).unwrap().header =
-            Tic::for_texture(&desc, addr2, reinterp).unwrap();
+        view.slots.get_mut(&20).unwrap().header = Tic::for_texture(&desc, addr2, reinterp).unwrap();
         view.desc_epoch = 101;
         view.slot_lookups.store(0, Ordering::Relaxed);
         let mut uses3 = FastMap::default();

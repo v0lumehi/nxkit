@@ -5,8 +5,7 @@ use std::sync::Arc;
 use nxkit_nvn::ext::{DrawKind, Ext, ExtCode, Setting, StateKind};
 use nxkit_nvn::mem::GuestMem;
 
-use super::cache::{self, sc};
-use super::objects::{self, Blends, StencilValues, write_masks};
+use super::objects::{self, write_masks};
 use super::programs::Kind;
 use super::{
     ATTRIBUTES, MAX_COLOR, MESH, MESH_TEXTURES, STREAMS, State, TASK, UBOS, Walker, empty_draw,

@@ -137,7 +137,6 @@ fn run_inner(args: &[String]) -> Result<(), String> {
         archive,
         archive_shards,
         open_shards: run_settings.host.shard_lru,
-        compile_bases: run_settings.gpu_bases,
         exact_only: !run_settings.gpu_specialize,
         runtime_cache: crate::pipecache::folder(&game.root, &run_settings.host),
         build_id: crate::pipecache::build_id(&game.root),

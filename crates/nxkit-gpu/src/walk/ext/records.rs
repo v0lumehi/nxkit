@@ -1,8 +1,6 @@
 //! The records that set state: the extension dispatch, state objects, vertex states and settings.
 
-use super::copy::{
-    buffer_copy_detail, buffer_fill_detail, clear_detail, copy_detail, faces, stride,
-};
+use super::copy::{buffer_copy_detail, buffer_fill_detail, clear_detail, copy_detail, stride};
 use super::*;
 
 /// The size of a `Dispatch` record: the direct group counts (arg 0), or the guest GPU address of the counts of an
@@ -58,21 +56,17 @@ impl Walker {
                 for (s, p) in st.program.iter_mut().enumerate() {
                     if bits >> s & 1 != 0 {
                         *p = program;
-                        self.track.write(cache::program_bit(s));
                     }
                 }
                 for (bit, s) in MESH_STAGE_BITS {
                     if bits >> bit & 1 != 0 {
                         st.program[s] = program;
-                        self.track.write(cache::program_bit(s));
                     }
                 }
             }
             ExtCode::VertexBuffer => {
                 if let Some(v) = st.vertex_buffer.get_mut(usize::from(x.arg)) {
                     *v = (x.word64(0), x.word64(2));
-                    self.track
-                        .write(cache::vertex_buffer_bit(usize::from(x.arg)));
                 }
             }
             ExtCode::UniformBuffer => {
@@ -83,7 +77,6 @@ impl Walker {
                         slot,
                         (x.word64(0), x.word64(2).min(u64::from(u32::MAX)) as u32),
                     );
-                    self.track.write(cache::ubo_bit(stage, slot));
                 }
             }
             ExtCode::StorageBuffer => {
@@ -94,17 +87,14 @@ impl Walker {
                         slot,
                         (x.word64(0), x.word64(2).min(u64::from(u32::MAX)) as u32),
                     );
-                    self.track.write(cache::sbo_bit(stage, slot));
                 }
             }
             ExtCode::Viewport if x.arg == 0 => {
                 st.viewport = [f(x, 0), f(x, 1), f(x, 2), f(x, 3)];
-                self.track.write(cache::scalar_bit(sc::VIEWPORT));
             }
             // Only viewport 0 is kept, as with the viewport, depth range and scissor: the draws use one viewport.
             ExtCode::ViewportSwizzle if x.arg == 0 => {
                 st.viewport_swizzle = [x.word(0), x.word(1), x.word(2), x.word(3)];
-                self.track.write(cache::scalar_bit(sc::VIEWPORT_SWIZZLE));
                 if !super::super::origin::supported(st.viewport_swizzle) {
                     static SHOWN: std::sync::atomic::AtomicBool =
                         std::sync::atomic::AtomicBool::new(false);
@@ -118,7 +108,6 @@ impl Walker {
             }
             ExtCode::DepthRange if x.arg == 0 => {
                 st.depth_range = [f(x, 0), f(x, 1)];
-                self.track.write(cache::scalar_bit(sc::DEPTH_RANGE));
             }
             ExtCode::Scissor if x.arg == 0 => {
                 let v = |i: usize| x.word(i) as i32;
@@ -128,17 +117,12 @@ impl Walker {
                     v(2).max(0) as u32,
                     v(3).max(0) as u32,
                 ]);
-                self.track.write(cache::scalar_bit(sc::SCISSOR));
             }
-            // The template cache does not follow the separate tables, so a recording that binds one is not a
-            // template, as for an image bind.
             ExtCode::SeparateTexture => {
                 st.set_separate_texture(usize::from(x.arg), x.word64(0));
-                self.track.truncated();
             }
             ExtCode::SeparateSampler => {
                 st.set_separate_sampler(usize::from(x.arg), x.word(0));
-                self.track.truncated();
             }
             ExtCode::State => self.state_object(st, x),
             ExtCode::TargetView if crate::diag("target") => {
@@ -162,7 +146,6 @@ impl Walker {
             ExtCode::CopyBufferToTexture
             | ExtCode::CopyTextureToBuffer
             | ExtCode::CopyTextureToTexture => {
-                self.track.read(&cache::COPY_READS);
                 self.out.copies.push(copy_detail(st, x));
             }
             // Push constants: the first word is the byte offset, then `arg >> 1` bytes; bit 0 of `arg` is compute.
@@ -212,7 +195,6 @@ impl Walker {
                             );
                         }
                     }
-                    self.track.read_bit(cache::scalar_bit(sc::SCISSOR));
                     self.out.clears.push(ClearDetail {
                         color: [c(0), c(1), c(2), c(3)],
                         scissor: st.scissor,
@@ -236,7 +218,6 @@ impl Walker {
                         );
                     }
                 }
-                self.track.read_bit(cache::scalar_bit(sc::SCISSOR));
                 self.out.clears.push(ClearDetail {
                     depth: f(x, 0),
                     stencil: x.word(2),
@@ -247,14 +228,12 @@ impl Walker {
                 });
             }
             // The capture into it is not run (`walk::feedback`): the walker keeps the ranges that a capture writes, so
-            // that their readers are left out. A recording with these records is no template: the walk of each submit
-            // must see them.
+            // that their readers are left out.
             ExtCode::TransformFeedbackBuffer => {
                 if self.prewalking {
                     self.prewalk_aborted = true;
                     return;
                 }
-                self.track.truncated();
                 self.feedback.bind(x.arg, x.word64(0), x.word64(2));
             }
             ExtCode::TransformFeedback => {
@@ -262,7 +241,6 @@ impl Walker {
                     self.prewalk_aborted = true;
                     return;
                 }
-                self.track.truncated();
                 // An end or a pause saves the state after the last capture draw.
                 if let Some(ctl) = self.feedback.control(x.arg, x.word64(0))
                     && let Some(last) = self.out.draws.last_mut()
@@ -275,8 +253,6 @@ impl Walker {
                 let t = self.prof.start();
                 let d = self.draw(&*mem, st, x);
                 self.prof.lap(&self.prof.detail_ns, t);
-                self.track
-                    .patches_of(&d.textures, self.out.draws.len(), false);
                 let t = self.prof.start();
                 self.prof.draw_built(&d);
                 self.out.push_draw(Arc::new(d));
@@ -286,8 +262,6 @@ impl Walker {
                 let t = self.prof.start();
                 let d = self.dispatch(&*mem, st, dispatch_size(x));
                 self.prof.lap(&self.prof.detail_ns, t);
-                self.track
-                    .patches_of(&d.textures, self.out.dispatches.len(), true);
                 self.out.push_dispatch(d);
             }
             _ => {}
@@ -300,30 +274,12 @@ impl Walker {
         };
         let w = x.words();
         match kind {
-            StateKind::Blend => {
-                st.blends.set_blend(w);
-                self.track.write(cache::blend_bit(Blends::target(w)));
-            }
-            StateKind::Color => {
-                st.blends.set_color(w);
-                self.track.write(cache::scalar_bit(sc::BLEND_ENABLE));
-            }
-            StateKind::ChannelMask => {
-                st.masks = write_masks(w);
-                self.track.write(cache::scalar_bit(sc::MASKS));
-            }
-            StateKind::Multisample => {
-                st.raster.set_multisample(w);
-                self.track.write(cache::scalar_bit(sc::MULTISAMPLE));
-            }
-            StateKind::Polygon => {
-                st.raster.set_polygon(w);
-                self.track.write(cache::scalar_bit(sc::POLYGON));
-            }
-            StateKind::DepthStencil => {
-                st.depth_stencil = [x.word(0), x.word(1)];
-                self.track.write(cache::scalar_bit(sc::DEPTH_STENCIL));
-            }
+            StateKind::Blend => st.blends.set_blend(w),
+            StateKind::Color => st.blends.set_color(w),
+            StateKind::ChannelMask => st.masks = write_masks(w),
+            StateKind::Multisample => st.raster.set_multisample(w),
+            StateKind::Polygon => st.raster.set_polygon(w),
+            StateKind::DepthStencil => st.depth_stencil = [x.word(0), x.word(1)],
         }
     }
 
@@ -336,45 +292,33 @@ impl Walker {
                 if at < ATTRIBUTES {
                     let (format, offset, stream) = objects::attribute(x.word(2 + i));
                     st.set_attribute(at, (format != 0).then_some((format, offset, stream)));
-                    self.track.write(cache::attribute_bit(at));
                 }
             } else if let Some(slot) = st.stream.get_mut(at) {
                 *slot = (x.word(2 + 2 * i), x.word(3 + 2 * i));
-                self.track.write(cache::stream_bit(at));
             }
         }
     }
 
     pub(super) fn setting(&mut self, st: &mut State, x: &Ext) {
         let kind = x.arg;
-        let mut set = |group: usize| self.track.write(cache::scalar_bit(group));
         if kind == Setting::BlendColor as u16 {
             st.blend_color = [f(x, 0), f(x, 1), f(x, 2), f(x, 3)];
-            set(sc::BLEND_COLOR);
         } else if kind == Setting::StencilValueMask as u16 {
             st.stencil.set_read(x.word(0), x.word(1));
-            faces(x.word(0), sc::STENCIL_READ, &mut set);
         } else if kind == Setting::StencilMask as u16 {
             st.stencil.set_write(x.word(0), x.word(1));
-            faces(x.word(0), sc::STENCIL_WRITE, &mut set);
         } else if kind == Setting::StencilRef as u16 {
             st.stencil.set_ref(x.word(0), x.word(1));
-            faces(x.word(0), sc::STENCIL_REF, &mut set);
         } else if kind == Setting::PolygonOffsetClamp as u16 {
             st.raster.offset = [f(x, 0), f(x, 1), f(x, 2)];
-            set(sc::OFFSET);
         } else if kind == Setting::CopyRowStride as u16 {
             st.copy_strides[0] = stride(x);
-            set(sc::STRIDE_ROW);
         } else if kind == Setting::CopyImageStride as u16 {
             st.copy_strides[1] = stride(x);
-            set(sc::STRIDE_IMAGE);
         } else if kind == Setting::DepthClamp as u16 {
             st.raster.clamp = x.word(0) != 0;
-            set(sc::CLAMP);
         } else if kind == Setting::RasterizerDiscard as u16 {
             st.raster.discard = x.word(0) != 0;
-            set(sc::DISCARD);
         }
     }
 }

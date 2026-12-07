@@ -5,12 +5,13 @@
 //! depth/derivative/conversion inputs, epilogue (post-loop & `floor`/`fract`/
 //! `trunc`/`ceil`) chains, non-bitcast descriptor loads, and true bitcasts in FP32.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use super::frag_fp16_rewrite;
 use super::frag_fp16_scan::{
     collect_v_idents, find_as_type_calls, has_helper_fn_call, has_ident_call, is_ident_byte,
     is_v_ident, parse_float_decl, parse_half_decl, parse_temp_vec_def, parse_v_assign,
+    propagate_bounded, propagate_directed, propagate_until_clamped, scan_as_type_int_vars,
     scan_float_lits, scan_t_idents, scan_v_idents, split_top_level_commas,
 };
 
@@ -121,10 +122,7 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                 collect_v_idents(inner, &mut seeds_copy);
             }
         }
-        if s.contains("as_type<half")
-            || s.contains("simd_shuffle")
-            || has_helper_fn_call(s)
-        {
+        if s.contains("as_type<half") || s.contains("simd_shuffle") || has_helper_fn_call(s) {
             scan_v_idents(s, |v| {
                 if is_float_var(v) {
                     true_bitcast_pin.insert(v);
@@ -214,16 +212,20 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
             let is_cube = !cube_texs.is_empty() && cube_texs.iter().any(|ct| rhs_uses_tex(rhs, ct));
             scan_t_idents(rhs, |tn| {
                 if let Some(def) = temp_defs.get(tn) {
-                    collect_v_idents(def, if is_cube { &mut epilogue_pin } else { &mut seeds_bwd });
+                    collect_v_idents(
+                        def,
+                        if is_cube {
+                            &mut epilogue_pin
+                        } else {
+                            &mut seeds_bwd
+                        },
+                    );
                 }
             });
-            collect_texture_arg_vars(
-                rhs,
-                (!is_cube).then_some(&mut seeds_bwd),
-                &mut epilogue_pin,
-            );
+            collect_texture_arg_vars(rhs, (!is_cube).then_some(&mut seeds_bwd), &mut epilogue_pin);
             if rhs.contains(".gather(")
-                || (!rhs.contains(".sample_compare(") && depth_texs.iter().any(|dt| rhs.contains(dt)))
+                || (!rhs.contains(".sample_compare(")
+                    && depth_texs.iter().any(|dt| rhs.contains(dt)))
             {
                 seeds_fwd.insert(lhs_v);
             }
@@ -555,74 +557,4 @@ fn collect_texture_arg_vars<'a>(
         }
         idx = (dot + 1).min(bytes.len());
     }
-}
-
-fn scan_as_type_int_vars<'a>(rhs: &'a str, mut f: impl FnMut(&'a str)) {
-    for (_, _, ty, inner) in find_as_type_calls(rhs) {
-        if matches!(ty, "int" | "uint") && is_v_ident(inner) {
-            f(inner);
-        }
-    }
-}
-
-fn propagate_directed<'a>(
-    seeds: HashSet<&'a str>,
-    adj: &HashMap<&'a str, Vec<&'a str>>,
-) -> HashSet<&'a str> {
-    let mut seen = seeds;
-    let mut stack: Vec<&'a str> = seen.iter().copied().collect();
-    while let Some(cur) = stack.pop() {
-        if let Some(nexts) = adj.get(cur) {
-            for &nxt in nexts {
-                if seen.insert(nxt) {
-                    stack.push(nxt);
-                }
-            }
-        }
-    }
-    seen
-}
-
-fn propagate_bounded<'a>(
-    seeds: HashSet<&'a str>,
-    adj: &HashMap<&'a str, Vec<&'a str>>,
-    max_hops: usize,
-) -> HashSet<&'a str> {
-    let mut seen = seeds;
-    let mut queue: VecDeque<(&'a str, usize)> = seen.iter().copied().map(|v| (v, 0)).collect();
-    while let Some((cur, depth)) = queue.pop_front() {
-        if depth >= max_hops {
-            continue;
-        }
-        if let Some(nexts) = adj.get(cur) {
-            for &nxt in nexts {
-                if seen.insert(nxt) {
-                    queue.push_back((nxt, depth + 1));
-                }
-            }
-        }
-    }
-    seen
-}
-
-fn propagate_until_clamped<'a>(
-    seeds: HashSet<&'a str>,
-    adj: &HashMap<&'a str, Vec<&'a str>>,
-    stop_after: &HashSet<&'a str>,
-) -> HashSet<&'a str> {
-    let mut seen = seeds;
-    let mut stack: Vec<&'a str> = seen.iter().copied().collect();
-    while let Some(cur) = stack.pop() {
-        if stop_after.contains(cur) {
-            continue;
-        }
-        if let Some(nexts) = adj.get(cur) {
-            for &nxt in nexts {
-                if seen.insert(nxt) {
-                    stack.push(nxt);
-                }
-            }
-        }
-    }
-    seen
 }

@@ -153,61 +153,10 @@ pub(super) const FLAG_FMT_VIEW: u8 = 1 << 4;
 const FLAG_NATIVE: u8 = 1 << 5;
 pub(super) const FLAG_SHADER_IMG_WRITE: u8 = 1 << 6;
 
-/// Clamps an upscaling factor (`scale > 1.0`) per target so 3D scenes reach native 4K (`3840x2160`) without
-/// overscaling larger targets (`2048x1152`, `2560x1440` swapchain), blowing up square shadow maps past `2048x2048`,
-/// or spending 4K fill-rate on low-resolution HDR auxiliary/envmap targets.
+mod scale;
 #[cfg(test)]
-pub(crate) fn clamp_target_scale(
-    desc: &nxkit_nvn::layout::TextureDesc,
-    format: Format,
-    scale: f32,
-) -> f32 {
-    clamp_target_scale_with_crop(desc, format, scale, None)
-}
-
-fn is_hdr_float_or_depth(format: Format) -> bool {
-    format.is_depth()
-        || matches!(
-            format,
-            Format::Rg11B10Float
-                | Format::Rgba16Float
-                | Format::R16Float
-                | Format::Rg16Float
-                | Format::R32Float
-                | Format::Rg32Float
-                | Format::Rgba32Float
-        )
-}
-
-/// Crop-aware variant of [`clamp_target_scale`] that clamps 4K dimensions against `crop_dims` when a presented
-/// target only renders into an active sub-rect of its backing texture.
-pub(crate) fn clamp_target_scale_with_crop(
-    desc: &nxkit_nvn::layout::TextureDesc,
-    format: Format,
-    scale: f32,
-    crop_dims: Option<(u32, u32)>,
-) -> f32 {
-    if scale <= 1.0 {
-        return scale;
-    }
-    let w = desc.width.max(1) as f32;
-    if is_hdr_float_or_depth(format) {
-        if desc.width == desc.height && desc.width <= 256 {
-            return 1.0;
-        }
-        if desc.width <= 512 && desc.height <= 288 {
-            return 1.0;
-        }
-    }
-    let cap = if format.is_depth() && desc.width == desc.height && desc.width >= 1024 {
-        2048.0 / w
-    } else {
-        let eff_w = crop_dims.map_or(desc.width, |(cw, _)| cw.min(desc.width)).max(1) as f32;
-        let eff_h = crop_dims.map_or(desc.height, |(_, ch)| ch.min(desc.height)).max(1) as f32;
-        (3840.0 / eff_w).min(2160.0 / eff_h)
-    };
-    scale.min(cap).max(1.0)
-}
+pub(crate) use scale::clamp_target_scale;
+pub(crate) use scale::clamp_target_scale_with_crop;
 
 /// The textures by id.
 pub(crate) struct TextureStore {
@@ -369,9 +318,8 @@ impl TextureStore {
         {
             return true;
         }
-        mapped_format.is_some_and(|f| {
-            clamp_target_scale_with_crop(&rec.desc, f, scale, u.crop_dims) <= 1.0
-        })
+        mapped_format
+            .is_some_and(|f| clamp_target_scale_with_crop(&rec.desc, f, scale, u.crop_dims) <= 1.0)
     }
 
     /// The texture of `id` in the shape the frame needs. A texture with another description is made again.
@@ -475,109 +423,106 @@ impl TextureStore {
         }
         let key = alias_key(rec.address.get(), &desc);
         let existing_alias = self.aliases.get(&key).filter(|a| a.in_place == in_place);
-        let (r, prev_alias) =
-            if let Some(alias) = existing_alias.filter(|a| alias_reusable(&a.desc, &desc, u)) {
-                (
-                    Res {
-                        fresh: false,
-                        reupload,
-                        ensure_sig,
-                        last_used: (self.frame, written),
-                        ..alias.clone()
-                    },
-                    None,
-                )
-            } else {
-                let prev_alias = existing_alias.cloned();
-                if let Some(alias) = existing_alias {
-                    desc.shader_write |= alias.desc.shader_write;
-                    desc.allow_views |= alias.desc.allow_views;
-                    desc.shader_atomic |= alias.desc.shader_atomic;
-                }
-                diag_contain(&self.spans, rec, &desc);
-                diag_split(&self.aliases, rec, &desc);
-                if life_diag(desc.format, desc.width, desc.height, desc.array_layers) {
-                    eprintln!(
-                        "DIAG life new metal texture {id:?} at {:#x} {:?} {}x{} gen {} (entry had {:?})",
-                        rec.address.get(),
-                        desc.format,
-                        desc.width,
-                        desc.height,
-                        self.next_generation,
-                        self.entries.get(&id).map(|r| r.generation)
-                    );
-                }
-                let mut reused = false;
-                let t_create = std::time::Instant::now();
-                let made = match &place {
-                    Some((mem, offset, at)) => {
-                        Texture::over_guest(&self.ctx, mem, *offset, at.stride, desc).map_err(
-                            |why| {
-                                // The layout fit, so Metal refused for a reason of its own: the texture keeps the copy from
-                                // now on and is made again in the next frame.
-                                self.no_place.insert(id);
-                                let what = format_args!("in place {id:?} {desc:?}: {why:?}");
-                                nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
-                                nxkit_metal::MetalError::Invalid("texture over guest memory refused")
-                            },
-                        )
-                    }
-                    None if desc.storage == Storage::Private => {
-                        if let Some(tex) = self.pool.take(&desc) {
-                            reused = true;
-                            Ok(tex)
-                        } else {
-                            Texture::new(&self.ctx, desc)
-                        }
-                    }
-                    None => Texture::new(&self.ctx, desc),
-                };
-                if place.is_some() && made.is_ok() {
-                    static SHOWN: std::sync::atomic::AtomicU32 =
-                        std::sync::atomic::AtomicU32::new(0);
-                    if crate::diag("upload") && crate::diag::first(&SHOWN, 300) {
-                        eprintln!(
-                            "DIAG upload in place {id:?} {:?} {}x{} at {:#x} stride {}",
-                            desc.format,
-                            desc.width,
-                            desc.height,
-                            rec.address.get(),
-                            in_place.map_or(0, |p| p.stride)
-                        );
-                    }
-                    stats.textures_in_place += 1;
-                }
-                stats.texture_create_ns +=
-                    u64::try_from(t_create.elapsed().as_nanos()).unwrap_or(0);
-                let tex = made.map_err(|e| {
-                    let what = format_args!("new {id:?} {desc:?}: {e:?}");
-                    nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
-                    crate::tex_skip(what)
-                })?;
-                let generation = self.next_generation;
-                self.next_generation += 1;
-                let r = Res {
-                    barrier_id: id,
-                    tex,
-                    desc,
-                    generation,
-                    scaled,
-                    fresh: true,
-                    widened,
-                    guest_address: rec.address.get(),
-                    guest_size: rec.layout.size,
-                    scale: effective_scale,
-                    in_place,
+        let (r, prev_alias) = if let Some(alias) =
+            existing_alias.filter(|a| alias_reusable(&a.desc, &desc, u))
+        {
+            (
+                Res {
+                    fresh: false,
                     reupload,
                     ensure_sig,
                     last_used: (self.frame, written),
-                };
-                self.aliases.insert(key, r.clone());
-                if !reused {
-                    stats.textures_created += 1;
+                    ..alias.clone()
+                },
+                None,
+            )
+        } else {
+            let prev_alias = existing_alias.cloned();
+            if let Some(alias) = existing_alias {
+                desc.shader_write |= alias.desc.shader_write;
+                desc.allow_views |= alias.desc.allow_views;
+                desc.shader_atomic |= alias.desc.shader_atomic;
+            }
+            diag_contain(&self.spans, rec, &desc);
+            diag_split(&self.aliases, rec, &desc);
+            if life_diag(desc.format, desc.width, desc.height, desc.array_layers) {
+                eprintln!(
+                    "DIAG life new metal texture {id:?} at {:#x} {:?} {}x{} gen {} (entry had {:?})",
+                    rec.address.get(),
+                    desc.format,
+                    desc.width,
+                    desc.height,
+                    self.next_generation,
+                    self.entries.get(&id).map(|r| r.generation)
+                );
+            }
+            let mut reused = false;
+            let t_create = std::time::Instant::now();
+            let made = match &place {
+                Some((mem, offset, at)) => {
+                    Texture::over_guest(&self.ctx, mem, *offset, at.stride, desc).map_err(|why| {
+                        // The layout fit, so Metal refused for a reason of its own: the texture keeps the copy from
+                        // now on and is made again in the next frame.
+                        self.no_place.insert(id);
+                        let what = format_args!("in place {id:?} {desc:?}: {why:?}");
+                        nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
+                        nxkit_metal::MetalError::Invalid("texture over guest memory refused")
+                    })
                 }
-                (r, prev_alias)
+                None if desc.storage == Storage::Private => {
+                    if let Some(tex) = self.pool.take(&desc) {
+                        reused = true;
+                        Ok(tex)
+                    } else {
+                        Texture::new(&self.ctx, desc)
+                    }
+                }
+                None => Texture::new(&self.ctx, desc),
             };
+            if place.is_some() && made.is_ok() {
+                static SHOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if crate::diag("upload") && crate::diag::first(&SHOWN, 300) {
+                    eprintln!(
+                        "DIAG upload in place {id:?} {:?} {}x{} at {:#x} stride {}",
+                        desc.format,
+                        desc.width,
+                        desc.height,
+                        rec.address.get(),
+                        in_place.map_or(0, |p| p.stride)
+                    );
+                }
+                stats.textures_in_place += 1;
+            }
+            stats.texture_create_ns += u64::try_from(t_create.elapsed().as_nanos()).unwrap_or(0);
+            let tex = made.map_err(|e| {
+                let what = format_args!("new {id:?} {desc:?}: {e:?}");
+                nxkit_nvn::diag::note(nxkit_nvn::diag::Reason::TextureCreate, what);
+                crate::tex_skip(what)
+            })?;
+            let generation = self.next_generation;
+            self.next_generation += 1;
+            let r = Res {
+                barrier_id: id,
+                tex,
+                desc,
+                generation,
+                scaled,
+                fresh: true,
+                widened,
+                guest_address: rec.address.get(),
+                guest_size: rec.layout.size,
+                scale: effective_scale,
+                in_place,
+                reupload,
+                ensure_sig,
+                last_used: (self.frame, written),
+            };
+            self.aliases.insert(key, r.clone());
+            if !reused {
+                stats.textures_created += 1;
+            }
+            (r, prev_alias)
+        };
         self.pool.inc_ref(r.generation);
         let can_carry = |old: &Res| -> bool {
             r.fresh
@@ -607,86 +552,6 @@ impl TextureStore {
         self.made_again(id);
         self.remade_after_supersede(id, (r.desc.format, r.desc.width, r.desc.height), written);
         Ok(r)
-    }
-
-    /// Textures whose Metal backing was replaced since the last call (scaled->native transitions or same-size usage
-    /// upgrades), each paired with its new texture so the caller can preserve GPU-rendered contents before the frame
-    /// uses them. Pokopia renders its fog colour curves into a 256x3 texture once and reads them back: without
-    /// carrying previous contents across scaling or view-flag upgrades, the new texture held zeros and the sky turned
-    /// black.
-    pub(crate) fn take_carries(&mut self) -> Vec<(Texture, Res)> {
-        std::mem::take(&mut self.carries)
-    }
-
-    /// Clears `fresh` on `id` after pre-frame contents have been seeded during offline replay.
-    pub(crate) fn mark_seeded(&mut self, id: TexId) {
-        if let Some(r) = self.entries.get_mut(&id) {
-            r.fresh = false;
-            let key = alias_key(r.guest_address, &r.desc);
-            if let Some(a) = self.aliases.get_mut(&key) {
-                a.fresh = false;
-            }
-        }
-    }
-
-    /// Clears cached Metal textures and per-frame tracking state between deterministic replay iterations.
-    pub(crate) fn reset_for_replay(&mut self) {
-        let generation = self.next_generation;
-        *self = Self::new(&self.ctx);
-        self.next_generation = generation;
-    }
-
-    /// Forgets the Metal texture of `id` (the game created or finalized the texture again).
-    pub(crate) fn invalidate(&mut self, id: TexId) {
-        if let Some(r) = self.entries.get(&id)
-            && life_diag(
-                r.desc.format,
-                r.desc.width,
-                r.desc.height,
-                r.desc.array_layers,
-            )
-        {
-            eprintln!(
-                "DIAG life invalidate {id:?} gen {} {:?} {}x{}",
-                r.generation, r.desc.format, r.desc.width, r.desc.height
-            );
-        }
-        if let Some(old) = self.entries.remove(&id) {
-            self.removed_epoch = self.removed_epoch.wrapping_add(1);
-            self.retire_entry(old);
-        }
-        self.flags.remove(&id);
-        self.heat.remove(&id);
-        self.evicted_ids.remove(&id);
-        self.sup.forget(id);
-    }
-
-    /// The textures that were replaced. The caller drops them when the GPU is done with them.
-    pub(crate) fn take_retired(&mut self) -> Vec<Texture> {
-        std::mem::take(&mut self.retired)
-    }
-
-    /// True when the guest bytes of a scaled texture have to go into it through a staging texture of the native size
-    /// and a GPU scale. Only a CPU write counts. A texture that became scaled this frame is new and empty either way.
-    pub(crate) fn needs_scaled_upload(res: &Res, rec: &TextureRecord) -> bool {
-        res.in_place.is_none()
-            && res.scaled
-            && !res.widened
-            && res.desc.storage != Storage::Memoryless
-            && rec.residency == Residency::GuestNewer
-    }
-
-    /// True when the guest bytes have to go into the Metal texture before the frame uses it. A texture over guest
-    /// memory never needs it. A pitch-linear texture with a copy needs it in every frame, unless the GPU wrote it last
-    /// (`Res::reupload`).
-    pub(crate) fn needs_upload(res: &Res, rec: &TextureRecord) -> bool {
-        res.in_place.is_none()
-            && !res.scaled
-            && !res.widened
-            && res.desc.storage != Storage::Memoryless
-            && (rec.residency == Residency::GuestNewer
-                || (res.fresh && rec.residency == Residency::InSync)
-                || (res.reupload && rec.residency == Residency::InSync))
     }
 }
 

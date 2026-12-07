@@ -38,10 +38,6 @@ pub(super) struct Programs {
     dir: PathBuf,
     kinds: FastMap<String, Kind>,
     by_program: FastMap<u64, Vec<Stage>>,
-    /// Counts the changes of each program. A template that looked a program up is stale when the count moved.
-    generations: FastMap<u64, u64>,
-    /// Counts every change of any program, so that a template checks its programs only after a change.
-    epoch: u64,
 }
 
 impl Programs {
@@ -50,24 +46,7 @@ impl Programs {
             dir,
             kinds: FastMap::default(),
             by_program: FastMap::default(),
-            generations: FastMap::default(),
-            epoch: 0,
         }
-    }
-
-    /// The number of changes of any program so far.
-    pub(super) fn epoch(&self) -> u64 {
-        self.epoch
-    }
-
-    /// The number of changes of `program` so far.
-    pub(super) fn generation(&self, program: u64) -> u64 {
-        self.generations.get(&program).copied().unwrap_or(0)
-    }
-
-    fn changed(&mut self, program: u64) {
-        self.epoch += 1;
-        *self.generations.entry(program).or_default() += 1;
     }
 
     /// Replaces the stages of `program`. A stage without a key is left out. The same stages again change nothing.
@@ -84,13 +63,10 @@ impl Programs {
             return;
         }
         self.by_program.insert(program, stages);
-        self.changed(program);
     }
 
     pub(super) fn release(&mut self, program: u64) {
-        if self.by_program.remove(&program).is_some() {
-            self.changed(program);
-        }
+        self.by_program.remove(&program);
     }
 
     /// The stages of `program` as text, for diagnostics.
@@ -201,12 +177,8 @@ mod tests {
             Some("0202020202020202")
         );
         assert_eq!(p.find(7, Kind::Compute), None);
-        let epoch = p.epoch();
-        p.set(7, &[stage(0, 1), stage(1, 2)]);
-        assert_eq!(p.epoch(), epoch);
         p.release(7);
         assert_eq!(p.find(7, Kind::Vertex).map(|k| &**k), None);
-        assert!(p.epoch() > epoch && p.generation(7) > 0);
     }
 
     #[test]

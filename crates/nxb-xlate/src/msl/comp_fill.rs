@@ -54,7 +54,10 @@ pub fn try_parallel_zero_fill(msl: &str, local_size: [u32; 3]) -> Option<(String
     out.push(format!(
         "    device packed_uint4* dm_dst = (device packed_uint4*)(*spvDescriptorSet0.{buf_name})._m0;"
     ));
-    out.push("    for (int dm_i = int(gl_GlobalInvocationID.x); dm_i < dm_n; dm_i += dm_stride)".to_string());
+    out.push(
+        "    for (int dm_i = int(gl_GlobalInvocationID.x); dm_i < dm_n; dm_i += dm_stride)"
+            .to_string(),
+    );
     out.push("    {".to_string());
     out.push("        dm_dst[dm_i] = packed_uint4(0u);".to_string());
     out.push("    }".to_string());
@@ -103,7 +106,7 @@ fn find_single_rw_uint_buf<'a>(lines: &[&'a str]) -> Option<(&'a str, &'a str)> 
         }
         let (block_ptr, after_star) = rest.split_once('*')?;
         let block_ty = block_ptr.trim();
-        let buf_name = after_star.trim_start().split_whitespace().next()?;
+        let buf_name = after_star.split_whitespace().next()?;
         if block_ty.is_empty() || buf_name.is_empty() || !t.contains("[[id(") {
             return None;
         }
@@ -195,13 +198,19 @@ fn expr_uses_only_cbuf_or_lits(expr: &str, buf_name: &str) -> bool {
     let bytes = expr.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'v' && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+        if bytes[i] == b'v'
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
         {
             let mut j = i + 1;
             while j < bytes.len() && bytes[j].is_ascii_digit() {
                 j += 1;
             }
-            if j > i + 1 && j < bytes.len().saturating_add(1) && bytes.get(j).is_none_or(|&c| !(c.is_ascii_alphanumeric() || c == b'_')) {
+            if j > i + 1
+                && j < bytes.len().saturating_add(1)
+                && bytes
+                    .get(j)
+                    .is_none_or(|&c| !(c.is_ascii_alphanumeric() || c == b'_'))
+            {
                 return false;
             }
             i = j;
@@ -304,7 +313,9 @@ fn verify_unrolled_zero_fill_body(body: &[&str], count_var: &str, buf_name: &str
 
     // Verify 2x tail (`8` zero stores) and 1x tail (`4` zero stores).
     let after_loop = &body[while_pos + 1..];
-    let tail_if = after_loop.iter().position(|l| l.trim().starts_with("if "))?;
+    let tail_if = after_loop
+        .iter()
+        .position(|l| l.trim().starts_with("if "))?;
     let tail_close = find_matching_brace(after_loop, tail_if + 1)?;
     let tail2_stores: usize = after_loop[tail_if + 2..tail_close]
         .iter()
@@ -315,7 +326,9 @@ fn verify_unrolled_zero_fill_body(body: &[&str], count_var: &str, buf_name: &str
     }
 
     let final_tail = &after_loop[tail_close + 1..];
-    let tail1_if = final_tail.iter().position(|l| l.trim().starts_with("if "))?;
+    let tail1_if = final_tail
+        .iter()
+        .position(|l| l.trim().starts_with("if "))?;
     let tail1_close = find_matching_brace(final_tail, tail1_if + 1)?;
     if final_tail.get(tail1_if + 2).map(|l| l.trim()) != Some("return;") {
         return None;

@@ -113,3 +113,19 @@ fn encode(
             .is_ok()
     })
 }
+
+pub(super) fn store_pass_blocks(
+    ctx: &Context,
+    cb: &mut CommandBuffer,
+    table: &ArgumentTable,
+    blocks: &[(BlockTarget, bool, bool)],
+    stats: &mut crate::stats::EncodeStats,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    let stores: Vec<&BlockTarget> = blocks.iter().filter(|b| b.2).map(|b| &b.0).collect();
+    if !stores.is_empty() && !copy(ctx, cb, table, &stores, Way::Store) {
+        stats.skipped[crate::skip::Skip::Copy as usize] += stores.len() as u32;
+    }
+}

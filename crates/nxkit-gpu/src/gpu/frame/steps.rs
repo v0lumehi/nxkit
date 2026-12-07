@@ -451,10 +451,13 @@ impl Gpu {
         zeroer.report();
         // Textures whose backing was replaced keep their GPU-rendered contents: same-size upgrades blit via
         // `CopyTexture` (no `shader_write` needed), while scaled->native transitions downsample via `Resampler`.
-        let (same_size, rescaled): (Vec<_>, Vec<_>) = carries.into_iter().partition(|(from, to)| {
-            let fd = from.desc();
-            fd.width == to.desc.width && fd.height == to.desc.height && fd.depth == to.desc.depth
-        });
+        let (same_size, rescaled): (Vec<_>, Vec<_>) =
+            carries.into_iter().partition(|(from, to)| {
+                let fd = from.desc();
+                fd.width == to.desc.width
+                    && fd.height == to.desc.height
+                    && fd.depth == to.desc.depth
+            });
         if !same_size.is_empty() {
             let (copied, failed) = transfer.copy_carries(first, &same_size);
             stats.compute_passes += 1;

@@ -12,6 +12,7 @@ pub(super) fn apply_qos(qos: Option<nxkit_hos::Qos>) {
         return;
     };
     thread_local! {
+        // W26: per-thread QoS cache avoids redundant Darwin pthread QoS syscalls on repeated calls.
         static LAST_QOS: Cell<Option<nxkit_hos::Qos>> = const { Cell::new(None) };
     }
     LAST_QOS.with(|cell| {
@@ -379,17 +380,26 @@ mod tests {
                 }),
             );
             let q1_old_c = Arc::clone(&q1_old);
-            w.spawn_bg_for(1, Box::new(move || {
-                q1_old_c.fetch_add(1, Ordering::Relaxed);
-            }));
+            w.spawn_bg_for(
+                1,
+                Box::new(move || {
+                    q1_old_c.fetch_add(1, Ordering::Relaxed);
+                }),
+            );
             let q2_c = Arc::clone(&q2_done);
-            w.spawn_bg_for(2, Box::new(move || {
-                q2_c.fetch_add(1, Ordering::Relaxed);
-            }));
+            w.spawn_bg_for(
+                2,
+                Box::new(move || {
+                    q2_c.fetch_add(1, Ordering::Relaxed);
+                }),
+            );
             let q1_new_c = Arc::clone(&q1_new);
-            w.spawn_bg_for(1, Box::new(move || {
-                q1_new_c.fetch_add(1, Ordering::Relaxed);
-            }));
+            w.spawn_bg_for(
+                1,
+                Box::new(move || {
+                    q1_new_c.fetch_add(1, Ordering::Relaxed);
+                }),
+            );
             tx.send(()).unwrap();
         }
         assert_eq!(q1_old.load(Ordering::Acquire), 0);

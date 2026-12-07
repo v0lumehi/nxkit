@@ -1,6 +1,6 @@
 //! Pure lexical/line scanning helpers for [`super::frag_fp16`] and [`super::frag_fp16_rewrite`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(super) fn parse_temp_vec_def(s: &str) -> Option<(&str, &str)> {
     let rest = s
@@ -289,4 +289,74 @@ pub(super) fn next_float_lit(s: &str, from: usize) -> Option<(usize, usize, &str
         i += 1;
     }
     None
+}
+
+pub(super) fn scan_as_type_int_vars<'a>(rhs: &'a str, mut f: impl FnMut(&'a str)) {
+    for (_, _, ty, inner) in find_as_type_calls(rhs) {
+        if matches!(ty, "int" | "uint") && is_v_ident(inner) {
+            f(inner);
+        }
+    }
+}
+
+pub(super) fn propagate_directed<'a>(
+    seeds: HashSet<&'a str>,
+    adj: &HashMap<&'a str, Vec<&'a str>>,
+) -> HashSet<&'a str> {
+    let mut seen = seeds;
+    let mut stack: Vec<&'a str> = seen.iter().copied().collect();
+    while let Some(cur) = stack.pop() {
+        if let Some(nexts) = adj.get(cur) {
+            for &nxt in nexts {
+                if seen.insert(nxt) {
+                    stack.push(nxt);
+                }
+            }
+        }
+    }
+    seen
+}
+
+pub(super) fn propagate_bounded<'a>(
+    seeds: HashSet<&'a str>,
+    adj: &HashMap<&'a str, Vec<&'a str>>,
+    max_hops: usize,
+) -> HashSet<&'a str> {
+    let mut seen = seeds;
+    let mut queue: VecDeque<(&'a str, usize)> = seen.iter().copied().map(|v| (v, 0)).collect();
+    while let Some((cur, depth)) = queue.pop_front() {
+        if depth >= max_hops {
+            continue;
+        }
+        if let Some(nexts) = adj.get(cur) {
+            for &nxt in nexts {
+                if seen.insert(nxt) {
+                    queue.push_back((nxt, depth + 1));
+                }
+            }
+        }
+    }
+    seen
+}
+
+pub(super) fn propagate_until_clamped<'a>(
+    seeds: HashSet<&'a str>,
+    adj: &HashMap<&'a str, Vec<&'a str>>,
+    stop_after: &HashSet<&'a str>,
+) -> HashSet<&'a str> {
+    let mut seen = seeds;
+    let mut stack: Vec<&'a str> = seen.iter().copied().collect();
+    while let Some(cur) = stack.pop() {
+        if stop_after.contains(cur) {
+            continue;
+        }
+        if let Some(nexts) = adj.get(cur) {
+            for &nxt in nexts {
+                if seen.insert(nxt) {
+                    stack.push(nxt);
+                }
+            }
+        }
+    }
+    seen
 }

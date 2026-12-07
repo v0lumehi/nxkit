@@ -242,8 +242,7 @@ fn wrap_cbuf_loads(s: &str) -> String {
                         let mut swiz_len = 0usize;
                         if bytes.get(cur) == Some(&b'.') {
                             let mut sw = cur + 1;
-                            while sw < bytes.len()
-                                && matches!(bytes[sw], b'x' | b'y' | b'z' | b'w')
+                            while sw < bytes.len() && matches!(bytes[sw], b'x' | b'y' | b'z' | b'w')
                             {
                                 sw += 1;
                             }

@@ -520,8 +520,10 @@ fn upgrading_gpu_newer_lossless_target_preserves_contents_via_same_size_carry() 
     assert_eq!(carries[0].0.desc().height, 128);
     assert_eq!(carries[0].1.generation, upgraded.generation);
 
-    let cache = nxkit_metal::PipelineCache::new(&ctx, &nxkit_metal::ArchiveConfig::default()).unwrap();
-    let transfer = crate::upload::Transfer::new(&ctx, &cache, nxkit_metal::GobOrder::Tegra).unwrap();
+    let cache =
+        nxkit_metal::PipelineCache::new(&ctx, &nxkit_metal::ArchiveConfig::default()).unwrap();
+    let transfer =
+        crate::upload::Transfer::new(&ctx, &cache, nxkit_metal::GobOrder::Tegra).unwrap();
     let mut ring = nxkit_metal::BatchRing::new(&ctx, 1).unwrap();
     let mut batch = ring.begin(1).unwrap();
     let cb = &mut batch.buffers()[0];

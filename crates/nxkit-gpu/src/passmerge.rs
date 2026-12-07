@@ -269,11 +269,7 @@ fn coarse_anchor(p: &nxkit_nvn::passes::Pass, is_kpass: bool, pinned: bool) -> b
         )
 }
 
-fn can_be_merge_tail_coarse(
-    plan: &PassPlan,
-    clear_fold: &ClearFold,
-    idx: usize,
-) -> bool {
+fn can_be_merge_tail_coarse(plan: &PassPlan, clear_fold: &ClearFold, idx: usize) -> bool {
     plan.attachments_of(&plan.passes[idx])
         .iter()
         .filter(|a| !a.is_untouched())

@@ -262,8 +262,7 @@ impl Gpu {
             // `dm_pool_mark` enabled and publish the newly marked bitmap IDs to `pool_hint` so the
             // next frame's snapshot captures every newly referenced descriptor slot.
             self.pipelines.set_pool_nomark(false);
-            let scanned =
-                limit.map_or_else(Vec::new, |l| self.bindless.wanted_with_sweep(l, true));
+            let scanned = limit.map_or_else(Vec::new, |l| self.bindless.wanted_with_sweep(l, true));
             self.pool_hint.set_ids(&scanned);
             view.pool_ids().map_or(scanned, <[u32]>::to_vec)
         };

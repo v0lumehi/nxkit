@@ -5,14 +5,14 @@
 # handler or a Metal completion handler, or are counters and once-guards of the diagnostics.
 
 nxkit-abi: 6
-nxkit-gpu: 127
+nxkit-gpu: 125
 nxkit-hos: 19
 nxkit-host: 26
-nxkit-metal: 15
+nxkit-metal: 16
 nxkit-nvn: 33
 nxkit-patch-abi: 2
 nxkit-pipestate: 1
-nxkit-rt: 66
+nxkit-rt: 67
 nxkit-save-sync: 2
 nxkit-svc-audio: 19
 nxkit-svc-fs: 4

@@ -71,8 +71,7 @@ pub(super) fn run_prefix(
         carries,
     } = inp;
     let has_query = |_idx: usize, r: std::ops::Range<u32>| {
-        queries
-            .is_some_and(|q| q.has_gpu_conds() && r.into_iter().any(|n| q.gpu_cond(n).is_some()))
+        queries.is_some_and(|q| q.has_gpu_conds() && r.into_iter().any(|n| q.gpu_cond(n).is_some()))
     };
     // Phase A (parallel): upload textures + aliases/depth_ro/subres || kpass diagnostics & plan.
     let (
@@ -116,12 +115,7 @@ pub(super) fn run_prefix(
                 }
             }
             let depth_ro = crate::barriers::depth::readonly_depth_passes(
-                frame,
-                plan,
-                detail,
-                ords,
-                textures,
-                clear_fold,
+                frame, plan, detail, ords, textures, clear_fold,
             );
             let mut multi_subres: FastSet<TexId> = FastSet::default();
             let mut single_subres: FastSet<TexId> = FastSet::default();

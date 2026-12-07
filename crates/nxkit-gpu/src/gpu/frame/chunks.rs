@@ -118,7 +118,10 @@ pub(super) fn split_chunks_with_kinds(
             }
         }
         if lead > 0 && lead < weights.len() {
-            let tail_parts = parts.saturating_sub(1).min(max_buffers.saturating_sub(2)).max(1);
+            let tail_parts = parts
+                .saturating_sub(1)
+                .min(max_buffers.saturating_sub(2))
+                .max(1);
             let mut ends = Vec::with_capacity(1 + tail_parts);
             ends.push(lead);
             for e in jobs::split(&weights[lead..], tail_parts) {

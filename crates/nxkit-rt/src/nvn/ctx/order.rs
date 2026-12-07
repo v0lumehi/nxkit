@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{MutexGuard, PoisonError};
 
-use nxkit_nvn::backend::{Fence, ForcedWait};
+use nxkit_nvn::backend::ForcedWait;
 use nxkit_nvn::cmdbuf::CommandHandle;
 use nxkit_nvn::front::FlushReason;
 use nxkit_nvn::marks::MarkOp;
@@ -252,11 +252,9 @@ impl Gpu {
                                         front.predecode_on(queue as usize, &first_handles)
                                     });
                                     drop(front);
-                                    if let Some(deferred) = self.backend.prewalk(
-                                        queue,
-                                        &first_handles,
-                                        first_origin,
-                                    ) {
+                                    if let Some(deferred) =
+                                        self.backend.prewalk(queue, &first_handles, first_origin)
+                                    {
                                         deferred();
                                     }
                                 }
@@ -561,7 +559,9 @@ impl Gpu {
             {
                 log_once(
                     "nvnQueueSubmitCommands-marks",
-                    format_args!("nvnQueueSubmitCommands: the waits of a submit cannot be read: {e}"),
+                    format_args!(
+                        "nvnQueueSubmitCommands: the waits of a submit cannot be read: {e}"
+                    ),
                 );
             }
             h.marks = Some(m);
@@ -573,101 +573,11 @@ impl Gpu {
         Self::ensure_marks(front, h);
         h.marks.as_deref().unwrap_or(&[]).to_vec()
     }
-
-    /// Runs a held op: a submit goes to the frame, and its fences and signals count from now.
-    fn run_held(&self, front: &mut Front, gate: &mut Gate, mut h: Held) -> AbiResult<()> {
-        let marks = self.marks_of(front, &mut h);
-        if matches!(h.op, Op::Submit { .. } | Op::Piece { .. }) {
-            gate.stats.checked += 1;
-        }
-        if gateseq::active() {
-            note(format_args!(
-                "RUN q {:#x} {} into the frame ({} cmds so far) | {}",
-                h.queue,
-                op_name(&h.op),
-                front.frame().cmds.len(),
-                describe_marks(gate, &marks)
-            ));
-        }
-        for m in &marks {
-            match *m {
-                MarkOp::SignalEvent { event, .. } => {
-                    if let Some((word, _)) = gate.counter(event, &Guest) {
-                        gateseq::gpu_signal(word, h.queue);
-                    }
-                }
-                MarkOp::FenceSync { sync } => gateseq::fenced(sync, h.queue),
-                _ => {}
-            }
-        }
-        let r = match &h.op {
-            Op::Submit { handles, origin } => self.run_submit(front, h.queue, handles, *origin),
-            // The fence of a held queue was taken as the next flush when the game made it. The flush of a release may
-            // have come since, so it names the flush that carries the work before it.
-            Op::Fence { sync: s } => {
-                let _ = sync::set_queue_fence(Obj(*s), Fence(self.flushed() + 1));
-                Ok(())
-            }
-            Op::Wait { .. } => Ok(()),
-            Op::Piece {
-                handle,
-                start,
-                stop,
-                origin,
-                cuts,
-            } => self.run_piece(
-                front,
-                gate,
-                h.queue,
-                super::pieces::Part {
-                    handle: *handle,
-                    start,
-                    stop: stop.as_deref(),
-                    origin: *origin,
-                    cuts,
-                },
-            ),
-        };
-        // A fence in a recording marks its sync when the recording is in the frame, so `nvnSyncWait` waits for it.
-        let fence = Fence(self.flushed() + 1);
-        for m in &marks {
-            if let (MarkOp::FenceSync { sync: s }, Op::Submit { .. } | Op::Piece { .. }) =
-                (m, &h.op)
-            {
-                let _ = sync::set_queue_fence(Obj(*s), fence);
-            }
-        }
-        gate.ran(&marks, &Guest);
-        r
-    }
-
-    /// `NXKIT_DIAG=queues`: one line for a flush with waits, holds or signals (the first 300, then every 60th).
-    pub(super) fn gate_report(&self, gate: &mut Gate, fence: u64) {
-        if !diag() {
-            return;
-        }
-        let s = std::mem::take(&mut gate.stats);
-        if s.is_empty() {
-            return;
-        }
-        static SHOWN: AtomicU32 = AtomicU32::new(0);
-        let n = SHOWN.fetch_add(1, Ordering::Relaxed);
-        if n < 300 || n.is_multiple_of(60) {
-            eprintln!(
-                "DIAG queues flush {fence}: submits read {} | waits {} held {} would hold {} released by a signal {} forced at a flush {} | GPU signals {} fences {} CPU signals {}",
-                s.checked,
-                s.waits,
-                s.held,
-                s.would_hold,
-                s.released,
-                s.forced,
-                s.signals,
-                s.fences,
-                s.cpu_signals
-            );
-        }
-    }
 }
+
+#[path = "order_run.rs"]
+mod run;
+use run::pick_pretarget;
 
 enum PreTarget {
     Ops {
@@ -676,130 +586,6 @@ enum PreTarget {
     },
 }
 
-/// Collects all held submit and split-piece ops on `queue` in FIFO order, skipping sync ops.
-fn pick_pretarget(gate: &Gate, queue: u64) -> Option<PreTarget> {
-    let mut ops = Vec::new();
-    let mut pre_handles = Vec::new();
-    let mut push_pre = |h: CommandHandle| {
-        if !pre_handles.contains(&h) {
-            pre_handles.push(h);
-        }
-    };
-    for h in gate.held.iter().filter(|h| h.queue == queue) {
-        match &h.op {
-            Op::Submit { handles, origin } => {
-                for &ch in handles {
-                    push_pre(ch);
-                }
-                ops.push(nxkit_nvn::backend::PrewalkOp::Submit {
-                    handles: handles.clone(),
-                    origin: *origin,
-                });
-            }
-            Op::Piece {
-                handle,
-                start,
-                stop,
-                origin,
-                ..
-            } => {
-                if *start == [handle.0] {
-                    push_pre(*handle);
-                }
-                ops.push(nxkit_nvn::backend::PrewalkOp::Piece {
-                    handle: *handle,
-                    start: start.clone(),
-                    stop: stop.clone(),
-                    origin: *origin,
-                });
-            }
-            Op::Fence { .. } | Op::Wait { .. } => {}
-        }
-    }
-    (!ops.is_empty()).then_some(PreTarget::Ops { ops, pre_handles })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn piece_op(handle: u64, start: Vec<u64>, stop: Option<Vec<u64>>) -> Op {
-        Op::Piece {
-            handle: CommandHandle(handle),
-            start,
-            stop,
-            origin: true,
-            cuts: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn pick_pretarget_skips_syncs_and_collects_all_queue_ops_in_order() {
-        use nxkit_nvn::backend::PrewalkOp;
-
-        let mut gate = Gate::new(true);
-        gate.push(1, Op::Wait { sync: 1 });
-        gate.push(
-            1,
-            Op::Submit {
-                handles: vec![CommandHandle(0x100)],
-                origin: false,
-            },
-        );
-        gate.push(1, Op::Fence { sync: 2 });
-        gate.push(1, piece_op(0x300, vec![0x300], Some(vec![0x340])));
-        gate.push(1, piece_op(0x300, vec![0x340], None));
-        gate.push(
-            1,
-            Op::Submit {
-                handles: vec![CommandHandle(0x200), CommandHandle(0x100)],
-                origin: true,
-            },
-        );
-        // Ops on another queue are excluded.
-        gate.push(
-            2,
-            Op::Submit {
-                handles: vec![CommandHandle(0x900)],
-                origin: false,
-            },
-        );
-
-        let Some(PreTarget::Ops { ops, pre_handles }) = pick_pretarget(&gate, 1) else {
-            panic!("expected Ops target");
-        };
-        assert_eq!(
-            ops,
-            vec![
-                PrewalkOp::Submit {
-                    handles: vec![CommandHandle(0x100)],
-                    origin: false,
-                },
-                PrewalkOp::Piece {
-                    handle: CommandHandle(0x300),
-                    start: vec![0x300],
-                    stop: Some(vec![0x340]),
-                    origin: true,
-                },
-                PrewalkOp::Piece {
-                    handle: CommandHandle(0x300),
-                    start: vec![0x340],
-                    stop: None,
-                    origin: true,
-                },
-                PrewalkOp::Submit {
-                    handles: vec![CommandHandle(0x200), CommandHandle(0x100)],
-                    origin: true,
-                },
-            ]
-        );
-        assert_eq!(
-            pre_handles,
-            vec![
-                CommandHandle(0x100),
-                CommandHandle(0x300),
-                CommandHandle(0x200),
-            ]
-        );
-    }
-}
+#[path = "order_tests.rs"]
+mod tests;

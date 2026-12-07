@@ -14,8 +14,6 @@ impl Walker {
             });
             return;
         }
-        self.track
-            .update(x, self.out.draws.len(), self.out.dispatches.len());
         let mut bytes = std::mem::take(&mut self.update_bytes);
         self.write_update(mem, x, &mut bytes);
         self.update_bytes = bytes;
@@ -83,12 +81,6 @@ impl Walker {
         let Ok(host) = self.map.host_address(at, bytes.len() as u64) else {
             return;
         };
-        if let Some(log) = &mut self.undo {
-            let mut old = vec![0u8; bytes.len()];
-            if mem.read(host, &mut old).is_ok() {
-                log.push((host, old));
-            }
-        }
         if mem.write(host, bytes).is_err() {
             return;
         }

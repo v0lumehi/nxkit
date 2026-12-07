@@ -564,38 +564,13 @@ pub(crate) fn plan(
         let bids = [seen[0].0, seen[1].0, seen[2].0, seen[3].0];
         candidates.push((idx, bids, seen_n, true));
     }
-    let mut non_kpass_bids: FastSet<TexId> = FastSet::default();
-    for (idx, pass) in plan.passes.iter().enumerate() {
-        if pass.kind != PassKind::Render || clear_fold.skips(idx) || is_kpass[idx] {
-            continue;
-        }
-        let atts = plan.attachments_of(pass);
-        let has_touched = atts.iter().any(|a| !a.is_untouched());
-        for a in atts {
-            if has_touched && a.is_untouched() {
-                continue;
-            }
-            if matches!(a.slot, Slot::Color(_)) {
-                let bid = textures.get(&a.tex).map_or(a.tex, |r| r.barrier_id);
-                non_kpass_bids.insert(bid);
-            }
-        }
-    }
-    filter_candidates(
-        plan.passes.len(),
-        |i| plan.passes[i].kind,
-        Some(clear_fold),
+    let count = hazard::finalize_kpass_candidates(
+        plan,
+        clear_fold,
+        textures,
         &mut candidates,
-        &mut non_kpass_bids,
+        &mut is_kpass,
     );
-    let mut count = 0usize;
-    for (idx, _, _, active) in candidates {
-        if active {
-            count += 1;
-        } else {
-            is_kpass[idx] = false;
-        }
-    }
     if crate::diag("kpass") && count > 0 {
         eprintln!("DIAG kpass selected {count}/{n} passes");
     }

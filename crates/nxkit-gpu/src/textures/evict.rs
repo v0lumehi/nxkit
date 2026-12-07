@@ -246,6 +246,89 @@ impl TextureStore {
                 && rec.residency == nxkit_nvn::resource::Residency::GuestNewer)
             || Self::wants_zero(res, rec)
     }
+
+    /// Textures whose Metal backing was replaced since the last call (scaled->native transitions or same-size usage
+    /// upgrades), each paired with its new texture so the caller can preserve GPU-rendered contents before the frame
+    /// uses them. Pokopia renders its fog colour curves into a 256x3 texture once and reads them back: without
+    /// carrying previous contents across scaling or view-flag upgrades, the new texture held zeros and the sky turned
+    /// black.
+    pub(crate) fn take_carries(&mut self) -> Vec<(nxkit_metal::Texture, super::Res)> {
+        std::mem::take(&mut self.carries)
+    }
+
+    /// Clears `fresh` on `id` after pre-frame contents have been seeded during offline replay.
+    pub(crate) fn mark_seeded(&mut self, id: nxkit_nvn::resource::TexId) {
+        if let Some(r) = self.entries.get_mut(&id) {
+            r.fresh = false;
+            let key = super::alias_key(r.guest_address, &r.desc);
+            if let Some(a) = self.aliases.get_mut(&key) {
+                a.fresh = false;
+            }
+        }
+    }
+
+    /// Clears cached Metal textures and per-frame tracking state between deterministic replay iterations.
+    pub(crate) fn reset_for_replay(&mut self) {
+        let generation = self.next_generation;
+        *self = Self::new(&self.ctx);
+        self.next_generation = generation;
+    }
+
+    /// Forgets the Metal texture of `id` (the game created or finalized the texture again).
+    pub(crate) fn invalidate(&mut self, id: nxkit_nvn::resource::TexId) {
+        if let Some(r) = self.entries.get(&id)
+            && super::life_diag(
+                r.desc.format,
+                r.desc.width,
+                r.desc.height,
+                r.desc.array_layers,
+            )
+        {
+            eprintln!(
+                "DIAG life invalidate {id:?} gen {} {:?} {}x{}",
+                r.generation, r.desc.format, r.desc.width, r.desc.height
+            );
+        }
+        if let Some(old) = self.entries.remove(&id) {
+            self.removed_epoch = self.removed_epoch.wrapping_add(1);
+            self.retire_entry(old);
+        }
+        self.flags.remove(&id);
+        self.heat.remove(&id);
+        self.evicted_ids.remove(&id);
+        self.sup.forget(id);
+    }
+
+    /// The textures that were replaced. The caller drops them when the GPU is done with them.
+    pub(crate) fn take_retired(&mut self) -> Vec<nxkit_metal::Texture> {
+        std::mem::take(&mut self.retired)
+    }
+
+    /// True when the guest bytes of a scaled texture have to go into it through a staging texture of the native size
+    /// and a GPU scale. Only a CPU write counts. A texture that became scaled this frame is new and empty either way.
+    pub(crate) fn needs_scaled_upload(
+        res: &super::Res,
+        rec: &nxkit_nvn::resource::TextureRecord,
+    ) -> bool {
+        res.in_place.is_none()
+            && res.scaled
+            && !res.widened
+            && res.desc.storage != nxkit_metal::Storage::Memoryless
+            && rec.residency == nxkit_nvn::resource::Residency::GuestNewer
+    }
+
+    /// True when the guest bytes have to go into the Metal texture before the frame uses it. A texture over guest
+    /// memory never needs it. A pitch-linear texture with a copy needs it in every frame, unless the GPU wrote it last
+    /// (`Res::reupload`).
+    pub(crate) fn needs_upload(res: &super::Res, rec: &nxkit_nvn::resource::TextureRecord) -> bool {
+        res.in_place.is_none()
+            && !res.scaled
+            && !res.widened
+            && res.desc.storage != nxkit_metal::Storage::Memoryless
+            && (rec.residency == nxkit_nvn::resource::Residency::GuestNewer
+                || (res.fresh && rec.residency == nxkit_nvn::resource::Residency::InSync)
+                || (res.reupload && rec.residency == nxkit_nvn::resource::Residency::InSync))
+    }
 }
 
 #[cfg(test)]

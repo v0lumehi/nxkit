@@ -111,8 +111,8 @@ pub(super) fn after_store() -> Dependency {
 mod tests {
     use super::*;
     use nxkit_metal::{
-        ArgumentTable, ColorAttachment, Context, DepthAttachment, Format, FrameRing,
-        RenderCommand, Texture, TextureDesc,
+        ArgumentTable, ColorAttachment, Context, DepthAttachment, Format, FrameRing, RenderCommand,
+        Texture, TextureDesc,
     };
 
     #[test]

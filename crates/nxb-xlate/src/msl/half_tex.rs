@@ -42,10 +42,7 @@ fn parse_float_tex_decl(trimmed: &str) -> Option<(&str, &str)> {
             && rest.starts_with(char::is_whitespace)
         {
             let rest = rest.trim_start();
-            let name_len = rest
-                .bytes()
-                .take_while(|&b| is_ident_byte(b))
-                .count();
+            let name_len = rest.bytes().take_while(|&b| is_ident_byte(b)).count();
             if name_len > 0 && rest[name_len..].trim_start().starts_with("[[id(") {
                 return Some((kind, &rest[..name_len]));
             }
@@ -303,20 +300,20 @@ pub fn try_narrow_half_textures(msl: &str) -> Option<String> {
     }
 
     // Ensure pre-existing translated MSL with dm_bmix(float, ...) gets half overloads too.
-    if msl.contains("dm_bmix(float r, float w, float4 k)") && !msl.contains("dm_bmix(half4 r,") {
-        if let Some(pos) = out
+    if msl.contains("dm_bmix(float r, float w, float4 k)")
+        && !msl.contains("dm_bmix(half4 r,")
+        && let Some(pos) = out
             .iter()
             .position(|l| l.contains("dm_bmix(float r, float w, float4 k)"))
-        {
-            out.insert(
-                pos + 1,
-                "static inline __attribute__((always_inline)) half dm_bmix(half r, half w, float4 k) { return r + (w - r) * half(k.x); }".to_string(),
-            );
-            out.insert(
-                pos + 1,
-                "static inline __attribute__((always_inline)) half4 dm_bmix(half4 r, half4 w, float4 k) { return r + (w - r) * half4(k); }".to_string(),
-            );
-        }
+    {
+        out.insert(
+            pos + 1,
+            "static inline __attribute__((always_inline)) half dm_bmix(half r, half w, float4 k) { return r + (w - r) * half(k.x); }".to_string(),
+        );
+        out.insert(
+            pos + 1,
+            "static inline __attribute__((always_inline)) half4 dm_bmix(half4 r, half4 w, float4 k) { return r + (w - r) * half4(k); }".to_string(),
+        );
     }
 
     let mut joined = out.join("\n");

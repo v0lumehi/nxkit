@@ -42,7 +42,8 @@ pub fn try_lower_atomic_float(msl: &str) -> Option<String> {
     let mut i = 0;
 
     while i + 2 < lines.len() {
-        if lines[i].trim() == "do" && lines[i + 1].trim() == "{"
+        if lines[i].trim() == "do"
+            && lines[i + 1].trim() == "{"
             && let Some(end_line) = find_flat_do_while_end(&lines, i + 2)
         {
             if let Some(m) = match_float_add_cas(&lines, i, end_line) {
@@ -85,8 +86,7 @@ fn find_flat_do_while_end(lines: &[&str], body_start: usize) -> Option<usize> {
         if t.starts_with("} while (") && t.ends_with(");") {
             return Some(j);
         }
-        if (t.contains('{') || t.contains('}'))
-            && !(t.starts_with("while (") && t.ends_with("{}"))
+        if (t.contains('{') || t.contains('}')) && !(t.starts_with("while (") && t.ends_with("{}"))
         {
             return None;
         }
@@ -162,9 +162,9 @@ fn match_float_add_cas<'a>(
     let live_after = [v_old, v_new, v_res, v_cond]
         .iter()
         .any(|id| any_line_uses_ident(rest, id));
-    let setup_live_after = setup1.iter().any(|l| {
-        parse_pure_v_setup(l.trim()).is_some_and(|(v, _)| any_line_uses_ident(rest, v))
-    });
+    let setup_live_after = setup1
+        .iter()
+        .any(|l| parse_pure_v_setup(l.trim()).is_some_and(|(v, _)| any_line_uses_ident(rest, v)));
 
     let indent_len = lines[start_line]
         .bytes()
@@ -242,11 +242,7 @@ fn parse_pure_v_setup(s: &str) -> Option<(&str, &str)> {
 fn parse_spv_sbuf_elem(s: &str) -> Option<(&str, &str)> {
     let after_prefix = s.strip_prefix(SPV_PREFIX)?;
     let (buf, rest) = after_prefix.split_once(")._m0[")?;
-    if buf.is_empty()
-        || !buf
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
+    if buf.is_empty() || !buf.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return None;
     }
     let idx = rest.strip_suffix(']')?;
@@ -263,7 +259,10 @@ fn parse_float_load_line(s: &str) -> Option<(&str, &str, &str)> {
     if !is_v_ident(v_old) {
         return None;
     }
-    let inner = rhs.trim().strip_prefix("as_type<float>(")?.strip_suffix(')')?;
+    let inner = rhs
+        .trim()
+        .strip_prefix("as_type<float>(")?
+        .strip_suffix(')')?;
     let (buf, idx) = parse_spv_sbuf_elem(inner)?;
     Some((v_old, buf, idx))
 }
@@ -298,7 +297,12 @@ fn split_top_level_plus(s: &str) -> Option<(&str, &str)> {
             b')' => paren = paren.saturating_sub(1),
             b'[' => bracket += 1,
             b']' => bracket = bracket.saturating_sub(1),
-            b'+' if paren == 0 && bracket == 0 && bytes[i..].starts_with(b"+ ") && i > 0 && bytes[i - 1] == b' ' => {
+            b'+' if paren == 0
+                && bracket == 0
+                && bytes[i..].starts_with(b"+ ")
+                && i > 0
+                && bytes[i - 1] == b' ' =>
+            {
                 if split_pos.is_some() {
                     return None;
                 }
@@ -465,7 +469,10 @@ fn emit_lowered_block(out: &mut String, m: &CasLoop<'_>, n: usize) {
             "{ind1}if (simd_all(dm_af_idx_{n} == simd_broadcast_first(dm_af_idx_{n})))"
         );
         let _ = writeln!(out, "{ind1}{{");
-        let _ = writeln!(out, "{ind1}    float dm_af_sum_{n} = simd_sum(dm_af_val_{n});");
+        let _ = writeln!(
+            out,
+            "{ind1}    float dm_af_sum_{n} = simd_sum(dm_af_val_{n});"
+        );
         let _ = writeln!(out, "{ind1}    if (simd_is_first())");
         let _ = writeln!(out, "{ind1}    {{");
         let _ = writeln!(

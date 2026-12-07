@@ -8,10 +8,6 @@
 //! `MTL4Compiler::newRenderPipelineStateBySpecializationWithDescriptor` fills in the colour state, which costs a small
 //! fraction of a compile. Only colour attachment state can be specialized, so the archived pipeline serves the draws
 //! whose other state (vertex layout, sample count, alpha to coverage, ICB support) is the archived one.
-//!
-//! With [`ArchiveConfig::compile_bases`](super::ArchiveConfig::compile_bases) a base the archive lacks is compiled
-//! once: for a pair the archive lacks, and for every other state of the rest of the pipeline (a vertex layout, four
-//! samples, ...), with the colour attachments unspecialized. Every colour state after that is a specialization.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -50,7 +46,6 @@ pub(super) struct Bases {
     by_base: RwLock<HashMap<BaseKey, Option<Base>>>,
     found: AtomicU64,
     rejected: AtomicU64,
-    compiled: AtomicU64,
     missing: AtomicU64,
     specialized: AtomicU64,
     failed: AtomicU64,
@@ -180,8 +175,7 @@ impl PipelineCache {
         }
     }
 
-    /// The unspecialized pipeline of the base of `desc`, made once per base. A base in the archived state is asked
-    /// from the archive. A base the archive lacks is compiled when the cache compiles bases.
+    /// The unspecialized pipeline of the base of `desc`, fetched from `archive` once per base.
     fn base(
         &self,
         archive: Option<&ProtocolObject<dyn MTL4Archive>>,
@@ -218,13 +212,6 @@ impl PipelineCache {
                 }),
                 &b.found,
             ),
-            None if self.compile_bases => match self.compile_base(&d) {
-                Ok(base) => (Some(base), &b.compiled),
-                Err(e) => {
-                    b.refused("base", desc, &e);
-                    (None, &b.missing)
-                }
-            },
             None => (None, &b.missing),
         };
         let fresh = b
@@ -266,45 +253,13 @@ impl PipelineCache {
         found.map(|raw| (raw, MTLPrimitiveTopologyClass::Unspecified))
     }
 
-    /// Compiles the unspecialized pipeline of `d`. Metal refuses a vertex function that writes the point size with a
-    /// line or triangle class, as it does for a full compile (the host's `build_render` falls back the same way), so
-    /// such a base is compiled again without a class.
-    fn compile_base(&self, d: &MTL4RenderPipelineDescriptor) -> Result<Base, String> {
-        let compile = |d: &MTL4RenderPipelineDescriptor| {
-            self.generation()
-                .compiler
-                .newRenderPipelineStateWithDescriptor_compilerTaskOptions_error(
-                    d,
-                    Some(&self.options),
-                )
-                .map(|raw| RenderPipeline { raw })
-                .map_err(|e| e.localizedDescription().to_string())
-        };
-        let topology = d.inputPrimitiveTopology();
-        match compile(d) {
-            Ok(pipeline) => Ok(Base { pipeline, topology }),
-            Err(e)
-                if e.contains("point size")
-                    && topology != MTLPrimitiveTopologyClass::Unspecified
-                    && topology != MTLPrimitiveTopologyClass::Point =>
-            {
-                d.setInputPrimitiveTopology(MTLPrimitiveTopologyClass::Unspecified);
-                compile(d).map(|pipeline| Base {
-                    pipeline,
-                    topology: MTLPrimitiveTopologyClass::Unspecified,
-                })
-            }
-            Err(e) => Err(e),
-        }
-    }
-
     /// How the specialization of archived pipelines went so far.
     pub fn base_stats(&self) -> BaseStats {
         let b = &self.bases;
         BaseStats {
             found: b.found.load(Ordering::Relaxed),
             rejected: b.rejected.load(Ordering::Relaxed),
-            compiled: b.compiled.load(Ordering::Relaxed),
+            compiled: 0,
             missing: b.missing.load(Ordering::Relaxed),
             specialized: b.specialized.load(Ordering::Relaxed),
             failed: b.failed.load(Ordering::Relaxed),

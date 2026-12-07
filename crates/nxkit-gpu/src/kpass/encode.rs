@@ -514,12 +514,7 @@ fn dispatch_batch(
         stats.draws += 1;
         stats.kpass_passes += 1;
     }
-    let _ = crate::fence::compute_signal_many(
-        sh,
-        &mut enc,
-        signal_indices.iter().copied(),
-        stats,
-    );
+    let _ = crate::fence::compute_signal_many(sh, &mut enc, signal_indices.iter().copied(), stats);
     enc.end();
     Ok(())
 }

@@ -220,12 +220,7 @@ pub(super) fn collect_facts(
                         || r.desc.kind == TextureKind::D3
                 })
             });
-        if has_gate
-            || bad_att
-            || pool_fb
-            || has_buffer_copy
-            || has_query(idx, range.clone())
-        {
+        if has_gate || bad_att || pool_fb || has_buffer_copy || has_query(idx, range.clone()) {
             f.anchor = true;
             out.push(f);
             continue;

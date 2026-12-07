@@ -14,6 +14,8 @@ struct ComboViews {
     only_frag: bool,
 }
 
+type SeenTexKey = (usize, (usize, usize, usize, usize), u32);
+
 /// Reusable per-frame scratch collections for [`Gpu::fit_handles`].
 pub(in crate::gpu) struct FitScratch {
     needed: Vec<(u64, nxkit_metal::TextureKind)>,
@@ -23,7 +25,7 @@ pub(in crate::gpu) struct FitScratch {
     combo_cache: FastMap<(usize, usize, usize, usize), ComboViews>,
     quick_fit: Box<[(u64, nxkit_metal::TextureKind, u32); 4096]>,
     seen_draws: Box<[(usize, u32); 1024]>,
-    seen_tex: Box<[(usize, (usize, usize, usize, usize), u32); 256]>,
+    seen_tex: Box<[SeenTexKey; 256]>,
     epoch: u32,
 }
 

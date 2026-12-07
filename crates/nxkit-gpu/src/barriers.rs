@@ -532,60 +532,19 @@ impl BarrierState {
                 };
                 self.buf_hazard.note_writer(&planner, exec_pos, st, ep);
             }
-            for &(id, sub) in &t.writes {
-                let id = aliases.get(&id).unwrap_or(&id);
-                let sub = sub.filter(|_| !single_subres.contains(id));
-                let th = self.pending.entry(*id).or_default();
-                // A render pass writes a compressed attachment through a block shadow and a blit after the pass.
-                let stages = if is_render {
-                    if blit_written.contains(id) {
-                        Stages::FRAGMENT | Stages::BLIT
-                    } else {
-                        Stages::FRAGMENT
-                    }
-                } else {
-                    mine
-                };
-                let alias_write = kp && !direct_kpass_tex.contains(id);
-                let fence_write = !(is_render && blit_written.contains(id));
-                th.record_write(sub, stages, alias_write, fence_write, exec_pos, ep);
-            }
-            let vs_stages = if is_render { Stages::VERTEX } else { mine };
-            for &id in &t.pre_reads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                self.pending
-                    .entry(*id)
-                    .or_default()
-                    .record_read(None, vs_stages, exec_pos, ep);
-            }
-            let mesh_stages = if is_render {
-                Stages::OBJECT | Stages::MESH
-            } else {
-                mine
-            };
-            for &id in &t.mesh_reads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                self.pending
-                    .entry(*id)
-                    .or_default()
-                    .record_read(None, mesh_stages, exec_pos, ep);
-            }
-            let frag_stages = if is_render { Stages::FRAGMENT } else { mine };
-            for &id in &t.reads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                self.pending
-                    .entry(*id)
-                    .or_default()
-                    .record_read(None, frag_stages, exec_pos, ep);
-            }
-            for &(id, sub) in &t.att_loads {
-                let id = aliases.get(&id).unwrap_or(&id);
-                let sub = (!single_subres.contains(id)).then_some(sub);
-                self.pending
-                    .entry(*id)
-                    .or_default()
-                    .record_read(sub, frag_stages, exec_pos, ep);
-            }
+            fences::record_pass_textures(
+                &mut self.pending,
+                &t,
+                aliases,
+                single_subres,
+                blit_written,
+                direct_kpass_tex,
+                is_render,
+                kp,
+                mine,
+                exec_pos,
+                ep,
+            );
             out.before_pre[index] = pre_dep;
             out.before[index] = dep;
             out.exec_pos[index] = Some(exec_pos);

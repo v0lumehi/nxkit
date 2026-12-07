@@ -138,7 +138,7 @@ impl Gpu {
             let mut decoded = None;
             let start_owned = p.start.to_vec();
             let stop_owned = p.stop.map(<[u64]>::to_vec);
-            let walk_prof = hitch.then(|| &self.pump_prof.walk_ns);
+            let walk_prof = hitch.then_some(&self.pump_prof.walk_ns);
             let mut decode = || match crate::nvn::frametime::sub(2, || {
                 let t = hitch.then(std::time::Instant::now);
                 let r = front.decode_pieces(queue as usize, p.handle, p.cuts);
@@ -200,7 +200,13 @@ impl Gpu {
             if let Some(e) = err {
                 return Err(e.into());
             }
-            let mut parts = decoded.expect("decode_pieces succeeded");
+            let Some(mut parts) = decoded.filter(|p| !p.is_empty()) else {
+                log_once(
+                    "queue-split-missing",
+                    format_args!("decode_pieces produced no parts"),
+                );
+                return Ok(());
+            };
             if parts.len() != p.cuts.len() + 1 {
                 log_once(
                     "queue-split-parts",

@@ -41,6 +41,48 @@ pub(super) fn clear_at(sh: &EncodeCtx<'_>, cmd_idx: u32) -> ClearDetail {
     sh.detail.clears.get(at).copied().unwrap_or_default()
 }
 
+pub(crate) fn range_draws(
+    ordinals: &[crate::ordinal::Ordinal],
+    pass: &Pass,
+) -> std::ops::Range<u32> {
+    let first = ordinals.get(pass.cmds.start as usize).map_or(0, |o| o.draw);
+    let end = ordinals
+        .get(pass.cmds.end as usize)
+        .map_or(first, |o| o.draw);
+    first..end.max(first)
+}
+
+pub(super) fn draw_range(sh: &EncodeCtx<'_>, pass: &Pass) -> std::ops::Range<u32> {
+    range_draws(sh.ordinals, pass)
+}
+
+/// Which draws of `range` (the draws of `pass`) a false render condition leaves out, by their place in the range.
+/// None when the frame has no such command.
+pub(super) fn disabled_in_pass(
+    frame: &nxkit_nvn::frame::Frame,
+    pass: &Pass,
+    range: &std::ops::Range<u32>,
+) -> Option<Vec<bool>> {
+    if frame.disabled.is_empty() {
+        return None;
+    }
+    let off: Vec<bool> = pass
+        .cmds
+        .clone()
+        .filter(|i| matches!(frame.cmds.get(*i as usize), Some(Cmd::Draw { .. })))
+        .map(|i| frame.skips(i))
+        .collect();
+    (off.len() == range.len() && off.contains(&true)).then_some(off)
+}
+
+pub(super) fn disabled_draws(
+    sh: &EncodeCtx<'_>,
+    pass: &Pass,
+    range: &std::ops::Range<u32>,
+) -> Option<Vec<bool>> {
+    disabled_in_pass(sh.frame, pass, range)
+}
+
 /// The clear values that a pass starts with. The analysis cut the pass at the first full clear of a slot, so the
 /// command is inside the pass.
 pub(super) fn clear_of(sh: &EncodeCtx<'_>, pass: &Pass, slot: Slot) -> ClearDetail {
@@ -334,13 +376,12 @@ pub(super) fn setup(sh: &EncodeCtx<'_>, index: usize, pass: &Pass) -> Result<Set
         {
             l = MLoad::DontCare;
         }
-        let depth_ro = a.slot == Slot::Depth
-            && sh.depth_ro.get(index).copied().unwrap_or(false)
-            && sh
-                .pass_merge
-                .tails(index)
-                .iter()
-                .all(|&ti| crate::barriers::depth::tail_keeps_depth_ro(sh.plan, sh.depth_ro, ti));
+        let depth_ro =
+            a.slot == Slot::Depth
+                && sh.depth_ro.get(index).copied().unwrap_or(false)
+                && sh.pass_merge.tails(index).iter().all(|&ti| {
+                    crate::barriers::depth::tail_keeps_depth_ro(sh.plan, sh.depth_ro, ti)
+                });
         let s = if depth_ro {
             MStore::DontCare
         } else {

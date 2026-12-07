@@ -55,10 +55,10 @@ mod gmem_cache;
 mod gmem_raw;
 #[cfg(test)]
 mod gmem_tests;
-pub mod handles;
 pub mod half_tex;
 #[cfg(test)]
 mod half_tex_tests;
+pub mod handles;
 pub mod hmma;
 pub mod inst_alu;
 pub mod inst_img;

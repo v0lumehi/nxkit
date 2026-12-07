@@ -134,3 +134,49 @@ impl WaveHazards {
         }
     }
 }
+
+pub(super) fn finalize_kpass_candidates(
+    plan: &nxkit_nvn::passes::PassPlan,
+    clear_fold: &crate::clearfold::ClearFold,
+    textures: &crate::fastmap::FastMap<nxkit_nvn::resource::TexId, crate::textures::Res>,
+    candidates: &mut [(usize, [nxkit_nvn::resource::TexId; 4], usize, bool)],
+    is_kpass: &mut [bool],
+) -> usize {
+    let mut non_kpass_bids: crate::fastmap::FastSet<nxkit_nvn::resource::TexId> =
+        crate::fastmap::FastSet::default();
+    for (idx, pass) in plan.passes.iter().enumerate() {
+        if pass.kind != nxkit_nvn::passes::PassKind::Render
+            || clear_fold.skips(idx)
+            || is_kpass[idx]
+        {
+            continue;
+        }
+        let atts = plan.attachments_of(pass);
+        let has_touched = atts.iter().any(|a| !a.is_untouched());
+        for a in atts {
+            if has_touched && a.is_untouched() {
+                continue;
+            }
+            if matches!(a.slot, nxkit_nvn::passes::Slot::Color(_)) {
+                let bid = textures.get(&a.tex).map_or(a.tex, |r| r.barrier_id);
+                non_kpass_bids.insert(bid);
+            }
+        }
+    }
+    super::filter_candidates(
+        plan.passes.len(),
+        |i| plan.passes[i].kind,
+        Some(clear_fold),
+        candidates,
+        &mut non_kpass_bids,
+    );
+    let mut count = 0usize;
+    for (idx, _, _, active) in candidates.iter() {
+        if *active {
+            count += 1;
+        } else {
+            is_kpass[*idx] = false;
+        }
+    }
+    count
+}

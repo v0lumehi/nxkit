@@ -30,7 +30,12 @@ fn make_shader(extra_decls: &str, body_stmts: &str, tail_stmts: &str, count: usi
 
 #[test]
 fn skips_body_gmem_and_small_shaders_allows_helper_gmem_and_loop_free() {
-    let gmem_in_body = make_shader("", "        v10 = dm_gmem_load();\n", "    v1 = v10;\n", 300);
+    let gmem_in_body = make_shader(
+        "",
+        "        v10 = dm_gmem_load();\n",
+        "    v1 = v10;\n",
+        300,
+    );
     assert!(try_lower_frag_fp16(&gmem_in_body).is_none());
 
     let small = make_shader("", "        v10 = v0 * 0.5f;\n", "    v1 = v10;\n", 100);
@@ -224,7 +229,10 @@ fn wraps_cbuf_load_with_trailing_component_swizzle() {
          }\nfragment main0_out main0_f(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]]) { main0_out o; return o; }\n",
     );
     let out = try_lower_frag_fp16(&s).expect("should lower with swizzled cbuf load");
-    assert!(out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0].x)"), "{out}");
+    assert!(
+        out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0].x)"),
+        "{out}"
+    );
     assert!(
         !out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0]).x"),
         "{out}"
@@ -395,7 +403,13 @@ fn texture2d_uv_and_gradient_still_taint_transitively() {
          }\nfragment main0_out main0_f(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]]) { main0_out o; return o; }\n",
     );
     let out = try_lower_frag_fp16(&s).expect("2d uv + gradient shader should lower");
-    for v in ["float v10;", "float v20;", "float v250;", "float v251;", "float v252;"] {
+    for v in [
+        "float v10;",
+        "float v20;",
+        "float v250;",
+        "float v251;",
+        "float v252;",
+    ] {
         assert!(out.contains(v), "expected {v} in FP32\n{out}");
     }
 }

@@ -25,8 +25,6 @@ pub struct HostEnv {
     pub stall_dump: Option<f64>,
     /// `NXKIT_GUEST_KEEP` (on unless `0`): the kernel pins the pages under the GPU buffer.
     pub guest_keep: bool,
-    /// `NXKIT_GUEST_WIRE` (off unless set and not `0`): the guest range is wired with `mlock`.
-    pub guest_wire: bool,
     /// `NXKIT_PIPELINE_CACHE_DIR` (not empty): the folder of the runtime pipeline cache.
     pub pipeline_cache_dir: Option<PathBuf>,
     /// `NXKIT_SET_REFRESH`: the refresh rate to set, over the `set_refresh` key.
@@ -159,7 +157,6 @@ impl HostEnv {
                 .ok()
                 .and_then(|v| v.trim().parse::<f64>().ok()),
             guest_keep: env.var("NXKIT_GUEST_KEEP").map_or(true, |v| v != "0"),
-            guest_wire: env.var("NXKIT_GUEST_WIRE").is_ok_and(|v| v != "0"),
             pipeline_cache_dir: env
                 .var_os("NXKIT_PIPELINE_CACHE_DIR")
                 .filter(|d| !d.is_empty())
@@ -354,9 +351,6 @@ pub struct RunSettings {
     /// The encoder.
     #[cfg(target_os = "macos")]
     pub gpu: nxkit_gpu::GpuEnv,
-    /// `NXKIT_PIPELINE_BASES` (read by `nxkit-gpu`), for `GpuSettings`.
-    #[cfg(target_os = "macos")]
-    pub gpu_bases: bool,
     /// `NXKIT_PIPELINE_SPECIALIZE` (read by `nxkit-gpu`), for `GpuSettings`.
     #[cfg(target_os = "macos")]
     pub gpu_specialize: bool,
@@ -382,8 +376,6 @@ impl RunSettings {
             ue: nxkit_ue::settings::UeSettings::from_env(env),
             #[cfg(target_os = "macos")]
             gpu,
-            #[cfg(target_os = "macos")]
-            gpu_bases: nxkit_gpu::pipeline_bases(env),
             #[cfg(target_os = "macos")]
             gpu_specialize: nxkit_gpu::pipeline_specialize(env),
         }
@@ -421,10 +413,9 @@ mod tests {
     #[test]
     fn the_keys_parse_as_the_reads_did() {
         let d = HostEnv::default();
-        assert!(d.guest_keep && !d.guest_wire && d.vrr && !d.archive_shards_off && !d.fullscreen);
+        assert!(d.guest_keep && d.vrr && !d.archive_shards_off && !d.fullscreen);
         assert_eq!((d.shard_lru, d.encode_threads, d.scale), (0, 0, 1.0));
         let s = HostEnv::from_env(&Env::from_pairs([
-            ("NXKIT_GUEST_WIRE", "1"),
             ("NXKIT_SET_REFRESH", " 60"),
             ("NXKIT_TIMED_PRESENT", "0"),
             ("NXKIT_ARCHIVE_SHARDS", "off"),
@@ -432,7 +423,7 @@ mod tests {
             ("NXKIT_LANGUAGE", "  "),
             ("NXKIT_PIPELINE_CACHE_DIR", ""),
         ]));
-        assert!(s.guest_wire && s.archive_shards_off);
+        assert!(s.archive_shards_off);
         assert_eq!(s.set_refresh, Some(60));
         assert_eq!(s.timed_present, Some(false));
         assert_eq!(s.scale, 2.0);

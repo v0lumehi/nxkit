@@ -43,15 +43,12 @@ impl Hasher for FxHasher {
 
     #[inline]
     fn write(&mut self, bytes: &[u8]) {
-        let mut i = 0;
-        while i + 8 <= bytes.len() {
-            let chunk = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
-            self.mix(chunk);
-            i += 8;
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &c in chunks {
+            self.mix(u64::from_ne_bytes(c));
         }
-        while i < bytes.len() {
-            self.mix(u64::from(bytes[i]));
-            i += 1;
+        for &b in rem {
+            self.mix(u64::from(b));
         }
     }
 

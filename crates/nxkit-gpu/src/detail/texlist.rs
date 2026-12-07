@@ -263,9 +263,6 @@ mod tests {
         d.push_draw(draw(&[1]));
         assert_eq!(d.tex_handles(), None, "the same count after a truncation");
         let mut d = filled();
-        d.extend_draws_with_flags(&[draw(&[8])], 0);
-        assert_eq!(d.tex_handles(), None, "the draws of a template");
-        let mut d = filled();
         d.tex_handles_broken();
         assert_eq!(d.tex_handles(), None);
         let raw = FrameDetail {

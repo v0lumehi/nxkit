@@ -282,7 +282,13 @@ fn read_texels(
                 return Err(other(format!(
                     "the GPU wrote texture {:?} (format {:#x}, {}x{}, flags {:#x}, level {} layer {}) and the backend \
                      could not copy it back, so the CPU cannot read it",
-                    t.id, t.desc.format, t.desc.width, t.desc.height, t.desc.flags, p.level, p.layer0,
+                    t.id,
+                    t.desc.format,
+                    t.desc.width,
+                    t.desc.height,
+                    t.desc.flags,
+                    p.level,
+                    p.layer0,
                 )));
             }
         }

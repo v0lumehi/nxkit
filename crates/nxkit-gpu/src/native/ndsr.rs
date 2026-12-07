@@ -11,8 +11,6 @@
 //! dispatch (`ndsr.fallback`), never a wrong picture. `NXKIT_NDSR=0` turns the network off, `NXKIT_NDSR_COMPARE=1` runs
 //! both on a sampled frame and prints the largest difference per channel.
 
-use std::hash::{BuildHasher, Hasher};
-
 use nxkit_metal::Format;
 use nxkit_ndsr::plan::{Binding, Buffer, GameResource, Plan, Source, Step};
 
@@ -232,7 +230,10 @@ fn scaled_dims_of(info: &RunInfo<'_>) -> Result<([u32; 2], [u32; 2]), String> {
         return Err(format!("key {ndsr_key:?} is not an NDSR network"));
     };
     if !api::is_light(net) || !matches!(api::variant(net), Variant::B | Variant::C) {
-        return Err(format!("{} is not a supported vr_light B/C network", api::key(net)));
+        return Err(format!(
+            "{} is not a supported vr_light B/C network",
+            api::key(net)
+        ));
     }
     let (input, output) = pictures(info).ok_or("SMAA input or NDSR output is not bound")?;
     if !input.scaled || !output.scaled {
@@ -252,12 +253,7 @@ fn scaled_dims_of(info: &RunInfo<'_>) -> Result<([u32; 2], [u32; 2]), String> {
             output.format
         ));
     }
-    let push = info
-        .pushes
-        .get(SMAA_LEAD)
-        .copied()
-        .flatten()
-        .unwrap_or(&[]);
+    let push = info.pushes.get(SMAA_LEAD).copied().flatten().unwrap_or(&[]);
     Ok((
         scaled_dim(push, 2, 3, input),
         scaled_dim(push, 6, 7, output),
@@ -278,7 +274,9 @@ impl Replacement for NdsrScaled {
     }
 
     fn find_in(&self, keys: &[&str], scale: f32) -> Option<Run> {
-        (scale > 1.0 && scaled_enabled()).then(|| self.find(keys)).flatten()
+        (scale > 1.0 && scaled_enabled())
+            .then(|| self.find(keys))
+            .flatten()
     }
 
     fn allow_scaled(&self) -> bool {
@@ -310,28 +308,30 @@ impl Replacement for NdsrScaled {
     }
 
     fn shape(&self, info: &RunInfo<'_>) -> Shape {
-        match scaled_dims_of(info) {
-            Ok((src, dst)) => {
-                let (input, output) = pictures(info).expect("validated above");
-                Shape {
-                    blobs: &[],
-                    tag: vec![
-                        src[0],
-                        src[1],
-                        dst[0],
-                        dst[1],
-                        input.width,
-                        input.height,
-                        output.width,
-                        output.height,
-                    ],
-                    refusal: None,
-                }
-            }
-            Err(why) => Shape {
+        match (scaled_dims_of(info), pictures(info)) {
+            (Ok((src, dst)), Some((input, output))) => Shape {
+                blobs: &[],
+                tag: vec![
+                    src[0],
+                    src[1],
+                    dst[0],
+                    dst[1],
+                    input.width,
+                    input.height,
+                    output.width,
+                    output.height,
+                ],
+                refusal: None,
+            },
+            (Err(why), _) => Shape {
                 blobs: &[],
                 tag: Vec::new(),
                 refusal: Some(why),
+            },
+            (Ok(_), None) => Shape {
+                blobs: &[],
+                tag: Vec::new(),
+                refusal: Some("SMAA input or NDSR output is not bound".into()),
             },
         }
     }
@@ -545,183 +545,9 @@ fn word(push: &[u8], i: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b))
 }
 
-/// The input and output sizes the plan is made for. The push words say them (`ndsr-native.md` section 7.9: words 2 and 3
-/// are `W_in - 1` and `H_in - 1`, words 6 and 7 are `W_out - 1` and `H_out - 1`), because the game may render into a
-/// part of a larger target. When the words are missing or do not fit inside the pictures, the pictures' sizes stand.
-fn plan_sizes(push: &[u8], input: &Bound, output: &Bound) -> ([u32; 2], [u32; 2]) {
-    let from_push = |a: usize, b: usize, max: [u32; 2]| {
-        let (w, h) = (
-            word(push, a)?.checked_add(1)?,
-            word(push, b)?.checked_add(1)?,
-        );
-        (w <= max[0] && h <= max[1]).then_some([w, h])
-    };
-    let (pi, po) = ([input.width, input.height], [output.width, output.height]);
-    (
-        from_push(2, 3, pi).unwrap_or(pi),
-        from_push(6, 7, po).unwrap_or(po),
-    )
-}
-
-/// The push words that change the kernel's result: the sizes, offsets and reciprocals (2 to 9), the unsharp strength
-/// and the dither switch (18, 19). For vr_light, they are the tile, its mapping, the output size and the strength (18
-/// to 28, section 15.4). The others are not read (section 7.9). A word that moves every frame would make a plan every
-/// frame.
-fn push_tag(push: &[u8], light: bool) -> u64 {
-    let mut h = foldhash::fast::FixedState::with_seed(0).build_hasher();
-    for i in (2..10).chain(18..if light { 29 } else { 20 }) {
-        h.write_u32(word(push, i).unwrap_or(u32::MAX));
-    }
-    h.finish()
-}
-
-fn hash_str(s: &str) -> u64 {
-    let mut h = foldhash::fast::FixedState::with_seed(0).build_hasher();
-    h.write(s.as_bytes());
-    h.finish()
-}
-
-fn halves(v: u64) -> [u32; 2] {
-    [v as u32, (v >> 32) as u32]
-}
-
-/// What the run is: its weights, its tag and a reason to refuse it.
-fn shape_of(info: &RunInfo<'_>) -> Shape {
-    let refused = |blobs, tag, why: String| Shape {
-        blobs,
-        tag,
-        refusal: Some(why),
-    };
-    let Some((_, net)) = api::find(&info.keys) else {
-        return refused(
-            &BLOBS_FULL,
-            Vec::new(),
-            format!("the key {:?} is no network of the table", info.keys),
-        );
-    };
-    let blobs: &'static [BlobSpec] = match api::blob_len(net) as u64 {
-        FULL_BLOB => &BLOBS_FULL,
-        SMALL_BLOB => &BLOBS_SMALL,
-        n => {
-            return refused(
-                &BLOBS_FULL,
-                Vec::new(),
-                format!("{}: weights of {n:#x} bytes", api::key(net)),
-            );
-        }
-    };
-    let mut tag = halves(hash_str(api::key(net))).to_vec();
-    let Some((input, output)) = pictures(info) else {
-        return refused(blobs, tag, "tex0 or img1 is not bound".into());
-    };
-    let Some(push) = info.pushes.first().copied().flatten() else {
-        return refused(
-            blobs,
-            tag,
-            "the network dispatch pushed no constants".into(),
-        );
-    };
-    let (size_in, size_out) = plan_sizes(push, input, output);
-    tag.extend([size_in[0], size_in[1], size_out[0], size_out[1]]);
-    let light = api::is_light(net);
-    tag.extend(halves(push_tag(push, light)));
-    let variant = api::variant(net);
-    let inputs: &[Format] = if light {
-        &LIGHT_INPUT_FORMATS
-    } else {
-        &INPUT_FORMATS
-    };
-    let refusal = if let Some(why) = api::unsupported(net) {
-        Some(why)
-    } else if !inputs.contains(&input.format) {
-        Some(format!(
-            "tex0 has format {:?}, not one of {inputs:?}",
-            input.format
-        ))
-    } else if !variant.output_formats(light).contains(&output.format) {
-        Some(format!(
-            "{}: img1 has format {:?}, variant {variant:?} writes {:?}",
-            api::key(net),
-            output.format,
-            variant.output_formats(light)
-        ))
-    } else {
-        None
-    };
-    Shape {
-        blobs,
-        tag,
-        refusal,
-    }
-}
-
-/// The surface of `nxkit-ndsr` this file codes against. A rename there changes this module and nothing else.
-mod api {
-    use super::Variant;
-    use nxkit_ndsr::net::{Net, Pack};
-    use nxkit_ndsr::plan::Plan;
-    use nxkit_ndsr::{fingerprint, kernels, msl, net};
-
-    pub(super) fn find(keys: &[&str]) -> Option<(usize, &'static Net)> {
-        fingerprint::find(keys)
-    }
-
-    pub(super) fn weights_ok(net: &Net, blob: &[u8]) -> bool {
-        fingerprint::weights_ok(net, blob)
-    }
-
-    pub(super) fn plan(
-        net: &Net,
-        blob: &[u8],
-        size_in: [u32; 2],
-        size_out: [u32; 2],
-        push: &[u8],
-    ) -> Result<Plan, String> {
-        kernels::plan(net, blob, size_in, size_out, push)
-    }
-
-    pub(super) fn source() -> &'static str {
-        msl::SOURCE
-    }
-
-    pub(super) fn key(net: &Net) -> &'static str {
-        net.key
-    }
-
-    pub(super) fn blob_len(net: &Net) -> usize {
-        net.blob().len as usize
-    }
-
-    /// Why the network is not run natively, if it is not: the vr programs and the vr_light programs that have a
-    /// kernel run, agl_ndsr does not.
-    pub(super) fn unsupported(net: &Net) -> Option<String> {
-        let runs = match net.pack {
-            Pack::Vr => true,
-            Pack::VrLight => kernels::light::find(net).is_some(),
-            Pack::Agl => false,
-        };
-        (!runs).then(|| {
-            format!(
-                "{}: the {} pack is not run natively yet",
-                net.key,
-                net.pack.name()
-            )
-        })
-    }
-
-    /// The program is of the vr_light pack.
-    pub(super) fn is_light(net: &Net) -> bool {
-        net.pack == Pack::VrLight
-    }
-
-    pub(super) fn variant(net: &Net) -> Variant {
-        match net.variant {
-            net::Variant::A => Variant::A,
-            net::Variant::B => Variant::B,
-            net::Variant::C => Variant::C,
-        }
-    }
-}
+#[path = "ndsr_api.rs"]
+mod ndsr_api;
+use ndsr_api::{api, plan_sizes, shape_of};
 
 #[cfg(test)]
 mod tests;

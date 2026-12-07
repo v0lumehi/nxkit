@@ -81,6 +81,7 @@ pub(crate) use emit::ChunkScratch;
 use emit::*;
 use icb::run_icb;
 pub(crate) use preprep::{PreppedPasses, adjust_weights as preprep_weights, prepare_mega_passes};
+pub(crate) use setup::range_draws;
 use setup::*;
 use tracker::*;
 
@@ -104,48 +105,6 @@ impl Tables {
             copy: ArgumentTable::new(ctx, 31, 4)?,
         })
     }
-}
-
-pub(crate) fn range_draws(
-    ordinals: &[crate::ordinal::Ordinal],
-    pass: &Pass,
-) -> std::ops::Range<u32> {
-    let first = ordinals.get(pass.cmds.start as usize).map_or(0, |o| o.draw);
-    let end = ordinals
-        .get(pass.cmds.end as usize)
-        .map_or(first, |o| o.draw);
-    first..end.max(first)
-}
-
-pub(super) fn draw_range(sh: &EncodeCtx<'_>, pass: &Pass) -> std::ops::Range<u32> {
-    range_draws(sh.ordinals, pass)
-}
-
-/// Which draws of `range` (the draws of `pass`) a false render condition leaves out, by their place in the range.
-/// None when the frame has no such command.
-pub(super) fn disabled_in_pass(
-    frame: &nxkit_nvn::frame::Frame,
-    pass: &Pass,
-    range: &std::ops::Range<u32>,
-) -> Option<Vec<bool>> {
-    if frame.disabled.is_empty() {
-        return None;
-    }
-    let off: Vec<bool> = pass
-        .cmds
-        .clone()
-        .filter(|i| matches!(frame.cmds.get(*i as usize), Some(Cmd::Draw { .. })))
-        .map(|i| frame.skips(i))
-        .collect();
-    (off.len() == range.len() && off.contains(&true)).then_some(off)
-}
-
-pub(super) fn disabled_draws(
-    sh: &EncodeCtx<'_>,
-    pass: &Pass,
-    range: &std::ops::Range<u32>,
-) -> Option<Vec<bool>> {
-    disabled_in_pass(sh.frame, pass, range)
 }
 
 /// Whether draw `n` is a transform feedback capture, which `feedback::run` encodes before its pass.
@@ -185,16 +144,7 @@ pub(crate) fn render_pass_with_dep(
     stats: &mut EncodeStats,
 ) {
     render_pass_inner(
-        sh,
-        cb,
-        tables,
-        scratch,
-        cs,
-        index,
-        pass,
-        None,
-        extra_dep,
-        stats,
+        sh, cb, tables, scratch, cs, index, pass, None, extra_dep, stats,
     );
 }
 
@@ -350,39 +300,7 @@ fn render_pass_inner(
     };
     stats.render_passes += 1;
     if crate::diag::gpu_labels() {
-        let first = s
-            .desc
-            .colors
-            .iter()
-            .flatten()
-            .map(|c| c.texture.desc())
-            .next()
-            .or_else(|| s.desc.depth.as_ref().map(|d| d.texture.desc()));
-        let what = first.map_or_else(String::new, |d| {
-            format!("{}x{} {:?}", d.width, d.height, d.format)
-        });
-        // The fragment program keys of the draws are the keys of the NXKIT_DIAG output, so a pass of a GPU trace maps back.
-        let mut keys: Vec<&str> = Vec::new();
-        for d in range
-            .clone()
-            .filter_map(|n| sh.detail.draws.get(n as usize))
-        {
-            if let Some(k) = d.program.fragment.as_deref()
-                && !keys.contains(&k)
-                && keys.len() < 4
-            {
-                keys.push(k);
-            }
-        }
-        rp.set_label(&format!(
-            "r{index} {what} d{} fs {}",
-            range.len(),
-            if keys.is_empty() {
-                "-".to_owned()
-            } else {
-                keys.join(",")
-            }
-        ));
+        set_pass_gpu_label(sh, &mut rp, &s.desc, index, &range);
     }
     // Coalesce texture, patch, upscale, block-load, and GPU-driven indirect barriers before encoding draws.
     let mut entry = [None; 6];
@@ -520,7 +438,10 @@ fn render_pass_inner(
                         stats,
                     );
                 }
-                if sp.encode(&RenderCommand::Depend(split::after_store())).is_err() {
+                if sp
+                    .encode(&RenderCommand::Depend(split::after_store()))
+                    .is_err()
+                {
                     stats.skipped[Skip::Encode as usize] += 1;
                 }
                 sp.end();
@@ -626,42 +547,21 @@ fn render_pass_inner(
     if let Some(p) = sh.prof {
         p.end_pass_render(&mut rp, index);
     }
-    if had_store && rp.encode(&RenderCommand::Depend(split::after_store())).is_err() {
+    if had_store
+        && rp
+            .encode(&RenderCommand::Depend(split::after_store()))
+            .is_err()
+    {
         stats.skipped[Skip::Encode as usize] += 1;
     }
     crate::fence::render_signal(sh, &mut rp, index, stats);
     rp.end();
     // The barrier plan counts the blit stage as a writer of a compressed attachment (`BarrierState::plan`).
-    if !s.blocks.is_empty() {
-        let stores: Vec<&BlockTarget> = s.blocks.iter().filter(|b| b.2).map(|b| &b.0).collect();
-        if !stores.is_empty()
-            && !blocks::copy(sh.ctx, cb, &tables.vertex, &stores, blocks::Way::Store)
-        {
-            stats.skipped[Skip::Copy as usize] += stores.len() as u32;
-        }
-    }
+    blocks::store_pass_blocks(sh.ctx, cb, &tables.vertex, &s.blocks, stats);
     if let Some(scan) = scan {
         scan.after(sh, cb);
     }
     if (sh.probes.stored_on)() && FOCUS_PASS.with(std::cell::Cell::get) {
-        for a in sh.plan.attachments_of(pass) {
-            if matches!(a.slot, Slot::Color(_))
-                && a.store == StoreAction::Store
-                && let Slot::Color(slot) = a.slot
-            {
-                let Some(Some(color)) = s.desc.colors.get(usize::from(slot)) else {
-                    continue;
-                };
-                (sh.probes.stored)(
-                    sh.ctx,
-                    cb,
-                    &tables.vertex,
-                    pass.cmds.start,
-                    a.tex,
-                    &color.texture,
-                    color.depth_plane,
-                );
-            }
-        }
+        stored_pass_probes(sh, cb, &tables.vertex, pass, &s.desc);
     }
 }

@@ -29,8 +29,6 @@ pub struct ReplayConfig {
     pub archive_shards: Option<PathBuf>,
     /// Maximum open shard archives (`0` uses the default).
     pub open_shards: usize,
-    /// Compile base pipelines before specializing.
-    pub compile_bases: bool,
     /// Require exact specializations instead of fallback.
     pub exact_only: bool,
     /// Writable folder for the runtime pipeline cache (`pipecache/`).
@@ -182,7 +180,6 @@ pub fn run(cfg: &ReplayConfig) -> Result<ReplayResult, String> {
         shards: cfg.archive_shards.clone(),
         open_shards: cfg.open_shards,
         collect: false,
-        compile_bases: cfg.compile_bases,
         exact_only: cfg.exact_only,
         runtime,
         max_entries: 0,

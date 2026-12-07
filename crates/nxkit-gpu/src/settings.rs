@@ -36,11 +36,6 @@ pub struct GpuSettings {
     pub build_id: u64,
     /// The pipeline list that the build shipped in the app (`nxkit_pipestate::list::SHIPPED_LIST`), or none.
     pub shipped_list: Option<PathBuf>,
-    /// The pipeline cache compiles the unspecialized pipeline of a base that the archive lacks and specializes it per
-    /// colour state (`ArchiveConfig::compile_bases`): off unless `NXKIT_PIPELINE_BASES=1`. In Ocarina of Time every
-    /// base was as rare as its pipelines (the vertex layout is part of it), an unspecialized compile took 0.1 to 10 s
-    /// where the full compile took 1 to 6 ms, and text of the title screen went missing.
-    pub compile_bases: bool,
     /// The pipeline cache specializes the unspecialized pipelines of the archive (`ArchiveConfig::exact_only` off):
     /// on unless `NXKIT_PIPELINE_SPECIALIZE=0`, which looks up and compiles exact pipelines only.
     pub specialize: bool,
@@ -139,11 +134,6 @@ pub struct VelocityCode {
     pub zero_means_camera: bool,
 }
 
-/// [`GpuSettings::compile_bases`] from the settings of the host (`NXKIT_PIPELINE_BASES`).
-pub fn pipeline_bases(env: &nxkit_abi::env::Env) -> bool {
-    env.var("NXKIT_PIPELINE_BASES").is_ok_and(|v| v == "1")
-}
-
 /// [`GpuSettings::specialize`] from the settings of the host (`NXKIT_PIPELINE_SPECIALIZE`).
 pub fn pipeline_specialize(env: &nxkit_abi::env::Env) -> bool {
     env.var("NXKIT_PIPELINE_SPECIALIZE")
@@ -165,7 +155,6 @@ impl Default for GpuSettings {
             runtime_cache: None,
             build_id: 0,
             shipped_list: None,
-            compile_bases: pipeline_bases(&Env::default()),
             specialize: pipeline_specialize(&Env::default()),
             prewarm_screen: crate::prewarm_screen::ScreenHook::default(),
             batch_hooks: None,
@@ -232,10 +221,6 @@ pub struct GpuEnv {
     pub skip_file: Option<PathBuf>,
     /// `NXKIT_MEM_REPORT` is a number above 0: the memory report.
     pub mem_report: bool,
-    /// `NXKIT_WALK_CACHE=1`: the walk caches its summaries.
-    pub walk_cache: bool,
-    /// `NXKIT_VERIFY_CACHE=1`: the walk checks each cached summary.
-    pub verify_cache: bool,
     /// `NXKIT_TEX_EVICT` as given: the frames after which an unused texture is dropped.
     pub tex_evict: Option<String>,
     /// `NXKIT_TEX_SUPERSEDE` (on unless `0`).
@@ -292,7 +277,6 @@ impl GpuEnv {
     /// The settings from the snapshot of the host.
     pub fn from_env(env: &Env) -> Self {
         let on = |k: &str| env.var(k).map_or(true, |v| v != "0");
-        let one = |k: &str| env.var(k).is_ok_and(|v| v == "1");
         let not_zero = |k: &str| !env.var(k).is_ok_and(|v| v.trim() == "0");
         let num = |k: &str, d: u64| {
             env.var(k)
@@ -321,8 +305,6 @@ impl GpuEnv {
                 .ok()
                 .and_then(|v| v.trim().parse::<f64>().ok())
                 .is_some_and(|s| s > 0.0),
-            walk_cache: one("NXKIT_WALK_CACHE"),
-            verify_cache: one("NXKIT_VERIFY_CACHE"),
             tex_evict: env.var("NXKIT_TEX_EVICT").ok(),
             tex_supersede: not_zero("NXKIT_TEX_SUPERSEDE"),
             tex_inplace: on("NXKIT_TEX_INPLACE"),

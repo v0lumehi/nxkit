@@ -4,16 +4,6 @@ use nxkit_nvn::decode::untag_address;
 
 use super::*;
 
-/// Calls `set` with the group of each face that an `NVNface` value names, starting at `first`.
-pub(super) fn faces(face: u32, first: usize, set: &mut impl FnMut(usize)) {
-    let bits = StencilValues::face_bits(face);
-    for i in 0..2 {
-        if bits >> i & 1 != 0 {
-            set(first + i);
-        }
-    }
-}
-
 /// The level and first layer of a `NVNtextureView` in four words. Without a view the copy uses level 0 and layer 0.
 pub(super) fn view_of(w: [u32; 4]) -> (u32, u32) {
     let flags = w[0] & 0xff;

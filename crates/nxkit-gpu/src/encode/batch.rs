@@ -107,10 +107,11 @@ pub(crate) fn try_batch(
                 ranges.push(range_draws(sh.ordinals, tp));
             }
         }
-        if sh
-            .tupscale
-            .is_some_and(|t| ranges.iter().any(|r| !r.is_empty() && t.touches_draw(r.start)))
-        {
+        if sh.tupscale.is_some_and(|t| {
+            ranges
+                .iter()
+                .any(|r| !r.is_empty() && t.touches_draw(r.start))
+        }) {
             break;
         }
         if ranges.iter().any(|r| {

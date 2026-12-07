@@ -1,7 +1,8 @@
 //! Tests of the GPU context: fences, waits, finish, command buffer numbers, the release and the queue flush.
 
 use super::*;
-use nxkit_nvn::backend::{BackendResult, PoolInfo};
+use nxkit_nvn::backend::{BackendResult, PoolInfo, Present, WaitResult};
+use nxkit_nvn::cmdbuf::CommandHandle;
 use nxkit_nvn::frame::Frame;
 use nxkit_nvn::passes::PassPlan;
 use nxkit_nvn::resource::TextureRecord;

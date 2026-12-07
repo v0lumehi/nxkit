@@ -40,7 +40,9 @@ impl RtSettings {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(64),
-            queue_split: env.var("NXKIT_QUEUE_SPLIT").map_or(true, |v| v.trim() != "0"),
+            queue_split: env
+                .var("NXKIT_QUEUE_SPLIT")
+                .map_or(true, |v| v.trim() != "0"),
         }
     }
 }
@@ -53,7 +55,11 @@ mod tests {
     fn the_keys_parse_as_the_reads_did() {
         let d = RtSettings::default();
         assert!(
-            !d.defer_recorded && !d.rec_lock_set && d.queue_order && d.release_flush && d.queue_split
+            !d.defer_recorded
+                && !d.rec_lock_set
+                && d.queue_order
+                && d.release_flush
+                && d.queue_split
         );
         assert_eq!(d.release_flush_min, 64);
         let s = RtSettings::from_env(&Env::from_pairs([

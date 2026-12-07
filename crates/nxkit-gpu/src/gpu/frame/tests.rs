@@ -302,12 +302,9 @@ fn prune_handle_caches_releases_retired_views_for_texture_pool_recycling() {
     let mut table = nxkit_nvn::resource::ResourceTable::new();
     let id1 = table.create(desc, addr).unwrap();
     let rec1 = *table.get(id1).unwrap();
-    let mut tic = nxkit_nvn::tic::Tic::for_texture(
-        &desc,
-        addr,
-        nxkit_nvn::tic::TextureView::identity(),
-    )
-    .unwrap();
+    let mut tic =
+        nxkit_nvn::tic::Tic::for_texture(&desc, addr, nxkit_nvn::tic::TextureView::identity())
+            .unwrap();
     tic.view.swizzle = [3, 2, 4, 5];
     let slot = nxkit_nvn::descriptors::TextureSlot {
         texture: id1,
@@ -319,7 +316,10 @@ fn prune_handle_caches_releases_retired_views_for_texture_pool_recycling() {
         slot: nxkit_nvn::descriptors::TextureSlot,
     }
     impl crate::snapshot::EncodeView for PoolAndHandleView {
-        fn record(&self, id: TexId) -> nxkit_nvn::error::Result<&nxkit_nvn::resource::TextureRecord> {
+        fn record(
+            &self,
+            id: TexId,
+        ) -> nxkit_nvn::error::Result<&nxkit_nvn::resource::TextureRecord> {
             if id == self.id {
                 Ok(&self.rec)
             } else {
@@ -329,11 +329,16 @@ fn prune_handle_caches_releases_retired_views_for_texture_pool_recycling() {
         fn resolve(
             &self,
             _handle: u64,
-        ) -> nxkit_nvn::error::Result<(&nxkit_nvn::descriptors::TextureSlot, Option<&nxkit_nvn::tic::Tsc>)>
-        {
+        ) -> nxkit_nvn::error::Result<(
+            &nxkit_nvn::descriptors::TextureSlot,
+            Option<&nxkit_nvn::tic::Tsc>,
+        )> {
             Ok((&self.slot, None))
         }
-        fn texture_slot(&self, _id: u32) -> nxkit_nvn::error::Result<&nxkit_nvn::descriptors::TextureSlot> {
+        fn texture_slot(
+            &self,
+            _id: u32,
+        ) -> nxkit_nvn::error::Result<&nxkit_nvn::descriptors::TextureSlot> {
             Ok(&self.slot)
         }
         fn texture_limit(&self) -> Option<u32> {
@@ -376,10 +381,28 @@ fn prune_handle_caches_releases_retired_views_for_texture_pool_recycling() {
     let mut texs = FastMap::default();
     texs.insert(id1, res1);
     let mut any_up = false;
-    gpu.resolve_handles(&view, &detail, &[1], 1.0, &mut texs, &mut any_up, &mut stats);
+    gpu.resolve_handles(
+        &view,
+        &detail,
+        &[1],
+        1.0,
+        &mut texs,
+        &mut any_up,
+        &mut stats,
+    );
     drop(texs);
-    assert!(gpu.handle_cache.get(&1).and_then(|c| c.tex_view.as_ref()).is_some());
-    assert!(gpu.pool_cache.get(&1).and_then(|c| c.tex_view.as_ref()).is_some());
+    assert!(
+        gpu.handle_cache
+            .get(&1)
+            .and_then(|c| c.tex_view.as_ref())
+            .is_some()
+    );
+    assert!(
+        gpu.pool_cache
+            .get(&1)
+            .and_then(|c| c.tex_view.as_ref())
+            .is_some()
+    );
 
     // Retiring `id1` leaves views in `handle_cache`, `pool_cache`, and `store.views`.
     gpu.texture_destroyed(id1);
@@ -425,7 +448,13 @@ fn rechunk_tail_covers_remaining_passes_contiguously() {
             )
         })
         .collect();
-    let plan = PassPlan::from_parts(passes, Vec::new(), Vec::new(), Vec::new(), PassStats::default());
+    let plan = PassPlan::from_parts(
+        passes,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        PassStats::default(),
+    );
     let pass_merge = crate::passmerge::PassMerge::identity(12);
     let is_kpass = vec![false; 12];
     let weights = vec![30u32; 12];

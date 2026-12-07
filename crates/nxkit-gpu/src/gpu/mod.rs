@@ -130,7 +130,6 @@ impl crate::GpuSettings {
                 shards: self.archive_shards.clone(),
                 open_shards: self.open_shards,
                 collect: self.collect_archive,
-                compile_bases: self.compile_bases,
                 exact_only: !self.specialize,
                 runtime: Vec::new(),
                 max_entries: env.pipeline_cache_cap,

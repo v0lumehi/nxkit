@@ -279,3 +279,72 @@ pub(super) fn pass_watch_diag(
         );
     }
 }
+
+pub(super) fn set_pass_gpu_label(
+    sh: &EncodeCtx<'_>,
+    rp: &mut nxkit_metal::RenderPass<'_>,
+    desc: &nxkit_metal::RenderPassDesc,
+    index: usize,
+    range: &std::ops::Range<u32>,
+) {
+    let first = desc
+        .colors
+        .iter()
+        .flatten()
+        .map(|c| c.texture.desc())
+        .next()
+        .or_else(|| desc.depth.as_ref().map(|d| d.texture.desc()));
+    let what = first.map_or_else(String::new, |d| {
+        format!("{}x{} {:?}", d.width, d.height, d.format)
+    });
+    // The fragment program keys of the draws are the keys of the NXKIT_DIAG output, so a pass of a GPU trace maps back.
+    let mut keys: Vec<&str> = Vec::new();
+    for d in range
+        .clone()
+        .filter_map(|n| sh.detail.draws.get(n as usize))
+    {
+        if let Some(k) = d.program.fragment.as_deref()
+            && !keys.contains(&k)
+            && keys.len() < 4
+        {
+            keys.push(k);
+        }
+    }
+    rp.set_label(&format!(
+        "r{index} {what} d{} fs {}",
+        range.len(),
+        if keys.is_empty() {
+            "-".to_owned()
+        } else {
+            keys.join(",")
+        }
+    ));
+}
+
+pub(super) fn stored_pass_probes(
+    sh: &EncodeCtx<'_>,
+    cb: &mut nxkit_metal::CommandBuffer,
+    table: &nxkit_metal::ArgumentTable,
+    pass: &nxkit_nvn::passes::Pass,
+    desc: &nxkit_metal::RenderPassDesc,
+) {
+    for a in sh.plan.attachments_of(pass) {
+        if matches!(a.slot, nxkit_nvn::passes::Slot::Color(_))
+            && a.store == nxkit_nvn::passes::StoreAction::Store
+            && let nxkit_nvn::passes::Slot::Color(slot) = a.slot
+        {
+            let Some(Some(color)) = desc.colors.get(usize::from(slot)) else {
+                continue;
+            };
+            (sh.probes.stored)(
+                sh.ctx,
+                cb,
+                table,
+                pass.cmds.start,
+                a.tex,
+                &color.texture,
+                color.depth_plane,
+            );
+        }
+    }
+}

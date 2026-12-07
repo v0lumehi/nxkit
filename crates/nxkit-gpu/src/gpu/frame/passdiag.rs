@@ -286,3 +286,28 @@ pub(super) fn finish_frame_diags(
         );
     }
 }
+
+/// Runs post-submit store maintenance and end-of-frame diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn post_submit_cleanup(
+    gpu: &mut Gpu,
+    frame: &Frame,
+    plan: &PassPlan,
+    view: &dyn EncodeView,
+    textures: &FastMap<TexId, Res>,
+    mirrored: &[TexId],
+    diag_frame: u64,
+    stats: &EncodeStats,
+    flags: (bool, bool, bool, bool),
+    dump_bytes: Option<Vec<u8>>,
+) {
+    // Eviction, supersede scans, view trimming, and pool reclamation run after submit so GPU overlap absorbs them.
+    gpu.store.end_frame();
+    drop(gpu.store.take_retired());
+    gpu.store.trim_views_periodic();
+    gpu.prune_handle_caches();
+    gpu.store.reclaim_recycled();
+    finish_frame_diags(
+        gpu, frame, plan, view, textures, mirrored, diag_frame, stats, flags, dump_bytes,
+    );
+}

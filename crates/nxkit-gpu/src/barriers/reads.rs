@@ -63,6 +63,8 @@ pub(crate) struct PassReadMeta {
     pub(crate) mesh_samples: bool,
 }
 
+type SeenTexKey = (usize, (usize, usize, usize, usize), u32);
+
 /// Reusable per-frame scratch storage for [`collect`].
 pub(crate) struct ReadsScratch {
     /// Metadata for each pass in the current frame's `PassPlan`.
@@ -76,7 +78,7 @@ pub(crate) struct ReadsScratch {
     idx_map: FastMap<(usize, bool), StageSlot>,
     combo_cache: FastMap<(usize, usize, usize, usize), ComboTexInfo>,
     seen_draws: Vec<(usize, u32)>,
-    seen_tex: Vec<(usize, (usize, usize, usize, usize), u32)>,
+    seen_tex: Vec<SeenTexKey>,
     seen_handles_frag: Vec<(u64, u32)>,
     seen_handles_pre: Vec<(u64, u32)>,
     seen_handles_mesh: Vec<(u64, u32)>,
@@ -381,7 +383,11 @@ fn collect_render_pass(
         let filter_vs = !info.pre_frag_fallback;
         let filter_mesh = !info.mesh_fallback;
         let any_pre = info.any_pre_slots;
-        let binds = if !any_pre && filter_vs && filter_mesh && usize::from(d.frag_tex_start) <= d.textures.len() {
+        let binds = if !any_pre
+            && filter_vs
+            && filter_mesh
+            && usize::from(d.frag_tex_start) <= d.textures.len()
+        {
             &d.textures[usize::from(d.frag_tex_start)..]
         } else {
             &d.textures[..]

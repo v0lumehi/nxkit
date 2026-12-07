@@ -461,10 +461,7 @@ impl Gpu {
             .enumerate()
             .map(|(i, (((cb, r), tables), cs))| {
                 let w: u64 = chunk_weights[r.clone()].iter().map(|w| u64::from(*w)).sum();
-                (
-                    w,
-                    (1 + i, cb, &prefix_out.pass_merge.order[r], tables, cs),
-                )
+                (w, (1 + i, cb, &prefix_out.pass_merge.order[r], tables, cs))
             })
             .collect();
         mark(t0, "pre-chunks");
@@ -575,13 +572,7 @@ impl Gpu {
         self.in_flight.push_back((cur_epoch, submitted.clone()));
         self.last = Some(submitted);
         self.copyback.submitted(number, &mirrored_ranges);
-        // Eviction, supersede scans, view trimming, and pool reclamation run after submit so GPU overlap absorbs them.
-        self.store.end_frame();
-        drop(self.store.take_retired());
-        self.store.trim_views_periodic();
-        self.prune_handle_caches();
-        self.store.reclaim_recycled();
-        passdiag::finish_frame_diags(
+        passdiag::post_submit_cleanup(
             self,
             frame,
             plan,

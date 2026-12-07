@@ -10,18 +10,13 @@
 //! state of the caller, and what the callee sets stays set. The state of a queue stays across submits.
 //!
 //! A walk runs when the queue submits, because the game may write the command memory again after the submit.
-//!
-//! A game replays the recordings of its models in every frame, so a call to a recording that the walker saw before can
-//! play a template of its earlier walk (see `cache`). The templates are off by default: in Breath of the Wild the
-//! recordings with draws never repeat a state within a frame, and the walk was 5.4 ms a frame without templates against
-//! 9 ms with them. `NXKIT_WALK_CACHE=1` turns them on and `NXKIT_VERIFY_CACHE=1` walks every recording a second time
-//! without them and compares.
 
 mod banks;
-mod cache;
+mod dispatch;
 mod empty;
 mod ext;
 mod feedback;
+mod invalidations;
 mod objects;
 mod origin;
 mod prewalk;
@@ -35,7 +30,7 @@ use nxkit_metal::AddressMap;
 use nxkit_nvn::backend::StageKey;
 use nxkit_nvn::cmdbuf::CommandHandle;
 use nxkit_nvn::mem::GuestMem;
-use nxkit_nvn::record::{NO_HANDLE, Record, deferred_handle};
+use nxkit_nvn::record::{NO_HANDLE, Record};
 
 use crate::detail::{
     ClearDetail, CopyDetail, DispatchDetail, FrameDetail, SEPARATE_TEXTURE_SLOT0, SamplerBind,
@@ -49,8 +44,8 @@ use banks::{
     images, images_into, samplers, samplers_into, sbufs, sbufs_into, texture_count, textures,
     textures_into,
 };
-pub(crate) use cache::Invalidations;
 pub(crate) use empty::empty_draw;
+pub(crate) use invalidations::Invalidations;
 
 const MAX_CALL_DEPTH: u32 = 8;
 const MAX_RECORDS: u32 = 1 << 20;
@@ -76,6 +71,7 @@ const MESH: usize = 4;
 /// compute.
 const MESH_TEXTURES: usize = 3;
 
+// W26: monotonic generation counter shared across QueueState::boxed_default() instances.
 static NEXT_TEX_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 pub(super) fn next_tex_gen() -> u64 {
@@ -202,20 +198,6 @@ pub(crate) struct WalkCounters {
     pub(crate) dispatches: u32,
     /// Nanoseconds that `submit` took.
     pub(crate) ns: u64,
-    /// Nested recordings that a template played instead of a walk.
-    pub(crate) walk_hits: u32,
-    /// Nested recordings that were walked, and gave a template unless they were cut by a limit.
-    pub(crate) walk_misses: u32,
-    /// Draws that came from a template, without a walk.
-    pub(crate) draws_from_template: u32,
-    /// Handles whose templates were dropped because the game wrote their memory.
-    pub(crate) invalidations: u32,
-    /// Templates dropped because a handle had too many.
-    pub(crate) evictions: u32,
-    /// Nested recordings walked without a template because their handle is cold (see `Cache::cold`).
-    pub(crate) cold_walks: u32,
-    /// Walks whose template result differed from the uncached walk (only with the verification on).
-    pub(crate) verify_mismatches: u32,
 }
 
 /// A uniform buffer range: its GPU address and size.
@@ -258,18 +240,8 @@ pub(crate) struct Walker {
     prof: prof::Prof,
     /// The bytes of the uniform update that is being written. It keeps its capacity between updates.
     update_bytes: Vec<u8>,
-    cache: cache::Cache,
-    track: cache::Track,
     invalidations: Arc<Invalidations>,
     scratch_ranges: Vec<(u64, u64)>,
-    /// Whether nested recordings play from templates. `NXKIT_WALK_CACHE=1` turns it on.
-    cache_on: bool,
-    /// Walks each recording again without the cache and compares (`NXKIT_VERIFY_CACHE=1`, and always in tests).
-    verify: bool,
-    /// Set during the uncached walk of the verification.
-    bypass: bool,
-    /// The old bytes of the guest memory that `write_update` replaced, while the verification runs.
-    undo: Option<Vec<(u64, Vec<u8>)>>,
     /// The place at which the walk stops (`Walker::submit_range`): the call records from the top level inwards, then
     /// the record.
     stop: Option<Vec<u64>>,
@@ -321,14 +293,8 @@ impl Walker {
             snap_tmp: std::cell::RefCell::new(Vec::new()),
             prof: prof::Prof::new(),
             update_bytes: Vec::new(),
-            cache: cache::Cache::default(),
-            track: cache::Track::new(),
             invalidations: Arc::new(Invalidations::default()),
             scratch_ranges: Vec::new(),
-            cache_on: cfg!(test) || crate::settings::env().walk_cache,
-            verify: cfg!(test) || crate::settings::env().verify_cache,
-            bypass: false,
-            undo: None,
             stop: None,
             at: Vec::new(),
             stopped: false,
@@ -352,9 +318,14 @@ impl Walker {
 
     /// True when `queue` currently holds at least one non-empty speculative prewalk entry.
     pub(crate) fn has_prewalk(&self, queue: u64) -> bool {
-        self.prewalked_ops.get(&queue).is_some_and(|q| !q.is_empty())
+        self.prewalked_ops
+            .get(&queue)
+            .is_some_and(|q| !q.is_empty())
             || self.prewalked.contains_key(&queue)
-            || self.prewalked_pieces.get(&queue).is_some_and(|q| !q.is_empty())
+            || self
+                .prewalked_pieces
+                .get(&queue)
+                .is_some_and(|q| !q.is_empty())
     }
 
     #[cfg(test)]
@@ -405,10 +376,16 @@ impl Walker {
 
     /// Sets the origin captured when this queue was initialized.
     pub(crate) fn queue_origin(&mut self, queue: u64, lower_left: bool) {
-        if let Some(cur) = self.queues.get(&queue) {
-            if cur.state.origins[1] != lower_left {
-                let state_gen = self.alloc_state_gen();
-                let qs = self.queues.get_mut(&queue).expect("checked");
+        if self
+            .queues
+            .get(&queue)
+            .is_some_and(|cur| cur.state.origins[1] == lower_left)
+        {
+            return;
+        }
+        if self.queues.contains_key(&queue) {
+            let state_gen = self.alloc_state_gen();
+            if let Some(qs) = self.queues.get_mut(&queue) {
                 qs.state.origins[1] = lower_left;
                 qs.state_gen = state_gen;
             }
@@ -449,7 +426,7 @@ impl Walker {
         for h in handles {
             // The copy strides belong to one command buffer and start again at zero in each recording.
             qs.state.copy_strides = [0; 2];
-            self.walk_top(mem, &mut qs.state, h.0);
+            self.run(mem, &mut qs.state, h.0, 0);
         }
         qs.state_gen = self.alloc_state_gen();
         self.queues.insert(queue, qs);
@@ -502,7 +479,6 @@ impl Walker {
         self.stop = stop;
         self.at.clear();
         self.stopped = false;
-        self.track.reset();
         self.resume(mem, &mut qs.state, start, 0);
         self.stop = None;
         self.stopped = false;
@@ -539,10 +515,7 @@ impl Walker {
 
     /// The counters since the last call.
     pub(crate) fn take_counters(&mut self) -> WalkCounters {
-        let mut c = std::mem::take(&mut self.counters);
-        c.invalidations = std::mem::take(&mut self.cache.invalidations);
-        c.evictions = std::mem::take(&mut self.cache.evictions);
-        c
+        std::mem::take(&mut self.counters)
     }
 
     /// The detail of the commands since the last call. The walker starts the next frame empty.
@@ -572,165 +545,5 @@ impl Walker {
         out.has_snapshots = self.has_snapshots.replace(false);
         out.mark_known_if_empty();
         out
-    }
-
-    /// Walks the recording at `handle`. A call record plays the recording of its callee, from a template when one fits.
-    fn run<M: GuestMem>(&mut self, mem: &mut M, st: &mut State, handle: u64, depth: u32) {
-        if depth > MAX_CALL_DEPTH {
-            self.track.truncated();
-        } else if depth == 0 {
-            self.walk_records(mem, st, handle, depth);
-        } else {
-            self.run_nested(mem, st, handle, depth);
-        }
-    }
-
-    /// Reads the records from `handle` to the end, and follows jumps and calls.
-    fn walk_records<M: GuestMem>(&mut self, mem: &mut M, st: &mut State, handle: u64, depth: u32) {
-        let mut reader = nxkit_nvn::record::RecordChunk::new();
-        let mut pos = handle;
-        for _ in 0..MAX_RECORDS {
-            if self.prewalking && self.prewalk_aborted {
-                return;
-            }
-            if let Some(stop) = &self.stop {
-                let d = depth as usize;
-                self.at.truncate(d);
-                self.at.push(pos);
-                if *stop == self.at {
-                    self.stopped = true;
-                    return;
-                }
-            }
-            let t = self.prof.start();
-            let read = reader.read(&*mem, pos);
-            self.prof.lap(&self.prof.read_ns, t);
-            let Ok((rec, size)) = read else {
-                self.track.span(pos, pos + 8);
-                self.note_prewalk_span(pos, pos + 8);
-                return;
-            };
-            let end = pos + u64::from(size);
-            self.track.span(pos, end);
-            self.note_prewalk_span(pos, end);
-            self.counters.records += 1;
-            match rec {
-                Record::End => return,
-                Record::Jump(to) => {
-                    pos = to;
-                    continue;
-                }
-                Record::Call(h) => {
-                    self.run(mem, st, h, depth + 1);
-                    reader.invalidate();
-                    if self.stopped || (self.prewalking && self.prewalk_aborted) {
-                        return;
-                    }
-                }
-                Record::Ext(x) => {
-                    let t = self.prof.start();
-                    self.ext(mem, st, &x);
-                    self.prof.lap(&self.prof.apply_ns, t);
-                    if x.code == nxkit_nvn::ext::ExtCode::UpdateUniform {
-                        reader.invalidate();
-                    }
-                    if self.prewalking && self.prewalk_aborted {
-                        return;
-                    }
-                }
-                other => {
-                    let t = self.prof.start();
-                    self.apply(mem, st, other);
-                    self.prof.lap(&self.prof.apply_ns, t);
-                }
-            }
-            pos += u64::from(size);
-        }
-        self.track.truncated();
-    }
-
-    fn apply<M: GuestMem>(&mut self, mem: &mut M, st: &mut State, rec: Record) {
-        match rec {
-            Record::ClearColor { slot } if slot < MAX_COLOR => {
-                self.out.clears.push(ClearDetail::default())
-            }
-            Record::ClearDepthStencil { .. } => self.out.clears.push(ClearDetail {
-                depth: 1.0,
-                ..ClearDetail::default()
-            }),
-            Record::BindTexture { slot, handle } => {
-                if usize::from(slot) < TEXTURE_SLOTS {
-                    st.set_texture(usize::from(slot), handle);
-                    self.track.texture_set(usize::from(slot));
-                }
-            }
-            Record::BindImage { slot, handle } => {
-                if usize::from(slot) < TEXTURE_SLOTS {
-                    st.set_image(usize::from(slot), handle);
-                }
-                // The template cache does not follow image binds, so a recording that binds one is not a template.
-                self.track.truncated();
-            }
-            Record::BindTexturesDeferred {
-                first,
-                count,
-                src,
-                tex_base,
-                samp_base,
-            } => {
-                for k in 0..count {
-                    let handle = deferred_handle(&*mem, src, k, tex_base, samp_base)
-                        .map_or(0, |(_, _, h)| h);
-                    let slot = usize::from(first) + usize::from(k);
-                    if slot < TEXTURE_SLOTS {
-                        st.set_texture(slot, handle);
-                        let source = cache::Track::source(src, k, tex_base, samp_base, handle);
-                        self.track.texture_deferred(slot, source);
-                    }
-                }
-            }
-            Record::Copy { .. } | Record::Downsample { .. } => {
-                self.out.copies.push(CopyDetail::default())
-            }
-            Record::Draw => self.out.push_draw(Arc::new(empty_draw())),
-            Record::Dispatch => {
-                let d = self.dispatch(&*mem, st, ([0; 3], None));
-                self.track
-                    .patches_of(&d.textures, self.out.dispatches.len(), true);
-                self.out.push_dispatch(d);
-            }
-            Record::Ext(x) => self.ext(mem, st, &x),
-            _ => {}
-        }
-    }
-
-    fn dispatch<M: GuestMem>(
-        &mut self,
-        mem: &M,
-        st: &State,
-        (groups, indirect): ([u32; 3], Option<u64>),
-    ) -> DispatchDetail {
-        self.track.program(COMPUTE, st.program[COMPUTE]);
-        self.track.read(&cache::DISPATCH_READS);
-        let program = self
-            .programs
-            .find(st.program[COMPUTE], programs::Kind::Compute)
-            .map_or_else(String::new, |k| k.to_string());
-        let images = images(st, 2, Stage::Compute);
-        if !images.is_empty() {
-            // Inherited images are not a template key.
-            self.track.truncated();
-        }
-        DispatchDetail {
-            program,
-            push: st.push[1].clone(),
-            groups,
-            indirect,
-            ubos: self.ubos(mem, st, 2, Stage::Compute),
-            sbufs: sbufs(st, 2, Stage::Compute),
-            textures: textures(st, 2, Stage::Compute),
-            samplers: samplers(st, 2, Stage::Compute),
-            images,
-        }
     }
 }

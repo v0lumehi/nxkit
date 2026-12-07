@@ -112,7 +112,9 @@ impl SlabState {
             let buf = pool
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .acquire(cap, |len| DataBuffer::new_unfilled(ctx, len).ok().map(Arc::new))
+                .acquire(cap, |len| {
+                    DataBuffer::new_unfilled(ctx, len).ok().map(Arc::new)
+                })
                 .ok_or(Skip::Transfer)?;
             pass.retain(buf.clone());
             self.slab = Some(buf);
@@ -122,13 +124,17 @@ impl SlabState {
         }
         let at = self.cursor;
         self.cursor += aligned;
-        Ok((self.slab.as_ref().expect("slab initialized").clone(), at))
+        let Some(buf) = self.slab.as_ref() else {
+            return Err(Skip::Transfer);
+        };
+        Ok((buf.clone(), at))
     }
 }
 
 impl Transfer {
     /// Deswizzles every level and slice of `rec` into one pooled staging buffer (or the shared pass bump slab when
     /// provided for single-slice textures) and copies it into `res`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn upload_buffered_in_pass(
         &self,
         pass: &mut ComputePass<'_>,

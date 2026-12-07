@@ -33,7 +33,6 @@ impl Walker {
             return d;
         };
         self.prof.banks(st);
-        self.track.program(0, st.program[0]);
         let Some(vertex) = self.programs.find(st.program[0], Kind::Vertex) else {
             let what = format_args!(
                 "programs {:x?}, stages of [0]: {}",
@@ -47,9 +46,6 @@ impl Walker {
             self.feedback.draw(None, false);
             return d;
         };
-        self.track.program(1, st.program[1]);
-        self.track.program(GEOMETRY, st.program[GEOMETRY]);
-        self.track.read(&cache::DRAW_READS);
         d.program = ProgramRef {
             vertex: vertex.clone(),
             fragment: self.programs.find(st.program[1], Kind::Fragment).cloned(),
@@ -72,8 +68,6 @@ impl Walker {
             let runnable = crate::feedback::runnable(&d.args, d.topology)
                 && !crate::diag::knob_on(crate::diag::KnobBits::NO_FEEDBACK);
             d.capture = self.feedback.draw(geometry, runnable);
-            // The state steps of a capture belong to this walk: such a recording is no template.
-            self.track.truncated();
         }
         fixed_function(st, &mut d);
         let mut am = st.occ.attr;
@@ -100,9 +94,7 @@ impl Walker {
             let index = sm.trailing_zeros() as usize;
             sm &= sm - 1;
             let (address, size) = st.vertex_buffer[index];
-            self.track.read_bit(cache::vertex_buffer_bit(index));
             if address != 0 {
-                self.track.read_bit(cache::stream_bit(index));
                 let (stride, divisor) = st.stream[index];
                 d.streams.push(StreamDetail {
                     index: index as u32,
@@ -149,9 +141,6 @@ impl Walker {
         samplers_into(st, 1, Stage::Fragment, &mut d.samplers);
         images_into(st, 0, Stage::Vertex, &mut d.images);
         images_into(st, 1, Stage::Fragment, &mut d.images);
-        if !d.images.is_empty() {
-            self.track.truncated();
-        }
         d.has_snapshot = d.ubos.iter().any(|u| u.snapshot.is_some());
         d
     }
@@ -163,9 +152,6 @@ impl Walker {
     fn mesh_draw<M: GuestMem>(&mut self, mem: &M, st: &State, args: DrawArgs) -> DrawDetail {
         let mut d = empty_draw();
         d.push = st.push[0].clone();
-        for s in [MESH, TASK, 1, 0] {
-            self.track.program(s, st.program[s]);
-        }
         let found = [MESH, TASK, 1, 0]
             .into_iter()
             .map(|s| st.program[s])
@@ -185,8 +171,6 @@ impl Walker {
         let fragment = [st.program[1], program]
             .into_iter()
             .find_map(|p| self.programs.find(p, Kind::Fragment).cloned());
-        self.track.read(&cache::DRAW_READS);
-        self.track.read(&cache::MESH_READS);
         let has_task = task.is_some();
         d.program = ProgramRef {
             vertex: d.program.vertex,
@@ -217,9 +201,6 @@ impl Walker {
             textures_into(st, textures, stage, &mut d.textures);
             samplers_into(st, textures, stage, &mut d.samplers);
             images_into(st, textures, stage, &mut d.images);
-        }
-        if !d.images.is_empty() {
-            self.track.truncated();
         }
         d.has_snapshot = d.ubos.iter().any(|u| u.snapshot.is_some());
         d

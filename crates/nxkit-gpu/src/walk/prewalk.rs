@@ -9,7 +9,7 @@ use nxkit_nvn::record::ext::Ext;
 
 use super::{QueueState, SnapKey, State, Walker};
 use crate::detail::{DispatchDetail, DrawDetail, FrameDetail, UboDetail};
-use crate::fastmap::FastSet;
+use crate::fastmap::{FastMap, FastSet};
 
 /// Sorts and merges overlapping or touching `[start, end)` intervals in place, dropping empty ones.
 pub(in crate::walk) fn sort_and_merge(ranges: &mut Vec<(u64, u64)>) {
@@ -48,6 +48,7 @@ pub(super) struct RetiredPrewalk {
     _unique_ubos: Vec<SnapKey>,
     _updates: Vec<PreUpdate>,
     _handles: Vec<CommandHandle>,
+    _ubo_draws: FastMap<SnapKey, Vec<u32>>,
 }
 
 /// Result of a speculative [`Walker::prewalk`] for one held queue.
@@ -64,6 +65,7 @@ pub(super) struct PreWalked {
     spans: Vec<(u64, u64)>,
     updates: Vec<PreUpdate>,
     unique_ubos: Vec<SnapKey>,
+    ubo_draws: FastMap<SnapKey, Vec<u32>>,
     detail: FrameDetail,
     records: u32,
 }
@@ -155,6 +157,7 @@ impl Walker {
         let detail = std::mem::replace(&mut self.out, saved_out);
         let records = (self.counters.records - records_before) as u32;
         self.counters.records = records_before;
+        let ubo_draws = Self::build_ubo_draws(&detail, unique_ubos.len());
         let out_gen = self.alloc_state_gen();
         PreWalked {
             handles,
@@ -169,6 +172,7 @@ impl Walker {
             spans,
             updates,
             unique_ubos,
+            ubo_draws,
             detail,
             records,
         }
@@ -497,6 +501,21 @@ impl Walker {
         }
     }
 
+    fn build_ubo_draws(detail: &FrameDetail, unique_count: usize) -> FastMap<SnapKey, Vec<u32>> {
+        let mut ubo_draws: FastMap<SnapKey, Vec<u32>> =
+            FastMap::with_capacity_and_hasher(unique_count, Default::default());
+        for (idx, d) in detail.draws.iter().enumerate() {
+            let idx = idx as u32;
+            for u in &d.ubos {
+                let list = ubo_draws.entry((u.address, u.size)).or_default();
+                if list.last().copied() != Some(idx) {
+                    list.push(idx);
+                }
+            }
+        }
+        ubo_draws
+    }
+
     /// Consumes a matching speculative walk for `(queue, handles)` if all preconditions still hold.
     pub(super) fn apply_prewalked<M: GuestMem>(
         &mut self,
@@ -700,18 +719,14 @@ impl Walker {
                     self.update_bytes = bytes;
                 }
             } else {
-                let affected: Vec<u32> = pw
-                    .detail
-                    .draws
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, d)| {
-                        d.ubos
-                            .iter()
-                            .any(|u| overlapping.contains(&(u.address, u.size)))
-                    })
-                    .map(|(i, _)| i as u32)
-                    .collect();
+                let mut affected = Vec::new();
+                for key in &overlapping {
+                    if let Some(draws) = pw.ubo_draws.get(key) {
+                        affected.extend_from_slice(draws);
+                    }
+                }
+                affected.sort_unstable();
+                affected.dedup();
                 self.apply_updates_targeted(
                     mem,
                     &mut pw,
@@ -738,6 +753,7 @@ impl Walker {
             _unique_ubos: pw.unique_ubos,
             _updates: pw.updates,
             _handles: pw.handles,
+            _ubo_draws: pw.ubo_draws,
         });
         let c = &mut self.counters;
         c.submits += 1;

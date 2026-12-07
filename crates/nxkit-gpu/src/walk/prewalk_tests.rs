@@ -303,6 +303,7 @@ fn sort_and_merge_and_two_pointer_overlaps_any_match_unsorted_intervals() {
         spans,
         updates: Vec::new(),
         unique_ubos: Vec::new(),
+        ubo_draws: FastMap::default(),
         detail: FrameDetail::default(),
         records: 0,
     };

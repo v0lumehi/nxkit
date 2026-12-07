@@ -21,24 +21,45 @@ struct FragWrite {
     end: u64,
 }
 
-fn overlaps(writes: &[FragWrite], reader_pos: usize, start: u64, end: u64) -> bool {
+fn overlaps(
+    writes: &[FragWrite],
+    bounds: (u64, u64),
+    reader_pos: usize,
+    start: u64,
+    end: u64,
+) -> bool {
     start < end
+        && start < bounds.1
+        && bounds.0 < end
         && writes
             .iter()
             .any(|w| w.exec_pos < reader_pos && w.start < end && start < w.end)
 }
 
-fn span_overlaps(writes: &[FragWrite], reader_pos: usize, addr: u64, bytes: u64) -> bool {
-    overlaps(writes, reader_pos, addr, addr.saturating_add(bytes))
+fn span_overlaps(
+    writes: &[FragWrite],
+    bounds: (u64, u64),
+    reader_pos: usize,
+    addr: u64,
+    bytes: u64,
+) -> bool {
+    overlaps(
+        writes,
+        bounds,
+        reader_pos,
+        addr,
+        addr.saturating_add(bytes),
+    )
 }
 
 fn bufs_overlap(
     writes: &[FragWrite],
+    bounds: (u64, u64),
     reader_pos: usize,
     bufs: &[crate::detail::UboDetail],
 ) -> bool {
     bufs.iter()
-        .any(|b| span_overlaps(writes, reader_pos, b.address, u64::from(b.size)))
+        .any(|b| span_overlaps(writes, bounds, reader_pos, b.address, u64::from(b.size)))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -127,6 +148,7 @@ fn copy_touches_write(
     ci: u32,
     ords: &[Ordinal],
     writes: &[FragWrite],
+    bounds: (u64, u64),
     reader_pos: usize,
 ) -> bool {
     let Some(c_idx) = ords.get(ci as usize).map(|o| o.copy as usize) else {
@@ -137,19 +159,21 @@ fn copy_touches_write(
     };
     match c.kind {
         CopyKind::BufferToBuffer => {
-            span_overlaps(writes, reader_pos, c.src_addr, c.bytes)
-                || span_overlaps(writes, reader_pos, c.dst_addr, c.bytes)
+            span_overlaps(writes, bounds, reader_pos, c.src_addr, c.bytes)
+                || span_overlaps(writes, bounds, reader_pos, c.dst_addr, c.bytes)
         }
-        CopyKind::BufferFill => span_overlaps(writes, reader_pos, c.dst_addr, c.bytes),
+        CopyKind::BufferFill => span_overlaps(writes, bounds, reader_pos, c.dst_addr, c.bytes),
         CopyKind::BufferToTexture | CopyKind::TextureToBuffer => {
             let span = c
                 .image_stride
                 .max(c.row_stride.saturating_mul(u64::from(c.size[1].max(1))))
                 .saturating_mul(u64::from(c.size[2].max(1)))
                 .max(4096);
-            (c.buffer != 0 && span_overlaps(writes, reader_pos, c.buffer, span))
-                || (c.src_addr != 0 && span_overlaps(writes, reader_pos, c.src_addr, span))
-                || (c.dst_addr != 0 && span_overlaps(writes, reader_pos, c.dst_addr, span))
+            (c.buffer != 0 && span_overlaps(writes, bounds, reader_pos, c.buffer, span))
+                || (c.src_addr != 0
+                    && span_overlaps(writes, bounds, reader_pos, c.src_addr, span))
+                || (c.dst_addr != 0
+                    && span_overlaps(writes, bounds, reader_pos, c.dst_addr, span))
         }
         _ => false,
     }
@@ -158,14 +182,17 @@ fn copy_touches_write(
 fn draw_touches_write(
     d: &crate::detail::DrawDetail,
     writes: &[FragWrite],
+    bounds: (u64, u64),
     reader_pos: usize,
 ) -> bool {
-    if bufs_overlap(writes, reader_pos, &d.ubos) || bufs_overlap(writes, reader_pos, &d.sbufs) {
+    if bufs_overlap(writes, bounds, reader_pos, &d.ubos)
+        || bufs_overlap(writes, bounds, reader_pos, &d.sbufs)
+    {
         return true;
     }
     if d.streams
         .iter()
-        .any(|s| span_overlaps(writes, reader_pos, s.address, s.size))
+        .any(|s| span_overlaps(writes, bounds, reader_pos, s.address, s.size))
     {
         return true;
     }
@@ -183,14 +210,17 @@ fn draw_touches_write(
             };
             span_overlaps(
                 writes,
+                bounds,
                 reader_pos,
                 address,
                 u64::from(count).saturating_mul(elem).max(4),
             )
         }
-        DrawArgs::ArraysIndirect { indirect } => span_overlaps(writes, reader_pos, indirect, 16),
+        DrawArgs::ArraysIndirect { indirect } => {
+            span_overlaps(writes, bounds, reader_pos, indirect, 16)
+        }
         DrawArgs::IndexedIndirect { indirect, .. } => {
-            span_overlaps(writes, reader_pos, indirect, 20)
+            span_overlaps(writes, bounds, reader_pos, indirect, 20)
         }
         DrawArgs::MultiIndirectCount {
             indirect,
@@ -201,10 +231,12 @@ fn draw_touches_write(
         } => {
             let bytes =
                 u64::from(max.min(crate::geometry::MAX_MULTI)).saturating_mul(stride.max(20));
-            span_overlaps(writes, reader_pos, indirect, bytes)
-                || span_overlaps(writes, reader_pos, count, 4)
+            span_overlaps(writes, bounds, reader_pos, indirect, bytes)
+                || span_overlaps(writes, bounds, reader_pos, count, 4)
         }
-        DrawArgs::MeshTasksIndirect { indirect } => span_overlaps(writes, reader_pos, indirect, 8),
+        DrawArgs::MeshTasksIndirect { indirect } => {
+            span_overlaps(writes, bounds, reader_pos, indirect, 8)
+        }
         DrawArgs::Arrays { .. } | DrawArgs::MeshTasks { .. } => false,
     }
 }
@@ -226,21 +258,23 @@ pub(super) fn pass_frag_mem_barriers(
         return out;
     }
     cache.by_ptr.clear();
-    if !detail.frag_keys.is_empty() {
+    let mut writer_ptrs: Vec<usize> = Vec::new();
+    let has_frag_keys = !detail.frag_keys.is_empty();
+    if has_frag_keys {
         let mut prev = 0usize;
-        let mut any_writes = false;
         for k in &detail.frag_keys {
             let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
             if kptr == prev {
                 continue;
             }
             prev = kptr;
-            if stage_meta(cache, programs, k, kptr, false).writes_memory {
-                any_writes = true;
-                break;
+            if stage_meta(cache, programs, k, kptr, false).writes_memory
+                && !writer_ptrs.contains(&kptr)
+            {
+                writer_ptrs.push(kptr);
             }
         }
-        if !any_writes {
+        if writer_ptrs.is_empty() {
             return out;
         }
     }
@@ -283,6 +317,13 @@ pub(super) fn pass_frag_mem_barriers(
         };
         let mut prev_ptr = 0usize;
         for d in draws {
+            let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty()) else {
+                continue;
+            };
+            let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+            if has_frag_keys && !writer_ptrs.contains(&kptr) {
+                continue;
+            }
             let dptr = std::sync::Arc::as_ptr(d) as usize;
             if dptr == prev_ptr {
                 continue;
@@ -293,10 +334,6 @@ pub(super) fn pass_frag_mem_barriers(
                 continue;
             }
             seen_draws[dslot] = (dptr, pi);
-            let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty()) else {
-                continue;
-            };
-            let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
             let meta = if kptr == prev_fs.0 {
                 prev_fs.1
             } else {
@@ -378,6 +415,9 @@ fn evaluate_passes(
         return out;
     }
     let min_write_ep = writes.iter().map(|w| w.exec_pos).min();
+    let bounds = writes.iter().fold((u64::MAX, 0u64), |(lo, hi), w| {
+        (lo.min(w.start), hi.max(w.end))
+    });
     for (pi, p) in plan.passes.iter().enumerate() {
         let ep = exec_of[pi];
         if conservative_from.is_some_and(|c| ep > c) {
@@ -403,8 +443,14 @@ fn evaluate_passes(
                     continue;
                 }
                 let mut prev = [(0usize, false); 4];
+                let mut prev_dptr = 0usize;
                 for d in draws {
-                    if draw_touches_write(d, writes, ep) {
+                    let dptr = std::sync::Arc::as_ptr(d) as usize;
+                    if dptr == prev_dptr {
+                        continue;
+                    }
+                    prev_dptr = dptr;
+                    if draw_touches_write(d, writes, bounds, ep) {
                         hit = true;
                         break;
                     }
@@ -446,11 +492,11 @@ fn evaluate_passes(
                         && let Some(di) = ords.get(ci as usize).map(|o| o.dispatch as usize)
                         && let Some(dd) = detail.dispatches.get(di)
                     {
-                        if bufs_overlap(writes, ep, &dd.ubos)
-                            || bufs_overlap(writes, ep, &dd.sbufs)
+                        if bufs_overlap(writes, bounds, ep, &dd.ubos)
+                            || bufs_overlap(writes, bounds, ep, &dd.sbufs)
                             || dd
                                 .indirect
-                                .is_some_and(|ind| span_overlaps(writes, ep, ind, 12))
+                                .is_some_and(|ind| span_overlaps(writes, bounds, ep, ind, 12))
                         {
                             hit = true;
                             break;
@@ -474,7 +520,7 @@ fn evaluate_passes(
             PassKind::Copy => {
                 for ci in p.cmds.clone() {
                     if matches!(frame.cmds.get(ci as usize), Some(Cmd::BufferCopy))
-                        && copy_touches_write(detail, ci, ords, writes, ep)
+                        && copy_touches_write(detail, ci, ords, writes, bounds, ep)
                     {
                         hit = true;
                         break;
@@ -554,13 +600,14 @@ mod tests {
             size: 0x100,
             snapshot: None,
         });
-        assert!(!draw_touches_write(&draw, &writes, 3));
+        let bounds = (0x1000, 0x1400);
+        assert!(!draw_touches_write(&draw, &writes, bounds, 3));
         draw.sbufs[0].address = 0x1200;
-        assert!(!draw_touches_write(&draw, &writes, 2));
-        assert!(draw_touches_write(&draw, &writes, 3));
+        assert!(!draw_touches_write(&draw, &writes, bounds, 2));
+        assert!(draw_touches_write(&draw, &writes, bounds, 3));
         draw.sbufs.clear();
         draw.args = DrawArgs::MeshTasksIndirect { indirect: 0x13fc };
-        assert!(draw_touches_write(&draw, &writes, 4));
+        assert!(draw_touches_write(&draw, &writes, bounds, 4));
     }
 
     #[test]

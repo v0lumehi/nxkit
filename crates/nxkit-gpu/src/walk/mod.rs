@@ -528,20 +528,10 @@ impl Walker {
                 s.apply_ns as f64 / 1e6,
             );
         }
-        let (tex_draws, tex_dispatches) = self.out.tex_handles.handle_counts();
-        let next_detail = FrameDetail::with_capacity(
-            self.out.draws.len().min(16384),
-            self.out.dispatches.len().min(4096),
-            self.out.clears.len().min(1024),
-            self.out.copies.len().min(1024),
-            self.out.frag_keys.len().min(1024),
-            tex_draws.min(32768),
-            tex_dispatches.min(4096),
-        );
         if self.retired_prewalks.len() >= 64 {
             self.retired_prewalks.clear();
         }
-        let mut out = std::mem::replace(&mut self.out, next_detail);
+        let mut out = std::mem::take(&mut self.out);
         out.has_snapshots = self.has_snapshots.replace(false);
         out.mark_known_if_empty();
         out

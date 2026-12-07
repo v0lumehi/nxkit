@@ -22,7 +22,7 @@ pub(super) struct PrefixInput<'a> {
     pub(super) any_upload: bool,
     pub(super) cur_epoch: u64,
     pub(super) completed_epoch: u64,
-    pub(super) has_tupscale: bool,
+    pub(super) tupscale_pinned: &'a [bool],
     pub(super) carries: Vec<(Texture, Res)>,
 }
 
@@ -66,7 +66,7 @@ pub(super) fn run_prefix(
         any_upload,
         cur_epoch,
         completed_epoch,
-        has_tupscale,
+        tupscale_pinned,
         carries,
     } = inp;
     let ((deswizzled, upload_ns), (plan_parts, plan_ns)) = nxkit_metal::thread::Pool::aux().join(
@@ -123,7 +123,7 @@ pub(super) fn run_prefix(
                 programs,
                 clear_fold,
                 &has_query,
-                has_tupscale,
+                tupscale_pinned,
             );
             let kpass_ns = nanos(t_kpass, Instant::now());
             let t_depth = Instant::now();
@@ -160,7 +160,7 @@ pub(super) fn run_prefix(
                 pass_images,
                 clear_fold,
                 &has_query,
-                has_tupscale,
+                tupscale_pinned,
                 &kpass_plan.is_kpass,
                 &depth_ro,
                 nxkit_nvn::passes::merge_on()

@@ -7,7 +7,7 @@ use nxkit_nvn::cmdbuf::CommandHandle;
 use nxkit_nvn::mem::GuestMem;
 use nxkit_nvn::record::ext::Ext;
 
-use super::{SnapKey, State, Walker};
+use super::{QueueState, SnapKey, State, Walker};
 use crate::detail::{DispatchDetail, DrawDetail, FrameDetail, UboDetail};
 use crate::fastmap::{FastMap, FastSet};
 
@@ -45,8 +45,10 @@ pub(super) struct PreUpdate {
 pub(super) struct PreWalked {
     handles: Vec<CommandHandle>,
     origin_lower_left: bool,
-    in_state: State,
-    out_state: State,
+    in_state: Box<State>,
+    out_state: Box<State>,
+    in_gen: u64,
+    out_gen: u64,
     prog_epoch: u64,
     updated_epoch: u64,
     needs_snaps: bool,
@@ -127,12 +129,14 @@ impl Walker {
         }
     }
     /// Packs the results of a completed speculative walk into a [`PreWalked`].
+    #[allow(clippy::too_many_arguments)]
     fn finish_prewalk(
         &mut self,
         handles: Vec<CommandHandle>,
         origin_lower_left: bool,
-        in_state: State,
-        out_state: State,
+        in_state: Box<State>,
+        out_state: Box<State>,
+        in_gen: u64,
         saved_out: FrameDetail,
         records_before: u64,
     ) -> PreWalked {
@@ -144,11 +148,14 @@ impl Walker {
         let records = (self.counters.records - records_before) as u32;
         self.counters.records = records_before;
         let ubo_draws = Self::build_ubo_draws(&detail, unique_ubos.len());
+        let out_gen = self.alloc_state_gen();
         PreWalked {
             handles,
             origin_lower_left,
             in_state,
             out_state,
+            in_gen,
+            out_gen,
             prog_epoch: self.prog_epoch,
             updated_epoch: self.updated_epoch,
             needs_snaps: self.prewalk_needs_snaps.get(),
@@ -162,15 +169,17 @@ impl Walker {
     }
 
     /// Runs one speculative `submit` or `submit_range` body without mutating guest memory or `self.queues`.
+    #[allow(clippy::too_many_arguments)]
     fn run_prewalk_body<M: GuestMem>(
         &mut self,
         mem: &mut M,
-        st: &mut State,
+        st: &mut Box<State>,
         handles: Vec<CommandHandle>,
         device_origin: bool,
         queue_origin: bool,
         stop: Option<Vec<u64>>,
-        in_state: State,
+        in_state: Box<State>,
+        in_gen: u64,
         body: impl FnOnce(&mut Self, &mut M, &mut State),
     ) -> (PreWalked, bool) {
         self.snaps.get_mut().clear();
@@ -201,6 +210,7 @@ impl Walker {
             queue_origin,
             in_state,
             st.clone(),
+            in_gen,
             saved_out,
             records_before,
         );
@@ -221,7 +231,10 @@ impl Walker {
         if self.feedback.active() {
             return;
         }
-        let in_state = self.queues.get(&queue).cloned().unwrap_or_default();
+        let (in_state, in_gen) = self.queues.get(&queue).map_or_else(
+            || (Box::new(State::default()), 0),
+            |qs| (qs.state.clone(), qs.state_gen),
+        );
         let mut st = in_state.clone();
         st.origins[0] = origin_lower_left;
         let (pw, aborted) = self.run_prewalk_body(
@@ -232,6 +245,7 @@ impl Walker {
             origin_lower_left,
             None,
             in_state,
+            in_gen,
             |w, mem, st| {
                 for h in handles {
                     st.copy_strides = [0; 2];
@@ -260,7 +274,10 @@ impl Walker {
         if self.feedback.active() || pieces.is_empty() {
             return;
         }
-        let mut st = self.queues.get(&queue).cloned().unwrap_or_default();
+        let (mut st, mut in_gen) = self.queues.get(&queue).map_or_else(
+            || (Box::new(State::default()), 0),
+            |qs| (qs.state.clone(), qs.state_gen),
+        );
         let mut out_pieces = std::collections::VecDeque::with_capacity(pieces.len());
         for (handle, start, stop) in pieces {
             let in_state = st.clone();
@@ -276,6 +293,7 @@ impl Walker {
                 origin_lower_left,
                 stop.clone(),
                 in_state,
+                in_gen,
                 |w, mem, st| {
                     w.resume(mem, st, start, 0);
                 },
@@ -284,6 +302,7 @@ impl Walker {
                 self.pw_stats.aborts += 1;
                 break;
             }
+            in_gen = pw.out_gen;
             out_pieces.push_back(PrePiece {
                 handle: handle.0,
                 start: start.clone(),
@@ -311,7 +330,10 @@ impl Walker {
             return;
         }
         let mut out = self.prewalked_ops.remove(&queue).unwrap_or_default();
-        let base_state = self.queues.get(&queue).cloned().unwrap_or_default();
+        let (base_state, base_gen) = self.queues.get(&queue).map_or_else(
+            || (Box::new(State::default()), 0),
+            |qs| (qs.state.clone(), qs.state_gen),
+        );
         let mut matched = 0usize;
         for (idx, (entry, op)) in out.iter().zip(ops.iter()).enumerate() {
             let (key_ok, op_origin) = match (&entry.key, op) {
@@ -341,95 +363,123 @@ impl Walker {
             {
                 break;
             }
-            let expected_in = if idx == 0 {
-                let mut s = base_state.clone();
-                s.origins[1] = op_origin;
-                s
+            let (prev_state, prev_gen) = if idx == 0 {
+                (&*base_state, base_gen)
             } else {
-                let mut s = out[idx - 1].pw.out_state.clone();
-                s.origins[1] = op_origin;
-                s
+                let prev = &out[idx - 1].pw;
+                (&*prev.out_state, prev.out_gen)
             };
-            if entry.pw.in_state != expected_in {
+            let state_ok = if prev_state.origins[1] == op_origin {
+                if entry.pw.in_gen != u64::MAX && prev_gen == entry.pw.in_gen {
+                    debug_assert!(&*entry.pw.in_state == prev_state);
+                    true
+                } else {
+                    &*entry.pw.in_state == prev_state
+                }
+            } else {
+                let mut expected_in = prev_state.clone();
+                expected_in.origins[1] = op_origin;
+                *entry.pw.in_state == expected_in
+            };
+            if !state_ok {
                 break;
             }
             matched += 1;
         }
         out.truncate(matched);
 
-        let mut st = out.back().map_or(base_state, |e| e.pw.out_state.clone());
-        let device_origin = self.origin_lower_left;
-        for op in &ops[matched..] {
-            match op {
-                PrewalkOp::Submit { handles, origin } => {
-                    st.origins[1] = *origin;
-                    let in_state = st.clone();
-                    st.origins[0] = device_origin;
-                    let (pw, aborted) = self.run_prewalk_body(
-                        mem,
-                        &mut st,
-                        handles.clone(),
-                        device_origin,
-                        device_origin,
-                        None,
-                        in_state,
-                        |w, mem, st| {
-                            for h in handles {
-                                st.copy_strides = [0; 2];
-                                w.walk_top(mem, st, h.0);
-                                if w.prewalk_aborted {
-                                    break;
+        if matched < ops.len() {
+            let (mut st, mut prev_gen) = match out.back() {
+                Some(e) => (e.pw.out_state.clone(), e.pw.out_gen),
+                None => (base_state, base_gen),
+            };
+            let device_origin = self.origin_lower_left;
+            for op in &ops[matched..] {
+                match op {
+                    PrewalkOp::Submit { handles, origin } => {
+                        let in_gen = if st.origins[1] == *origin {
+                            prev_gen
+                        } else {
+                            st.origins[1] = *origin;
+                            u64::MAX
+                        };
+                        let in_state = st.clone();
+                        st.origins[0] = device_origin;
+                        let (pw, aborted) = self.run_prewalk_body(
+                            mem,
+                            &mut st,
+                            handles.clone(),
+                            device_origin,
+                            device_origin,
+                            None,
+                            in_state,
+                            in_gen,
+                            |w, mem, st| {
+                                for h in handles {
+                                    st.copy_strides = [0; 2];
+                                    w.walk_top(mem, st, h.0);
+                                    if w.prewalk_aborted {
+                                        break;
+                                    }
                                 }
-                            }
-                        },
-                    );
-                    if aborted {
-                        self.pw_stats.aborts += 1;
-                        break;
+                            },
+                        );
+                        if aborted {
+                            self.pw_stats.aborts += 1;
+                            break;
+                        }
+                        prev_gen = pw.out_gen;
+                        out.push_back(PreOpEntry {
+                            key: PreOpKey::Submit(handles.clone()),
+                            queue_origin: *origin,
+                            pw,
+                        });
                     }
-                    out.push_back(PreOpEntry {
-                        key: PreOpKey::Submit(handles.clone()),
-                        queue_origin: *origin,
-                        pw,
-                    });
-                }
-                PrewalkOp::Piece {
-                    handle,
-                    start,
-                    stop,
-                    origin,
-                } => {
-                    st.origins[1] = *origin;
-                    let in_state = st.clone();
-                    st.origins[0] = device_origin;
-                    if *start == [handle.0] {
-                        st.copy_strides = [0; 2];
+                    PrewalkOp::Piece {
+                        handle,
+                        start,
+                        stop,
+                        origin,
+                    } => {
+                        let in_gen = if st.origins[1] == *origin {
+                            prev_gen
+                        } else {
+                            st.origins[1] = *origin;
+                            u64::MAX
+                        };
+                        let in_state = st.clone();
+                        st.origins[0] = device_origin;
+                        if *start == [handle.0] {
+                            st.copy_strides = [0; 2];
+                        }
+                        let (pw, aborted) = self.run_prewalk_body(
+                            mem,
+                            &mut st,
+                            vec![*handle],
+                            device_origin,
+                            device_origin,
+                            stop.clone(),
+                            in_state,
+                            in_gen,
+                            |w, mem, st| {
+                                w.resume(mem, st, start, 0);
+                            },
+                        );
+                        if aborted {
+                            self.pw_stats.aborts += 1;
+                            break;
+                        }
+                        prev_gen = pw.out_gen;
+                        out.push_back(PreOpEntry {
+                            key: PreOpKey::Piece {
+                                handle: handle.0,
+                                start: start.clone(),
+                                stop: stop.clone(),
+                            },
+                            queue_origin: *origin,
+                            pw,
+                        });
                     }
-                    let (pw, aborted) = self.run_prewalk_body(
-                        mem,
-                        &mut st,
-                        vec![*handle],
-                        device_origin,
-                        device_origin,
-                        stop.clone(),
-                        in_state,
-                        |w, mem, st| {
-                            w.resume(mem, st, start, 0);
-                        },
-                    );
-                    if aborted {
-                        self.pw_stats.aborts += 1;
-                        break;
-                    }
-                    out.push_back(PreOpEntry {
-                        key: PreOpKey::Piece {
-                            handle: handle.0,
-                            start: start.clone(),
-                            stop: stop.clone(),
-                        },
-                        queue_origin: *origin,
-                        pw,
-                    });
                 }
             }
         }
@@ -598,10 +648,20 @@ impl Walker {
         recordings: u32,
         started: Instant,
     ) -> bool {
-        let state_matches = self.queues.get(&queue).map_or_else(
-            || pw.in_state == State::default(),
-            |cur| *cur == pw.in_state,
-        );
+        let cur = self.queues.get(&queue);
+        let cur_gen = cur.map_or(0, |qs| qs.state_gen);
+        let state_matches = if pw.in_gen != u64::MAX && cur_gen == pw.in_gen {
+            debug_assert!(cur.map_or_else(
+                || *pw.in_state == State::default(),
+                |qs| *qs.state == *pw.in_state
+            ));
+            true
+        } else {
+            cur.map_or_else(
+                || *pw.in_state == State::default(),
+                |qs| *qs.state == *pw.in_state,
+            )
+        };
         if pw.origin_lower_left != self.origin_lower_left
             || pw.prog_epoch != self.prog_epoch
             || self.feedback.active()
@@ -665,7 +725,13 @@ impl Walker {
         let draws_added = pw.detail.draws.len() as u32;
         let dispatches_added = pw.detail.dispatches.len() as u32;
         self.out.append(pw.detail);
-        self.queues.insert(queue, pw.out_state);
+        self.queues.insert(
+            queue,
+            QueueState {
+                state: pw.out_state,
+                state_gen: pw.out_gen,
+            },
+        );
         let c = &mut self.counters;
         c.submits += 1;
         c.recordings += recordings;

@@ -36,12 +36,17 @@ pub(super) struct PassCopy {
 }
 
 impl Prepared {
+    /// True when `draw` is the first draw of a pass replaced by `tupscale`.
+    pub(crate) fn touches_draw(&self, draw: u32) -> bool {
+        self.upscale.draw == draw || self.copies.iter().any(|c| c.draw == draw)
+    }
+
     /// Encodes the replacement of draw `first_draw`, the first draw of a render pass, into `cb` before the pass
     /// begins. True when it did: the pass then loads its colour attachment 0 and leaves the draw out. False for a draw
     /// that is not replaced, and for a replacement that failed (logged), whose game draw then runs.
     pub(crate) fn before_pass(
         &self,
-        ctx: &Context,
+        table: &ArgumentTable,
         cb: &mut CommandBuffer,
         scratch: &Scratch,
         first_draw: u32,
@@ -79,11 +84,11 @@ impl Prepared {
             ));
         }
         let encoded = if up {
-            self.upscale.encode(ctx, cb, scratch)
+            self.upscale.encode(table, cb, scratch)
         } else {
             Ok(())
         };
-        if let Err(e) = encoded.and_then(|()| copy(ctx, cb, src, target, pipe)) {
+        if let Err(e) = encoded.and_then(|()| copy(table, cb, src, target, pipe)) {
             return fail(format!("the {what} replacement did not encode: {e}"));
         }
         target.load = LoadAction::Load;
@@ -95,12 +100,12 @@ impl Upscale {
     /// The motion pass and the scaler.
     fn encode(
         &self,
-        ctx: &Context,
+        table: &ArgumentTable,
         cb: &mut CommandBuffer,
         scratch: &Scratch,
     ) -> Result<(), MetalError> {
         motion_pass(
-            ctx,
+            table,
             cb,
             scratch,
             &self.motion_pipe,
@@ -125,7 +130,7 @@ impl Upscale {
 
 /// A compute pass that writes the motion texture (`textures`: depth, velocity, motion) for a picture of `size`.
 pub(super) fn motion_pass(
-    ctx: &Context,
+    table: &ArgumentTable,
     cb: &mut CommandBuffer,
     scratch: &Scratch,
     pipe: &ComputePipeline,
@@ -134,8 +139,7 @@ pub(super) fn motion_pass(
     size: [u32; 2],
 ) -> Result<(), MetalError> {
     let addr = scratch.push(params)?;
-    let table = ArgumentTable::new(ctx, 1, 3)?;
-    let mut cp = cb.begin_compute_pass(&table)?;
+    let mut cp = cb.begin_compute_pass(table)?;
     cp.encode(&ComputeCommand::Depend(Dependency {
         scope: Scope::FromEarlierPasses,
         after: Stages::ALL,
@@ -171,13 +175,12 @@ pub(super) fn motion_pass(
 
 /// A render pass that draws `src` one to one into the texture of `target`.
 pub(super) fn copy(
-    ctx: &Context,
+    table: &ArgumentTable,
     cb: &mut CommandBuffer,
     src: &Texture,
     target: &ColorAttachment,
     pipe: &RenderPipeline,
 ) -> Result<(), MetalError> {
-    let table = ArgumentTable::new(ctx, 1, 1)?;
     let desc = RenderPassDesc {
         colors: vec![Some(ColorAttachment {
             depth_plane: target.depth_plane,
@@ -190,7 +193,7 @@ pub(super) fn copy(
         depth: None,
         stencil: None,
     };
-    let mut rp = cb.begin_render_pass(&desc, &table)?;
+    let mut rp = cb.begin_render_pass(&desc, table)?;
     for c in [
         RenderCommand::Depend(Dependency {
             scope: Scope::FromEarlierPasses,

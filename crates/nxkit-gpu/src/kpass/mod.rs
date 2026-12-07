@@ -445,16 +445,19 @@ pub(crate) fn plan(
     programs: &Programs,
     clear_fold: &ClearFold,
     has_query: &dyn Fn(usize, std::ops::Range<u32>) -> bool,
-    has_tupscale: bool,
+    tupscale_pinned: &[bool],
 ) -> KpassPlan {
     let n = plan.passes.len();
     let mut is_kpass = vec![false; n];
-    if !enabled() || has_tupscale {
+    if !enabled() {
         return KpassPlan { is_kpass };
     }
     let mut candidates: Vec<(usize, [TexId; 4], usize, bool)> = Vec::new();
     for (idx, pass) in plan.passes.iter().enumerate() {
-        if pass.kind != PassKind::Render || clear_fold.skips(idx) {
+        if pass.kind != PassKind::Render
+            || clear_fold.skips(idx)
+            || tupscale_pinned.get(idx).copied().unwrap_or(false)
+        {
             continue;
         }
         if frame

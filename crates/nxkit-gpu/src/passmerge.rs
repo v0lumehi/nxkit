@@ -260,8 +260,9 @@ fn flush_span(
     (h, m)
 }
 
-fn coarse_anchor(p: &nxkit_nvn::passes::Pass, is_kpass: bool) -> bool {
+fn coarse_anchor(p: &nxkit_nvn::passes::Pass, is_kpass: bool, pinned: bool) -> bool {
     is_kpass
+        || pinned
         || matches!(
             p.kind,
             PassKind::Copy | PassKind::Present | PassKind::CpuRead
@@ -284,7 +285,12 @@ fn can_be_merge_tail_coarse(
 }
 
 /// Marks passes belonging to coarse non-anchor segments that contain at least one potential render-pass merge pair.
-fn candidate_pass_mask(plan: &PassPlan, clear_fold: &ClearFold, is_kpass: &[bool]) -> Vec<bool> {
+fn candidate_pass_mask(
+    plan: &PassPlan,
+    clear_fold: &ClearFold,
+    is_kpass: &[bool],
+    tupscale_pinned: &[bool],
+) -> Vec<bool> {
     let n = plan.passes.len();
     let mut active = vec![false; n];
     let mut seg: Vec<usize> = Vec::new();
@@ -325,7 +331,8 @@ fn candidate_pass_mask(plan: &PassPlan, clear_fold: &ClearFold, is_kpass: &[bool
     };
     for (idx, p) in plan.passes.iter().enumerate() {
         let kp = is_kpass.get(idx).copied().unwrap_or(false);
-        if coarse_anchor(p, kp) {
+        let pinned = tupscale_pinned.get(idx).copied().unwrap_or(false);
+        if coarse_anchor(p, kp, pinned) {
             flush(&mut seg, &mut active);
         } else {
             seg.push(idx);
@@ -348,16 +355,16 @@ pub(crate) fn plan(
     pass_images: &[PassImages],
     clear_fold: &ClearFold,
     has_query: &dyn Fn(usize, std::ops::Range<u32>) -> bool,
-    has_tupscale: bool,
+    tupscale_pinned: &[bool],
     is_kpass: &[bool],
     depth_ro: &[bool],
     enabled: bool,
 ) -> PassMerge {
     let n = plan.passes.len();
-    if !enabled || has_tupscale || n < 2 {
+    if !enabled || n < 2 {
         return PassMerge::identity(n);
     }
-    let mask = candidate_pass_mask(plan, clear_fold, is_kpass);
+    let mask = candidate_pass_mask(plan, clear_fold, is_kpass, tupscale_pinned);
     if !mask.iter().any(|&v| v) {
         return PassMerge::identity(n);
     }
@@ -373,6 +380,7 @@ pub(crate) fn plan(
         clear_fold,
         has_query,
         is_kpass,
+        tupscale_pinned,
         depth_ro,
         &mask,
     );

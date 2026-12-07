@@ -187,6 +187,51 @@ impl Tupscale {
         })
     }
 
+    /// Returns a per-pass mask of render passes whose draws match any fragment program
+    /// referenced by `temporal_upscale` (`upscale`, `source`, or `passthrough`).
+    pub(crate) fn pinned_passes(
+        &self,
+        plan: &nxkit_nvn::passes::PassPlan,
+        detail: &crate::detail::FrameDetail,
+        ords: &[crate::ordinal::Ordinal],
+    ) -> Vec<bool> {
+        let mut pinned = vec![false; plan.passes.len()];
+        let cfg = &self.cfg;
+        for (idx, pass) in plan.passes.iter().enumerate() {
+            if pass.kind != PassKind::Render {
+                continue;
+            }
+            let first = ords.get(pass.cmds.start as usize).map_or(0, |o| o.draw);
+            let end = ords
+                .get(pass.cmds.end as usize)
+                .map_or(first, |o| o.draw)
+                .max(first);
+            let mut prev_ptr = 0usize;
+            for n in first..end {
+                let Some(d) = detail.draws.get(n as usize) else {
+                    continue;
+                };
+                let Some(frag) = d.program.fragment.as_ref() else {
+                    continue;
+                };
+                let ptr = Arc::as_ptr(frag).cast::<u8>() as usize;
+                if ptr == prev_ptr {
+                    continue;
+                }
+                prev_ptr = ptr;
+                let key = frag.as_ref();
+                if key == cfg.upscale.fragment
+                    || key == cfg.source.fragment
+                    || cfg.passthrough.iter().any(|p| p.fragment == key)
+                {
+                    pinned[idx] = true;
+                    break;
+                }
+            }
+        }
+        pinned
+    }
+
     /// Decides for the frame of `sh` whether the draws are replaced, and prepares the replacement.
     pub(crate) fn prepare(&self, sh: &Shared<'_>) -> Option<Prepared> {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);

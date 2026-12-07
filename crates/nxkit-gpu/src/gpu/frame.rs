@@ -254,7 +254,10 @@ impl Gpu {
         let uploaded = Mutex::new(FastMap::default());
         let (cur_epoch, completed_epoch) = self.begin_barrier_epoch();
         let carries = self.store.take_carries();
-        let has_tupscale = self.tupscale.is_some();
+        let tupscale_pinned = self
+            .tupscale
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.pinned_passes(plan, detail, &ords));
         let draw_diag_any = crate::diag::skip_list_on()
             || crate::patch::draw_on()
             || crate::diag("draw")
@@ -330,7 +333,7 @@ impl Gpu {
             any_upload,
             cur_epoch,
             completed_epoch,
-            has_tupscale,
+            tupscale_pinned: &tupscale_pinned,
             carries,
         };
         let prof = if crate::passprof::on() {
@@ -346,7 +349,7 @@ impl Gpu {
             &mut self.chunk_tables,
             &mut self.chunk_scratches,
         )?;
-        let (out, prepped) = if has_tupscale || self.threads <= 1 {
+        let (out, prepped) = if self.threads <= 1 {
             let out = prefix::run_prefix(
                 prefix_inp,
                 &mut self.barriers,
@@ -364,6 +367,7 @@ impl Gpu {
                         &prep_sh,
                         &scratch,
                         self.threads,
+                        &tupscale_pinned,
                         &mut self.preprep_scratches,
                     );
                     (p, nanos(t, Instant::now()))

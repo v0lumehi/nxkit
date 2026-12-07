@@ -55,7 +55,6 @@ pub(crate) fn try_batch(
 ) -> Option<Vec<(usize, Prepass)>> {
     if !sh.detail.has_indirect_or_mesh()
         || sh.has_captures
-        || sh.tupscale.is_some()
         || crate::patch::pass_on()
         || crate::nanscan::active()
         || crate::diag("watch")
@@ -107,6 +106,12 @@ pub(crate) fn try_batch(
             if let Some(tp) = sh.plan.passes.get(ti) {
                 ranges.push(range_draws(sh.ordinals, tp));
             }
+        }
+        if sh
+            .tupscale
+            .is_some_and(|t| ranges.iter().any(|r| !r.is_empty() && t.touches_draw(r.start)))
+        {
+            break;
         }
         if ranges.iter().any(|r| {
             pass_writes_memory(sh, r.clone())

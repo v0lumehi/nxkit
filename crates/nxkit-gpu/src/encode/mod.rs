@@ -328,7 +328,7 @@ fn render_pass_inner(
     let replaced = !range.is_empty()
         && sh
             .tupscale
-            .is_some_and(|t| t.before_pass(sh.ctx, cb, scratch, range.start, &mut s.desc));
+            .is_some_and(|t| t.before_pass(&tables.copy, cb, scratch, range.start, &mut s.desc));
     let scan = (sh.probes.render)(sh, cb, index, pass, range.clone(), &s.desc);
     cb.layer_next_pass(s.layers);
     // A pass with draws that only store from their vertex stage between other draws is split around them (`split`).

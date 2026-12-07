@@ -81,8 +81,9 @@ fn run(
     clear(cb, &ctx, &depth, [z; 4]);
     clear(cb, &ctx, &velocity, [raw[0], raw[1], 0.0, 0.0]);
     let params = msl::params(m, SIZE, code, &Signs::PLAIN, row_sign);
+    let table = ArgumentTable::new(&ctx, 1, 3).unwrap();
     motion_pass(
-        &ctx,
+        &table,
         cb,
         &scratch,
         &pipe,
@@ -186,7 +187,8 @@ fn the_copy_draw_writes_a_texture_one_to_one_into_another_format() {
         clear: [0.0; 4],
         memoryless: false,
     };
-    copy(&ctx, cb, &src, &target, &pipe).unwrap();
+    let table = ArgumentTable::new(&ctx, 1, 1).unwrap();
+    copy(&table, cb, &src, &target, &pipe).unwrap();
     ctx.commit_residency();
     fr.submit().unwrap().wait().unwrap();
     for (p, px) in POINTS.iter().zip(dst.debug_read(&ctx, &POINTS).unwrap()) {

@@ -142,6 +142,22 @@ impl Default for State {
     }
 }
 
+/// Queue state paired with a monotonic generation stamp incremented on every mutation.
+#[derive(Clone, PartialEq)]
+pub(super) struct QueueState {
+    pub(super) state: Box<State>,
+    pub(super) state_gen: u64,
+}
+
+impl QueueState {
+    fn boxed_default() -> Self {
+        Self {
+            state: Box::new(State::default()),
+            state_gen: 0,
+        }
+    }
+}
+
 /// What the walker did since the last [`Walker::take_counters`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct WalkCounters {
@@ -192,7 +208,9 @@ pub(super) struct PreWalkStats {
 pub(crate) struct Walker {
     counters: WalkCounters,
     programs: Programs,
-    queues: FastMap<u64, State>,
+    queues: FastMap<u64, QueueState>,
+    /// Strictly monotonic counter (`0` reserved for untouched `State::default()`).
+    next_state_gen: u64,
     /// The device origin that the submit being walked captured when the game made it. Its draws take it.
     origin_lower_left: bool,
     out: FrameDetail,
@@ -260,6 +278,7 @@ impl Walker {
             counters: WalkCounters::default(),
             programs: Programs::new(shader_dir),
             queues: FastMap::default(),
+            next_state_gen: 1,
             origin_lower_left: true,
             out: FrameDetail::default(),
             map,
@@ -327,15 +346,42 @@ impl Walker {
         self.origin_lower_left = lower_left;
     }
 
+    fn alloc_state_gen(&mut self) -> u64 {
+        let g = self.next_state_gen;
+        self.next_state_gen = self.next_state_gen.wrapping_add(1).max(1);
+        if g == u64::MAX {
+            self.next_state_gen = 2;
+            1
+        } else {
+            g
+        }
+    }
+
     /// The device and queue origins that the last walk of `queue` used.
     #[cfg(test)]
     pub(crate) fn origins(&self, queue: u64) -> Option<[bool; 2]> {
-        self.queues.get(&queue).map(|st| st.origins)
+        self.queues.get(&queue).map(|qs| qs.state.origins)
     }
 
     /// Sets the origin captured when this queue was initialized.
     pub(crate) fn queue_origin(&mut self, queue: u64, lower_left: bool) {
-        self.queues.entry(queue).or_default().origins[1] = lower_left;
+        if let Some(cur) = self.queues.get(&queue) {
+            if cur.state.origins[1] != lower_left {
+                let state_gen = self.alloc_state_gen();
+                let qs = self.queues.get_mut(&queue).expect("checked");
+                qs.state.origins[1] = lower_left;
+                qs.state_gen = state_gen;
+            }
+        } else {
+            let state_gen = if lower_left {
+                0
+            } else {
+                self.alloc_state_gen()
+            };
+            let mut state = Box::new(State::default());
+            state.origins[1] = lower_left;
+            self.queues.insert(queue, QueueState { state, state_gen });
+        }
     }
 
     /// Walks `handles` on `queue`.
@@ -355,14 +401,18 @@ impl Walker {
         let (draws, dispatches) = (self.out.draws.len(), self.out.dispatches.len());
         // CPU writes between submits do not have UpdateUniform records to invalidate cached snapshots.
         self.snaps.get_mut().clear();
-        let mut st = self.queues.remove(&queue).unwrap_or_default();
-        st.origins[0] = self.origin_lower_left;
+        let mut qs = self
+            .queues
+            .remove(&queue)
+            .unwrap_or_else(QueueState::boxed_default);
+        qs.state.origins[0] = self.origin_lower_left;
         for h in handles {
             // The copy strides belong to one command buffer and start again at zero in each recording.
-            st.copy_strides = [0; 2];
-            self.walk_top(mem, &mut st, h.0);
+            qs.state.copy_strides = [0; 2];
+            self.walk_top(mem, &mut qs.state, h.0);
         }
-        self.queues.insert(queue, st);
+        qs.state_gen = self.alloc_state_gen();
+        self.queues.insert(queue, qs);
         let c = &mut self.counters;
         c.submits += 1;
         c.recordings += handles.len() as u32;
@@ -400,20 +450,24 @@ impl Walker {
         }
         let (draws, dispatches) = (self.out.draws.len(), self.out.dispatches.len());
         self.snaps.get_mut().clear();
-        let mut st = self.queues.remove(&queue).unwrap_or_default();
-        st.origins[0] = self.origin_lower_left;
+        let mut qs = self
+            .queues
+            .remove(&queue)
+            .unwrap_or_else(QueueState::boxed_default);
+        qs.state.origins[0] = self.origin_lower_left;
         let whole = start == [handle];
         if whole {
-            st.copy_strides = [0; 2];
+            qs.state.copy_strides = [0; 2];
         }
         self.stop = stop;
         self.at.clear();
         self.stopped = false;
         self.track.reset();
-        self.resume(mem, &mut st, start, 0);
+        self.resume(mem, &mut qs.state, start, 0);
         self.stop = None;
         self.stopped = false;
-        self.queues.insert(queue, st);
+        qs.state_gen = self.alloc_state_gen();
+        self.queues.insert(queue, qs);
         let c = &mut self.counters;
         c.submits += 1;
         c.recordings += u32::from(whole);

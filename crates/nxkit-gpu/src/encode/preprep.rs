@@ -65,7 +65,10 @@ struct SliceJob<'a> {
 
 type EligiblePass = (PassCtx, Range<u32>, Option<Arc<Vec<bool>>>);
 
-fn pass_eligible(sh: &Shared<'_>, idx: usize) -> Option<EligiblePass> {
+fn pass_eligible(sh: &Shared<'_>, idx: usize, tupscale_pinned: &[bool]) -> Option<EligiblePass> {
+    if tupscale_pinned.get(idx).copied().unwrap_or(false) {
+        return None;
+    }
     let pass = sh.plan.passes.get(idx)?;
     if pass.kind != PassKind::Render || sh.clear_fold.skips(idx) {
         return None;
@@ -98,6 +101,7 @@ pub(crate) fn prepare_mega_passes(
     sh: &Shared<'_>,
     scratch: &Scratch,
     threads: usize,
+    tupscale_pinned: &[bool],
     scratches: &mut Vec<super::ChunkScratch>,
 ) -> PreppedPasses {
     if threads <= 1
@@ -111,7 +115,7 @@ pub(crate) fn prepare_mega_passes(
     }
     let mut jobs: Vec<(u64, SliceJob<'_>)> = Vec::new();
     for idx in 0..sh.plan.passes.len() {
-        let Some((pc, range, skip)) = pass_eligible(sh, idx) else {
+        let Some((pc, range, skip)) = pass_eligible(sh, idx, tupscale_pinned) else {
             continue;
         };
         let total_draws = range.len();

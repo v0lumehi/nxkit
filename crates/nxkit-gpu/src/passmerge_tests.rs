@@ -165,7 +165,7 @@ fn merge_window_skips_unrelated_and_preserves_chained_hoist() {
         &vec![Default::default(); p.passes.len()],
         &ClearFold::empty(),
         &|_, _| false,
-        false,
+        &[],
         &[],
         &[],
         true,
@@ -335,7 +335,7 @@ fn dag_hoists_four_interleaved_shadows_and_merges_four_projections() {
         &vec![Default::default(); p.passes.len()],
         &ClearFold::empty(),
         &|_, _| false,
-        false,
+        &[],
         &[],
         &[],
         true,
@@ -433,7 +433,7 @@ fn dag_separates_producer_consumer_pair_with_independent_pass() {
         &vec![Default::default(); p.passes.len()],
         &ClearFold::empty(),
         &|_, _| false,
-        false,
+        &[],
         &[],
         &[],
         true,
@@ -532,7 +532,7 @@ fn ro_depth_head_merges_depthless_tail_unless_it_samples_depth_or_tests_depth() 
         &vec![Default::default(); p.passes.len()],
         &ClearFold::empty(),
         &|_, _| false,
-        false,
+        &[],
         &[],
         &depth_ro,
         true,
@@ -569,4 +569,102 @@ fn ro_depth_head_merges_depthless_tail_unless_it_samples_depth_or_tests_depth() 
         ..Default::default()
     };
     assert!(!can_merge(&p, &fa, 0, &fb_uses_depth, 1));
+}
+
+#[test]
+fn tupscale_pinned_pass_stays_anchored_while_neighbors_merge() {
+    let Ok(ctx) = nxkit_metal::Context::system_default() else {
+        return;
+    };
+    let mut table = nxkit_nvn::resource::ResourceTable::new();
+    let mdesc = nxkit_metal::TextureDesc::render_target_2d(32, 32, nxkit_metal::Format::Rgba8Unorm);
+    let td = nxkit_nvn::layout::TextureDesc {
+        target: nxkit_nvn::layout::Target::D2,
+        format: 0x25,
+        flags: 0,
+        samples: 0,
+        width: 32,
+        height: 32,
+        depth: 1,
+        levels: 1,
+        stride: 0,
+        packaged_block: None,
+    };
+    let mut textures = FastMap::default();
+    for i in 0..4u64 {
+        let id = table
+            .create(
+                td,
+                nxkit_nvn::space::GpuAddr::new(0x10_000 + i * 0x1_0000).unwrap(),
+            )
+            .unwrap();
+        let tex = nxkit_metal::Texture::new(&ctx, mdesc).unwrap();
+        textures.insert(
+            id,
+            Res {
+                barrier_id: id,
+                tex,
+                desc: mdesc,
+                generation: 1,
+                scaled: false,
+                fresh: false,
+                widened: false,
+                guest_address: 0x10_000 + i * 0x1_0000,
+                guest_size: 0x1_0000,
+                scale: 1.0,
+                in_place: None,
+                reupload: false,
+                ensure_sig: (td, 1.0f32.to_bits(), 0),
+                last_used: (u64::MAX, false),
+            },
+        );
+    }
+    let mut rec = nxkit_nvn::frame::CmdStream::new();
+    let ds = nxkit_nvn::frame::DrawState {
+        color_write: 1,
+        blend: true,
+        ..Default::default()
+    };
+    // Passes: 0(T0), 1(T1), 2(T0 - merges into 0), 3(T2 - pinned anchor!), 4(T0 - blocked by anchor 3), 5(T3), 6(T0 - merges into 4).
+    for tid in [0u32, 1, 0, 2, 0, 3, 0] {
+        let mut rt = nxkit_nvn::frame::RtSet::default();
+        rt.color[0] = Some(TexId(tid));
+        rec.cmds.push(Cmd::SetRenderTargets(rt));
+        rec.cmds.push(Cmd::Draw {
+            state: ds,
+            reads: Default::default(),
+        });
+    }
+    let mut frame = Frame::default();
+    frame.append(&rec);
+    let mut p = PassPlan::default();
+    nxkit_nvn::analyse::Analyser::new()
+        .analyse(&frame, &table, &mut p)
+        .unwrap();
+    let mut detail = FrameDetail::default();
+    detail.draws.resize_with(7, dummy_draw);
+    let mut reads = ReadsScratch::default();
+    reads.passes.resize(p.passes.len(), Default::default());
+    let programs = Programs::new(&ctx, std::path::PathBuf::from("/nonexistent"));
+    let pinned = vec![false, false, false, true, false, false, false];
+    let res = plan(
+        &frame,
+        &p,
+        &detail,
+        &crate::ordinal::ordinals(&frame),
+        &textures,
+        &programs,
+        &reads,
+        &vec![Default::default(); p.passes.len()],
+        &ClearFold::empty(),
+        &|_, _| false,
+        &pinned,
+        &[],
+        &[],
+        true,
+    );
+    assert_eq!(res.tails(0), &[2]);
+    assert!(res.tails(3).is_empty());
+    assert_eq!(res.tails(4), &[6]);
+    assert_eq!(res.order, vec![1, 0, 3, 5, 4]);
 }

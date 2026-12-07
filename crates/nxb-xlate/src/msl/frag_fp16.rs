@@ -5,7 +5,7 @@
 //! depth/derivative/conversion inputs, epilogue (post-loop & `floor`/`fract`/
 //! `trunc`/`ceil`) chains, non-bitcast descriptor loads, and true bitcasts in FP32.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::frag_fp16_rewrite;
 use super::frag_fp16_scan::{
@@ -97,6 +97,9 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
     let mut seeds_fwd: HashSet<&str> = HashSet::new();
     let mut seeds_copy: HashSet<&str> = HashSet::new();
     let mut epilogue_pin: HashSet<&str> = HashSet::new();
+    let mut denom_bwd_seeds: HashSet<&str> = HashSet::new();
+    let mut overflow_fwd_seeds: HashSet<&str> = HashSet::new();
+    let mut clamped_vars: HashSet<&str> = HashSet::new();
     let mut div_lhs: Vec<&str> = Vec::new();
     let mut true_bitcast_pin: HashSet<&str> = HashSet::new();
     let mut int_from_f: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -164,7 +167,15 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                 epilogue_pin.insert(lhs_v);
                 div_lhs.push(lhs_v);
             }
-            collect_v_idents(rhs, &mut seeds_bwd);
+            collect_v_idents(rhs, &mut epilogue_pin);
+            if rhs.contains(" / ") || rhs.contains("rsqrt(") {
+                collect_v_idents(rhs, &mut denom_bwd_seeds);
+            }
+            if (rhs.contains(" / ") || rhs.contains("rsqrt(") || rhs.contains("exp2("))
+                && is_float_var(lhs_v)
+            {
+                overflow_fwd_seeds.insert(lhs_v);
+            }
         }
         if has_rounding_call(rhs) {
             epilogue_pin.insert(lhs_v);
@@ -228,14 +239,36 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
         if has_ident_call(rhs, "int") || has_ident_call(rhs, "uint") {
             collect_v_idents(rhs, &mut seeds_bwd);
         }
+        let mut has_float_lit = false;
+        let mut has_huge_lit = false;
+        let mut has_subhalf_lit = false;
         scan_float_lits(rhs, |num_s| {
+            has_float_lit = true;
             if let Ok(val) = num_s.parse::<f64>() {
                 let aval = val.abs();
                 if aval != 0.0 && aval > 60000.0 {
                     seeds_fwd.insert(lhs_v);
                 }
+                if aval > 1000.0 {
+                    has_huge_lit = true;
+                }
+                if aval != 0.0 && aval < 6.1e-5 {
+                    has_subhalf_lit = true;
+                }
             }
         });
+        if last_loop_close.is_none() && has_subhalf_lit {
+            collect_v_idents(rhs, &mut denom_bwd_seeds);
+            if is_float_var(lhs_v) {
+                overflow_fwd_seeds.insert(lhs_v);
+            }
+        }
+        if is_float_var(lhs_v)
+            && (rhs.contains("saturate(")
+                || (rhs.contains("clamp(") && has_float_lit && !has_huge_lit))
+        {
+            clamped_vars.insert(lhs_v);
+        }
     }
 
     for dv in div_lhs {
@@ -244,7 +277,7 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                 epilogue_pin.insert(c);
                 if let Some(ops) = adj_rev.get(c) {
                     for &op in ops {
-                        seeds_bwd.insert(op);
+                        epilogue_pin.insert(op);
                     }
                 }
             }
@@ -253,6 +286,8 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
 
     let bwd = propagate_directed(seeds_bwd, &adj_rev);
     let fwd = propagate_directed(seeds_fwd, &adj_fwd);
+    let denom_bwd = propagate_bounded(denom_bwd_seeds, &adj_rev, 4);
+    let overflow_fwd = propagate_until_clamped(overflow_fwd_seeds, &adj_fwd, &clamped_vars);
 
     let copy_seeds: HashSet<&str> = seeds_copy.into_iter().filter(|v| is_float_var(v)).collect();
     let copy_pin = propagate_directed(copy_seeds, &adj_copy);
@@ -272,6 +307,8 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
     let mut fp32: HashSet<&str> = HashSet::new();
     fp32.extend(bwd);
     fp32.extend(fwd);
+    fp32.extend(denom_bwd);
+    fp32.extend(overflow_fwd);
     fp32.extend(copy_pin);
     fp32.extend(true_bitcast_pin);
     fp32.extend(epilogue_pin);
@@ -485,6 +522,50 @@ fn propagate_directed<'a>(
     let mut seen = seeds;
     let mut stack: Vec<&'a str> = seen.iter().copied().collect();
     while let Some(cur) = stack.pop() {
+        if let Some(nexts) = adj.get(cur) {
+            for &nxt in nexts {
+                if seen.insert(nxt) {
+                    stack.push(nxt);
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn propagate_bounded<'a>(
+    seeds: HashSet<&'a str>,
+    adj: &HashMap<&'a str, Vec<&'a str>>,
+    max_hops: usize,
+) -> HashSet<&'a str> {
+    let mut seen = seeds;
+    let mut queue: VecDeque<(&'a str, usize)> = seen.iter().copied().map(|v| (v, 0)).collect();
+    while let Some((cur, depth)) = queue.pop_front() {
+        if depth >= max_hops {
+            continue;
+        }
+        if let Some(nexts) = adj.get(cur) {
+            for &nxt in nexts {
+                if seen.insert(nxt) {
+                    queue.push_back((nxt, depth + 1));
+                }
+            }
+        }
+    }
+    seen
+}
+
+fn propagate_until_clamped<'a>(
+    seeds: HashSet<&'a str>,
+    adj: &HashMap<&'a str, Vec<&'a str>>,
+    stop_after: &HashSet<&'a str>,
+) -> HashSet<&'a str> {
+    let mut seen = seeds;
+    let mut stack: Vec<&'a str> = seen.iter().copied().collect();
+    while let Some(cur) = stack.pop() {
+        if stop_after.contains(cur) {
+            continue;
+        }
         if let Some(nexts) = adj.get(cur) {
             for &nxt in nexts {
                 if seen.insert(nxt) {

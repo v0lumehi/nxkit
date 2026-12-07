@@ -243,6 +243,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         &entries.text,
     )?;
     let mut cs_tg = (shader == Shader::Compute).then(|| local_size(s));
+    let mut fill_grid_x = None;
     let msl = if let Some(m) = &job.mesh_stage
         && m.kind == "ms"
         && let Some(direct) = super::mesh_direct::try_direct_mesh(&msl, m, ctx.partners.is_empty())
@@ -256,6 +257,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
         && let Some((par_msl, new_tg)) = super::comp_fill::try_parallel_zero_fill(&msl, tg)
     {
         cs_tg = Some(new_tg);
+        fill_grid_x = Some(super::comp_fill::PAR_FILL_GRID_X);
         par_msl
     } else {
         msl
@@ -368,6 +370,9 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
     }
     if libraries[0].msl.contains("dm_no_bz") {
         r.set_extra("no_bz_fc", Value::Bool(true));
+    }
+    if let Some(gx) = fill_grid_x {
+        r.set_extra("fill_grid_x", Value::Int(i64::from(gx)));
     }
     r.raster = if shader == Shader::Vertex {
         super::facts_vs::raster(&s.info, props, &plan, &res)

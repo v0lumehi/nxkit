@@ -285,6 +285,15 @@ pub(super) fn threadgroup_size(json: &Json) -> [u32; 3] {
     out
 }
 
+/// Parses `"fill_grid_x"` from `_b.json`, defaulting to `1`.
+pub(super) fn fill_grid_x(json: &Json) -> u32 {
+    json.get("fill_grid_x")
+        .and_then(Json::as_i64)
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or(1)
+        .max(1)
+}
+
 /// Loads `<key>_bk.metallib` when the reflection JSON carries a `"kpass"` object.
 pub(super) fn load_kpass(
     ctx: &nxkit_metal::Context,
@@ -555,5 +564,18 @@ mod depth_noop_tests {
                 .unwrap(),
             &b2
         ));
+    }
+
+    #[test]
+    fn fill_grid_x_defaults_to_one_and_reads_override() {
+        assert_eq!(fill_grid_x(&parse(r#"{"stage":"cs"}"#).unwrap()), 1);
+        assert_eq!(
+            fill_grid_x(&parse(r#"{"stage":"cs","fill_grid_x":0}"#).unwrap()),
+            1
+        );
+        assert_eq!(
+            fill_grid_x(&parse(r#"{"stage":"cs","fill_grid_x":64}"#).unwrap()),
+            64
+        );
     }
 }

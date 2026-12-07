@@ -180,6 +180,8 @@ pub(crate) struct StageProgram {
     pub(crate) colors: Option<Vec<u8>>,
     /// The threadgroup size of a compute shader.
     pub(crate) threadgroup: [u32; 3],
+    /// Grid X override for parallelized zero-fill compute shaders when dispatched as `[1, 1, 1]`.
+    pub(crate) fill_grid_x: u32,
     /// The shader's own constant segment `c[1]`, padded to 16 bytes. Empty when the shader has none.
     pub(crate) c1: Vec<u8>,
     /// GPU address of the statically interned `c[1]` segment (`0` when empty or unallocated).
@@ -579,6 +581,7 @@ fn read_stage(json: &Json, lib: ShaderLibrary, vertex: bool) -> Result<StageProg
         no_bz_fc: decl::no_bz_fc(json),
         colors: facts.colors,
         threadgroup: decl::threadgroup_size(json),
+        fill_grid_x: decl::fill_grid_x(json),
         c1: c1::parse_hex(json)?,
         c1_gpu: 0,
         mesh: facts.mesh,

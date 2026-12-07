@@ -369,6 +369,7 @@ fragment float4 fs() { return float4(1); }
         no_bz_fc: false,
         colors: Some(vec![0]),
         threadgroup: [1; 3],
+        fill_grid_x: 1,
         c1: vec![],
         c1_gpu: 0,
         mesh: None,

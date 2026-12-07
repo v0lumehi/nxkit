@@ -268,3 +268,48 @@ fn lowers_loop_free_fma_chain_and_keeps_gather_and_div_fp32() {
     assert!(out.contains("float v254;"), "{out}");
     assert!(out.contains("float v255;"), "{out}");
 }
+
+#[test]
+fn loop_free_protects_4hop_dot_rsqrt_and_unclamped_exp2_while_lowering_unrelated_fma() {
+    let mut s = String::from(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct main0_in { float4 position [[position]]; };\n\
+         struct main0_out { float4 out0 [[color(0)]]; };\n\
+         void dm_body_main0(thread main0_out& out, main0_in in) {\n",
+    );
+    for i in 0..270 {
+        let _ = writeln!(s, "    float v{i};");
+    }
+    for i in 0..270 {
+        let _ = writeln!(s, "    v{i} = {i}.0f;");
+    }
+    s.push_str(
+        "    v240 = (-v10);\n\
+         v241 = (v11 + v240);\n\
+         v242 = (v241 * v241);\n\
+         v243 = fma(v12, v12, v242);\n\
+         v244 = fma(v13, v13, v243);\n\
+         v245 = rsqrt(v244);\n\
+         v250 = exp2(v14);\n\
+         v251 = (v250 * 100.0f);\n\
+         v252 = clamp(v251, 0.0f, 1.0f);\n\
+         v253 = (v252 * 0.5f);\n\
+         v254 = fma(v30, 0.25f, 0.1f);\n\
+         v255 = v253;\n\
+         v256 = v254;\n\
+         out.out0 = float4(v251, v255, v256, v245);\n\
+         }\nfragment main0_out main0_f(main0_in in [[stage_in]]) { main0_out o; return o; }\n",
+    );
+    let out = try_lower_frag_fp16(&s).expect("loop-free bounded guards shader should lower");
+    // 4-hop backward chain into rsqrt keeps hop-4 v11/v240..v245 FP32, while hop-5 input v10 is untouched.
+    assert!(out.contains("v240 = (-float(v10));"), "{out}");
+    assert!(out.contains("v241 = (v11 + v240);"), "{out}");
+    assert!(out.contains("v245 = rsqrt(v244);"), "{out}");
+    // Unclamped exp2 stays FP32 until clamp stops forward propagation.
+    assert!(out.contains("v250 = exp2(v14);"), "{out}");
+    assert!(out.contains("v251 = (v250 * 100.0f);"), "{out}");
+    assert!(out.contains("v252 = clamp(v251, 0.0f, 1.0f);"), "{out}");
+    assert!(out.contains("v253 = (half(v252) * 0.5h);"), "{out}");
+    assert!(out.contains("half v30;"), "{out}");
+    assert!(out.contains("half v254;"), "{out}");
+}

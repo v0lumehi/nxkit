@@ -44,7 +44,19 @@ pub const MAC_FRAG: TargetConv = TargetConv {
     ],
 };
 
-/// The Mac convention for compute shaders lowered to Metal 3.0 native `atomic_float`.
+/// The Mac convention for compute shaders: relaxed math (`NaN`/`Inf` kept) without `-fpreserve-invariance`.
+pub const MAC_COMP: TargetConv = TargetConv {
+    target: Target::Mac,
+    compile_flags: &[
+        "-c",
+        "-O2",
+        "-fmetal-math-mode=relaxed",
+        "-fwrapv",
+        BRACKET_DEPTH,
+    ],
+};
+
+/// The Mac convention for compute shaders lowered to Metal 3.0 native `atomic_float` (no `-fpreserve-invariance`).
 pub const MAC_COMP_M3: TargetConv = TargetConv {
     target: Target::Mac,
     compile_flags: &[
@@ -52,7 +64,6 @@ pub const MAC_COMP_M3: TargetConv = TargetConv {
         "-O2",
         "-std=metal3.0",
         "-fmetal-math-mode=relaxed",
-        "-fpreserve-invariance",
         "-fwrapv",
         BRACKET_DEPTH,
     ],
@@ -72,7 +83,20 @@ pub const IOS: TargetConv = TargetConv {
     ],
 };
 
-/// The iOS convention for compute shaders lowered to Metal 3.0 native `atomic_float`.
+/// The iOS convention for compute shaders: relaxed math without `-fpreserve-invariance`.
+pub const IOS_COMP: TargetConv = TargetConv {
+    target: Target::Ios,
+    compile_flags: &[
+        "-c",
+        "-O2",
+        "-mios-version-min=18.0",
+        "-fmetal-math-mode=relaxed",
+        "-fwrapv",
+        BRACKET_DEPTH,
+    ],
+};
+
+/// The iOS convention for compute shaders lowered to Metal 3.0 native `atomic_float` (no `-fpreserve-invariance`).
 pub const IOS_COMP_M3: TargetConv = TargetConv {
     target: Target::Ios,
     compile_flags: &[
@@ -81,7 +105,6 @@ pub const IOS_COMP_M3: TargetConv = TargetConv {
         "-std=metal3.0",
         "-mios-version-min=18.0",
         "-fmetal-math-mode=relaxed",
-        "-fpreserve-invariance",
         "-fwrapv",
         BRACKET_DEPTH,
     ],
@@ -101,16 +124,21 @@ pub const IOS_FRAG: TargetConv = TargetConv {
 };
 
 impl TargetConv {
-    /// Returns the stage-specific compile convention (`MAC_FRAG`/`IOS_FRAG` for `"ps"`, `*self` otherwise).
+    /// Returns the stage-specific compile convention (`MAC_FRAG`/`IOS_FRAG` for `"ps"`,
+    /// `MAC_COMP`/`IOS_COMP` for `"cs"`, `*self` otherwise).
     pub fn for_stage(&self, stage: &str) -> TargetConv {
-        if stage == "ps" {
-            match self.target {
+        match stage {
+            "ps" => match self.target {
                 Target::Mac => MAC_FRAG,
                 Target::Ios => IOS_FRAG,
                 _ => *self,
-            }
-        } else {
-            *self
+            },
+            "cs" => match self.target {
+                Target::Mac => MAC_COMP,
+                Target::Ios => IOS_COMP,
+                _ => *self,
+            },
+            _ => *self,
         }
     }
 
@@ -197,12 +225,20 @@ mod tests {
     }
 
     #[test]
-    fn fragment_stage_uses_fast_math_without_invariance() {
+    fn fragment_and_compute_stages_drop_invariance_while_geometry_stages_keep_it() {
         let ps = MAC.for_stage("ps");
         assert!(ps.compile_flags.contains(&"-fmetal-math-mode=fast"));
         assert!(!ps.compile_flags.contains(&"-fpreserve-invariance"));
         assert!(ps.compile_flags.contains(&"-fwrapv"));
-        for st in ["vs", "cs", "ms"] {
+
+        let cs = MAC.for_stage("cs");
+        assert_eq!(cs, MAC_COMP);
+        assert!(cs.compile_flags.contains(&"-fmetal-math-mode=relaxed"));
+        assert!(!cs.compile_flags.contains(&"-fpreserve-invariance"));
+        assert!(cs.compile_flags.contains(&"-fwrapv"));
+        assert_eq!(IOS.for_stage("cs"), IOS_COMP);
+
+        for st in ["vs", "ms"] {
             let conv = MAC.for_stage(st);
             assert_eq!(conv, MAC);
             assert!(conv.compile_flags.contains(&"-fmetal-math-mode=relaxed"));
@@ -213,8 +249,11 @@ mod tests {
     #[test]
     fn compute_with_atomic_float_uses_metal3() {
         assert_eq!(MAC.for_stage_src("cs", "device atomic_float*"), MAC_COMP_M3);
-        assert_eq!(MAC.for_stage_src("cs", "device atomic_uint*"), MAC);
+        assert!(!MAC_COMP_M3.compile_flags.contains(&"-fpreserve-invariance"));
+        assert_eq!(MAC.for_stage_src("cs", "device atomic_uint*"), MAC_COMP);
         assert_eq!(IOS.for_stage_src("cs", "device atomic_float*"), IOS_COMP_M3);
+        assert!(!IOS_COMP_M3.compile_flags.contains(&"-fpreserve-invariance"));
+        assert_eq!(IOS.for_stage_src("cs", "device atomic_uint*"), IOS_COMP);
         assert_eq!(MAC.for_stage_src("ps", "device atomic_float*"), MAC_FRAG);
     }
 }

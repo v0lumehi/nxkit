@@ -121,10 +121,15 @@ fn dispatch<'a>(
             gpu_addr: args,
         },
     )?;
+    let groups = if p.fill_grid_x > 1 && dd.groups == [1, 1, 1] {
+        [p.fill_grid_x, 1, 1]
+    } else {
+        dd.groups
+    };
     enc(
         cp,
         ComputeCommand::DispatchThreadgroups {
-            groups: dd.groups,
+            groups,
             threads: p.threadgroup,
         },
     )?;

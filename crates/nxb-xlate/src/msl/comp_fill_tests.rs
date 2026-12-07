@@ -92,10 +92,13 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 fn parallelizes_serial_1x1x1_zero_fill_kernel() {
     let (out, tg) = try_parallel_zero_fill(SAMPLE_FILL, [1, 1, 1]).expect("should parallelize");
     assert_eq!(tg, [256, 1, 1]);
-    assert!(out.contains("uint3 gl_LocalInvocationID [[thread_position_in_threadgroup]]"));
+    assert!(out.contains("uint3 gl_GlobalInvocationID [[thread_position_in_grid]]"));
+    assert!(out.contains("uint3 gl_NumWorkGroups [[threadgroups_per_grid]]"));
     assert!(out.contains("int dm_n = (as_type<int>((*spvDescriptorSet0.cp_c3)._m0[8][0]) << 1);"));
-    assert!(out.contains("for (int dm_i = int(gl_LocalInvocationID.x); dm_i < dm_n; dm_i += 256)"));
-    assert!(out.contains("(*spvDescriptorSet0.cp_s0)._m0[dm_b + 3u] = 0u;"));
+    assert!(out.contains("int dm_stride = int(gl_NumWorkGroups.x * 256u);"));
+    assert!(out.contains("device packed_uint4* dm_dst = (device packed_uint4*)(*spvDescriptorSet0.cp_s0)._m0;"));
+    assert!(out.contains("for (int dm_i = int(gl_GlobalInvocationID.x); dm_i < dm_n; dm_i += dm_stride)"));
+    assert!(out.contains("dm_dst[dm_i] = packed_uint4(0u);"));
 }
 
 #[test]

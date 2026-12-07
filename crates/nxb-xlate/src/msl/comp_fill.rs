@@ -2,12 +2,14 @@
 //!
 //! Some console compute dispatches launch a single thread (`[1, 1, 1]`) with a 4x unrolled
 //! `do/while` + tail loop that zeroes `16 * N` bytes in a single storage buffer (`0u`).
-//! Lowering the pattern to 256 threads per threadgroup keeps exact buffer bounds while feeding all
-//! GPU SIMD lanes.
+//! Lowering the pattern to a grid-strided vectorized `packed_uint4` loop across 64 x 256 threads
+//! keeps exact buffer bounds while saturating all GPU memory/compute units.
 
 const KERNEL_SIG: &str =
     "kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]])";
 const PAR_THREADGROUP: [u32; 3] = [256, 1, 1];
+/// Workgroup count on X used when dispatching a parallelized zero-fill compute shader.
+pub const PAR_FILL_GRID_X: u32 = 64;
 
 /// Parallelizes an eligible `[1, 1, 1]` serial buffer-zeroing compute kernel to `[256, 1, 1]`.
 pub fn try_parallel_zero_fill(msl: &str, local_size: [u32; 3]) -> Option<(String, [u32; 3])> {
@@ -37,30 +39,24 @@ pub fn try_parallel_zero_fill(msl: &str, local_size: [u32; 3]) -> Option<(String
     verify_unrolled_zero_fill_body(body, count_var, buf_name)?;
 
     let mut out: Vec<String> = lines[..sig_idx].iter().map(|s| (*s).to_string()).collect();
-    out.push(format!(
+    out.push(
         "kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]], \
-         uint3 gl_LocalInvocationID [[thread_position_in_threadgroup]])"
-    ));
+         uint3 gl_GlobalInvocationID [[thread_position_in_grid]], \
+         uint3 gl_NumWorkGroups [[threadgroups_per_grid]])"
+            .to_string(),
+    );
     out.push("{".to_string());
     out.push(format!("    int dm_n = {count_expr};"));
     out.push(format!(
-        "    for (int dm_i = int(gl_LocalInvocationID.x); dm_i < dm_n; dm_i += {})",
+        "    int dm_stride = int(gl_NumWorkGroups.x * {}u);",
         PAR_THREADGROUP[0]
     ));
+    out.push(format!(
+        "    device packed_uint4* dm_dst = (device packed_uint4*)(*spvDescriptorSet0.{buf_name})._m0;"
+    ));
+    out.push("    for (int dm_i = int(gl_GlobalInvocationID.x); dm_i < dm_n; dm_i += dm_stride)".to_string());
     out.push("    {".to_string());
-    out.push("        uint dm_b = uint(dm_i) << 2u;".to_string());
-    out.push(format!(
-        "        (*spvDescriptorSet0.{buf_name})._m0[dm_b] = 0u;"
-    ));
-    out.push(format!(
-        "        (*spvDescriptorSet0.{buf_name})._m0[dm_b + 1u] = 0u;"
-    ));
-    out.push(format!(
-        "        (*spvDescriptorSet0.{buf_name})._m0[dm_b + 2u] = 0u;"
-    ));
-    out.push(format!(
-        "        (*spvDescriptorSet0.{buf_name})._m0[dm_b + 3u] = 0u;"
-    ));
+    out.push("        dm_dst[dm_i] = packed_uint4(0u);".to_string());
     out.push("    }".to_string());
     out.push("}".to_string());
     out.extend(lines[body_close + 1..].iter().map(|s| (*s).to_string()));

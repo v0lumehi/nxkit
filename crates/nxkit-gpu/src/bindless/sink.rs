@@ -291,6 +291,7 @@ mod tests {
             no_bz_fc: false,
             colors: None,
             threadgroup: [1; 3],
+            fill_grid_x: 1,
             c1: vec![],
             c1_gpu: 0,
             mesh: None,

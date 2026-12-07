@@ -9,7 +9,7 @@ use nxkit_nvn::record::ext::Ext;
 
 use super::{QueueState, SnapKey, State, Walker};
 use crate::detail::{DispatchDetail, DrawDetail, FrameDetail, UboDetail};
-use crate::fastmap::{FastMap, FastSet};
+use crate::fastmap::FastSet;
 
 /// Sorts and merges overlapping or touching `[start, end)` intervals in place, dropping empty ones.
 pub(in crate::walk) fn sort_and_merge(ranges: &mut Vec<(u64, u64)>) {
@@ -41,6 +41,15 @@ pub(super) struct PreUpdate {
     pub(super) ext: Ext,
 }
 
+/// Consumed [`PreWalked`] buffers held until the next background prewalk frees them off `rt-release`.
+pub(super) struct RetiredPrewalk {
+    _in_state: Box<State>,
+    _spans: Vec<(u64, u64)>,
+    _unique_ubos: Vec<SnapKey>,
+    _updates: Vec<PreUpdate>,
+    _handles: Vec<CommandHandle>,
+}
+
 /// Result of a speculative [`Walker::prewalk`] for one held queue.
 pub(super) struct PreWalked {
     handles: Vec<CommandHandle>,
@@ -55,7 +64,6 @@ pub(super) struct PreWalked {
     spans: Vec<(u64, u64)>,
     updates: Vec<PreUpdate>,
     unique_ubos: Vec<SnapKey>,
-    ubo_draws: FastMap<SnapKey, Vec<u32>>,
     detail: FrameDetail,
     records: u32,
 }
@@ -147,7 +155,6 @@ impl Walker {
         let detail = std::mem::replace(&mut self.out, saved_out);
         let records = (self.counters.records - records_before) as u32;
         self.counters.records = records_before;
-        let ubo_draws = Self::build_ubo_draws(&detail, unique_ubos.len());
         let out_gen = self.alloc_state_gen();
         PreWalked {
             handles,
@@ -162,7 +169,6 @@ impl Walker {
             spans,
             updates,
             unique_ubos,
-            ubo_draws,
             detail,
             records,
         }
@@ -226,6 +232,7 @@ impl Walker {
         handles: &[CommandHandle],
         origin_lower_left: bool,
     ) {
+        self.retired_prewalks.clear();
         self.drain_invalidations();
         self.prewalked.remove(&queue);
         if self.feedback.active() {
@@ -269,6 +276,7 @@ impl Walker {
         pieces: &[(CommandHandle, Vec<u64>, Option<Vec<u64>>)],
         origin_lower_left: bool,
     ) {
+        self.retired_prewalks.clear();
         self.drain_invalidations();
         self.prewalked_pieces.remove(&queue);
         if self.feedback.active() || pieces.is_empty() {
@@ -324,6 +332,7 @@ impl Walker {
     ) {
         use nxkit_nvn::backend::PrewalkOp;
 
+        self.retired_prewalks.clear();
         self.drain_invalidations();
         if self.feedback.active() || ops.is_empty() {
             self.prewalked_ops.remove(&queue);
@@ -486,21 +495,6 @@ impl Walker {
         if !out.is_empty() {
             self.prewalked_ops.insert(queue, out);
         }
-    }
-
-    fn build_ubo_draws(detail: &FrameDetail, unique_count: usize) -> FastMap<SnapKey, Vec<u32>> {
-        let mut ubo_draws: FastMap<SnapKey, Vec<u32>> =
-            FastMap::with_capacity_and_hasher(unique_count, Default::default());
-        for (idx, d) in detail.draws.iter().enumerate() {
-            let idx = idx as u32;
-            for u in &d.ubos {
-                let list = ubo_draws.entry((u.address, u.size)).or_default();
-                if list.last().copied() != Some(idx) {
-                    list.push(idx);
-                }
-            }
-        }
-        ubo_draws
     }
 
     /// Consumes a matching speculative walk for `(queue, handles)` if all preconditions still hold.
@@ -671,56 +665,62 @@ impl Walker {
             self.pw_stats.miss_state += 1;
             return false;
         }
-        let mut overlapping = FastSet::default();
-        let (mut min_addr, mut max_addr) = (u64::MAX, 0u64);
-        let mut update_ranges = std::mem::take(&mut self.scratch_ranges);
-        update_ranges.clear();
-        for upd in &pw.updates {
-            let at = upd.ext.word64(0).saturating_add(upd.ext.word64(4));
-            let len = usize::from(upd.ext.arg)
-                .min(upd.ext.words().get(6..).map_or(0, |w| w.len() * 4));
-            Self::insert_merged(&mut update_ranges, at, at.saturating_add(len as u64), 0);
-        }
         let check_existing = pw.needs_snaps || pw.updated_epoch != self.updated_epoch;
-        if check_existing || !update_ranges.is_empty() {
-            for &(addr, size) in &pw.unique_ubos {
-                if (check_existing && self.is_updated_range(addr, size))
-                    || (!update_ranges.is_empty()
-                        && Self::ranges_overlap(&update_ranges, addr, size))
-                {
-                    overlapping.insert((addr, size));
-                    min_addr = min_addr.min(addr);
-                    max_addr = max_addr.max(addr);
+        if check_existing || !pw.updates.is_empty() {
+            let mut overlapping = FastSet::default();
+            let (mut min_addr, mut max_addr) = (u64::MAX, 0u64);
+            let mut update_ranges = std::mem::take(&mut self.scratch_ranges);
+            update_ranges.clear();
+            for upd in &pw.updates {
+                let at = upd.ext.word64(0).saturating_add(upd.ext.word64(4));
+                let len = usize::from(upd.ext.arg)
+                    .min(upd.ext.words().get(6..).map_or(0, |w| w.len() * 4));
+                Self::insert_merged(&mut update_ranges, at, at.saturating_add(len as u64), 0);
+            }
+            if check_existing || !update_ranges.is_empty() {
+                for &(addr, size) in &pw.unique_ubos {
+                    if (check_existing && self.is_updated_range(addr, size))
+                        || (!update_ranges.is_empty()
+                            && Self::ranges_overlap(&update_ranges, addr, size))
+                    {
+                        overlapping.insert((addr, size));
+                        min_addr = min_addr.min(addr);
+                        max_addr = max_addr.max(addr);
+                    }
                 }
             }
-        }
-        self.scratch_ranges = update_ranges;
-        self.snaps.get_mut().clear();
-        if overlapping.is_empty() {
-            if !pw.updates.is_empty() {
-                let mut bytes = std::mem::take(&mut self.update_bytes);
-                for upd in &pw.updates {
-                    self.write_update(mem, &upd.ext, &mut bytes);
+            self.scratch_ranges = update_ranges;
+            self.snaps.get_mut().clear();
+            if overlapping.is_empty() {
+                if !pw.updates.is_empty() {
+                    let mut bytes = std::mem::take(&mut self.update_bytes);
+                    for upd in &pw.updates {
+                        self.write_update(mem, &upd.ext, &mut bytes);
+                    }
+                    self.update_bytes = bytes;
                 }
-                self.update_bytes = bytes;
+            } else {
+                let affected: Vec<u32> = pw
+                    .detail
+                    .draws
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, d)| {
+                        d.ubos
+                            .iter()
+                            .any(|u| overlapping.contains(&(u.address, u.size)))
+                    })
+                    .map(|(i, _)| i as u32)
+                    .collect();
+                self.apply_updates_targeted(
+                    mem,
+                    &mut pw,
+                    &affected,
+                    &overlapping,
+                    min_addr,
+                    max_addr,
+                );
             }
-        } else {
-            let mut affected = Vec::new();
-            for key in &overlapping {
-                if let Some(draws) = pw.ubo_draws.get(key) {
-                    affected.extend_from_slice(draws);
-                }
-            }
-            affected.sort_unstable();
-            affected.dedup();
-            self.apply_updates_targeted(
-                mem,
-                &mut pw,
-                &affected,
-                &overlapping,
-                min_addr,
-                max_addr,
-            );
         }
         let draws_added = pw.detail.draws.len() as u32;
         let dispatches_added = pw.detail.dispatches.len() as u32;
@@ -732,6 +732,13 @@ impl Walker {
                 state_gen: pw.out_gen,
             },
         );
+        self.retired_prewalks.push(RetiredPrewalk {
+            _in_state: pw.in_state,
+            _spans: pw.spans,
+            _unique_ubos: pw.unique_ubos,
+            _updates: pw.updates,
+            _handles: pw.handles,
+        });
         let c = &mut self.counters;
         c.submits += 1;
         c.recordings += recordings;

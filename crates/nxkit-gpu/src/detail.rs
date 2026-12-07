@@ -524,6 +524,30 @@ pub struct FrameDetail {
 pub(crate) use flags::{DRAW_FLAG_KNOWN, draw_flags_of};
 
 impl FrameDetail {
+    /// Allocates an empty [`FrameDetail`] pre-sized for the expected per-frame command counts.
+    pub(crate) fn with_capacity(
+        draws: usize,
+        dispatches: usize,
+        clears: usize,
+        copies: usize,
+        frag_keys: usize,
+        tex_draws: usize,
+        tex_dispatches: usize,
+    ) -> Self {
+        Self {
+            draws: Vec::with_capacity(draws),
+            clears: Vec::with_capacity(clears),
+            copies: Vec::with_capacity(copies),
+            dispatches: Vec::with_capacity(dispatches),
+            runs: Vec::new(),
+            reports: Vec::new(),
+            has_snapshots: false,
+            draw_flags: 0,
+            frag_keys: Vec::with_capacity(frag_keys),
+            tex_handles: texlist::TexHandles::with_capacity(tex_draws, tex_dispatches),
+        }
+    }
+
     /// Appends the walked commands of another detail, offsetting `runs` by the existing draw count.
     pub(crate) fn append(&mut self, mut other: Self) {
         let draw_base = self.draws.len() as u32;

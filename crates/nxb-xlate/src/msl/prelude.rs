@@ -25,6 +25,8 @@ struct dm_border_t {{ uint mask; float4 k[{}]; }};
 constant bool dm_no_border [[function_constant(242)]];
 static inline __attribute__((always_inline)) float4 dm_bmix(float4 r, float4 w, float4 k) {{ return r + (w - r) * k; }}
 static inline __attribute__((always_inline)) float dm_bmix(float r, float w, float4 k) {{ return r + (w - r) * k.x; }}
+static inline __attribute__((always_inline)) half4 dm_bmix(half4 r, half4 w, float4 k) {{ return r + (w - r) * half4(k); }}
+static inline __attribute__((always_inline)) half dm_bmix(half r, half w, float4 k) {{ return r + (w - r) * half(k.x); }}
 template<typename V, typename T, typename... A> static inline __attribute__((always_inline)) V dm_bs(V r, constant dm_border_t* b, uint i, T t, sampler w, A... a)
 {{
     if (!dm_no_border && (b->mask >> i & 1u)) r = dm_bmix(r, t.sample(w, a...), b->k[i]);

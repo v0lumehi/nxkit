@@ -265,6 +265,11 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
     } else {
         msl
     };
+    let msl = if shader == Shader::Fragment {
+        super::half_tex::try_narrow_half_textures(&msl).unwrap_or(msl)
+    } else {
+        msl
+    };
     libraries.push(Library {
         suffix: "_b".into(),
         msl,

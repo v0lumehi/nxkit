@@ -55,6 +55,27 @@ pub(crate) struct TexHandles {
 }
 
 impl TexHandles {
+    /// Allocates empty handle lists pre-sized for `draws` draw handles and `dispatches` dispatch handles.
+    pub(crate) fn with_capacity(draws: usize, dispatches: usize) -> Self {
+        Self {
+            draws: List {
+                handles: Vec::with_capacity(draws),
+                filter: Vec::new(),
+            },
+            dispatches: List {
+                handles: Vec::with_capacity(dispatches),
+                filter: Vec::new(),
+            },
+            noted: (0, 0),
+            broken: false,
+        }
+    }
+
+    /// Returns the recorded `(draw_handles, dispatch_handles)` lengths.
+    pub(crate) fn handle_counts(&self) -> (usize, usize) {
+        (self.draws.handles.len(), self.dispatches.handles.len())
+    }
+
     /// The lists (draws, dispatches) when they hold the handles of exactly `draws` draws and `dispatches` dispatches.
     pub(crate) fn exact(&self, draws: usize, dispatches: usize) -> Option<(&[u64], &[u64])> {
         (!self.broken && self.noted == (draws, dispatches))
@@ -76,7 +97,19 @@ impl TexHandles {
             return;
         }
         if counts == (0, 0) {
+            let mut d_buf = std::mem::take(&mut self.draws.handles);
+            let mut c_buf = std::mem::take(&mut self.dispatches.handles);
             *self = other;
+            if d_buf.capacity() > self.draws.handles.capacity() {
+                d_buf.clear();
+                d_buf.extend_from_slice(&self.draws.handles);
+                self.draws.handles = d_buf;
+            }
+            if c_buf.capacity() > self.dispatches.handles.capacity() {
+                c_buf.clear();
+                c_buf.extend_from_slice(&self.dispatches.handles);
+                self.dispatches.handles = c_buf;
+            }
             return;
         }
         // The filters keep what they hold: a handle of `other` that is in this list already is added once more.

@@ -268,6 +268,8 @@ pub(crate) struct Walker {
     prewalked_pieces: FastMap<u64, std::collections::VecDeque<prewalk::PrePiece>>,
     /// Cached speculative sequence of mixed submit/piece ops per held queue (`Walker::prewalk_ops`).
     prewalked_ops: FastMap<u64, std::collections::VecDeque<prewalk::PreOpEntry>>,
+    /// Consumed prewalk allocations retired off `rt-release` and freed on background `prewalk` calls.
+    retired_prewalks: Vec<prewalk::RetiredPrewalk>,
     pw_stats: PreWalkStats,
     has_snapshots: std::cell::Cell<bool>,
 }
@@ -312,6 +314,7 @@ impl Walker {
             prewalked: FastMap::default(),
             prewalked_pieces: FastMap::default(),
             prewalked_ops: FastMap::default(),
+            retired_prewalks: Vec::new(),
             pw_stats: PreWalkStats::default(),
             has_snapshots: std::cell::Cell::new(false),
         }
@@ -525,7 +528,20 @@ impl Walker {
                 s.apply_ns as f64 / 1e6,
             );
         }
-        let mut out = std::mem::take(&mut self.out);
+        let (tex_draws, tex_dispatches) = self.out.tex_handles.handle_counts();
+        let next_detail = FrameDetail::with_capacity(
+            self.out.draws.len().min(16384),
+            self.out.dispatches.len().min(4096),
+            self.out.clears.len().min(1024),
+            self.out.copies.len().min(1024),
+            self.out.frag_keys.len().min(1024),
+            tex_draws.min(32768),
+            tex_dispatches.min(4096),
+        );
+        if self.retired_prewalks.len() >= 64 {
+            self.retired_prewalks.clear();
+        }
+        let mut out = std::mem::replace(&mut self.out, next_detail);
         out.has_snapshots = self.has_snapshots.replace(false);
         out.mark_known_if_empty();
         out

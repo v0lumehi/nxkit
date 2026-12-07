@@ -160,7 +160,7 @@ The file may have one more key, the object `build`: `{"profile": "title" | "gene
 | `NXKIT_RENDER_SIZE` | choice | `0` (the game's own size), `720`, `1080`, `1440`, `2160` (16:9). Only a title whose family or module names `render_args` gets the row (R71). | `render_size` of the title module, `0` when it sets none |
 | `NXKIT_FULLSCREEN` | toggle | `1`, `0` | `0` |
 | `NXKIT_LANGUAGE` | choice | empty (the Mac's language) and the languages of `SupportedLanguageFlag` in the game's `control.nacp`, all 16 without a NACP. A game with one language gets no row. | empty |
-| `NXKIT_PRESENT_UPSCALE` | choice | `off` (Standard), `metalfx` (MetalFX): how the present scales a picture that is smaller than the window (R70) | `off` |
+| `NXKIT_PRESENT_UPSCALE` | choice | `off` (Standard), `metalfx` (MetalFX): how the present scales a picture that is smaller than the window (R70) | `metalfx` |
 | `NXKIT_PAUSE_UNFOCUSED` | toggle | `1`, `0` | `0` |
 | `NXKIT_RUMBLE` | toggle | `1`, `0` | `1` |
 | `NXKIT_RUMBLE_GAIN` | range, needs `NXKIT_RUMBLE=1` | 0 to 3, step 0.1 | `1.0` |

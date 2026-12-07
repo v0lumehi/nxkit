@@ -85,7 +85,9 @@ pub fn gpu_settings(
         // The `frame` and `gateseq` traces of `nxkit-rt` time the batches of the encoder.
         batch_hooks: nxkit_rt::nvn::batch_hooks(),
         screen: screen.clone(),
-        enc_thread: settings.enc_thread,
+        // Enabled globally by default (existing `game.json` manifests may still carry `false` from the old default);
+        // `NXKIT_ENC_THREAD=0` opts out.
+        enc_thread: true,
         // The runtime pipeline cache: what this run compiles is kept for the next start (`crate::pipecache`).
         runtime_cache: crate::pipecache::folder(root, &run.host),
         build_id: crate::pipecache::build_id(root),

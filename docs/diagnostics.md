@@ -52,7 +52,7 @@ The behaviour switches below are not diagnostics, but they help to find the caus
 
 | variable | effect |
 |---|---|
-| `NXKIT_ENC_THREAD=1` | Encodes on a thread of its own (the `enc_thread` key of `game.json` does the same). |
+| `NXKIT_ENC_THREAD=0` | Turns off encoding on a thread of its own (on by default). |
 | `NXKIT_ENCODE_THREADS` | The number of chunk threads of the encoder. 0, the default, picks the number from the cores. |
 | `NXKIT_SCALE` | The render scale of render targets. The default is 1.0. A diagnostic only: a pass can mix scaled and native attachments (R70). |
 | `NXKIT_WALK_CACHE=1` | Turns on the template cache of the walker. It is off by default, because in Breath of the Wild it costs more than it saves. |
@@ -91,7 +91,7 @@ The behaviour switches below are not diagnostics, but they help to find the caus
 | `NXKIT_NICK=<name>` | The nickname of user 1, as `DM_NICK` of the old engine (`Player`). The other users are `Player <n>`. Set by the launcher, no launch option. |
 | `NXKIT_SAVE_SYNC=<folder>\|icloud\|0`, `NXKIT_SAVE_SYNC_CHOICE=<choice>` | The cloud saves folder and the player's choice when both saves changed, as `DM_SAVE_SYNC` and `DM_SAVE_SYNC_CHOICE` of the old engine (`docs/nxkit-host.md`, Cloud saves). The log lines start with `nxkit-save-sync:`: `on: <file>` at the first mount, then what the start did, `sent: ...` after a send, and `warning:` for what went wrong. A choice that is not one is ignored with one line. Set by the launcher, no launch option. |
 | `NXKIT_METAL_HUD=1` | The Metal performance HUD over the game. A launch option. The host sets `MTL_HUD_ENABLED=1` in its own environment before it makes a Metal device and sets `developerHUDProperties` of the window's `CAMetalLayer` (`mode` `default`). The layer property alone shows no HUD (tested 2026-11-22 on macOS 27.2). |
-| `NXKIT_PRESENT_UPSCALE=metalfx\|off` | How the present scales a picture that is smaller than the window: `metalfx` (or `1`) through MetalFX's spatial scaler, `off` (the default) by nearest pixel. A launch option (R70). The log has a line `nxkit-metal: present upscaling: ...` with the mode, each new scaler and each size that MetalFX refuses. |
+| `NXKIT_PRESENT_UPSCALE=metalfx\|off` | How the present scales a picture that is smaller than the window: `metalfx` (or `1`, the default) through MetalFX's spatial scaler, `off` (or `0`) by nearest pixel. A launch option (R70). The log has a line `nxkit-metal: present upscaling: ...` with the mode, each new scaler and each size that MetalFX refuses. |
 | `NXKIT_SAVED_CHOICES=0` | The host ignores the saved choices of the launch options in the preferences of the app (`launcher.<env>`). |
 | `NXKIT_FULLSCREEN=1` | The window starts in full screen, as `--fullscreen`. Any value that is not blank and not `0` turns it on. For a launcher that opens the app bundle, which starts the host with no arguments (`docs/nxkit-host.md`). |
 | `NXKIT_OVERLAY=1` | The game opens over the launcher's full-screen Space instead of a Space of its own: a borderless window on every Space. It fades in with the game's first picture and fades out when the game ends. No loading window shows, and the launcher gets the progress (`org.nxkit.loading.<pid>`) and the first picture (`org.nxkit.shown.<pid>`). NX2Apple's console mode sets it. |

@@ -30,7 +30,7 @@ impl Default for VkGpuSettings {
             surface_extent: (1280, 720),
             timed_present: None,
             on_shown: None,
-            present_upscale: nxkit_metal::PresentUpscale::Off,
+            present_upscale: nxkit_metal::PresentUpscale::MetalFx,
         }
     }
 }

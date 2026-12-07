@@ -71,7 +71,7 @@ pub struct HostEnv {
     /// `NXKIT_GPU_CAPTURE=1`: the host sets `MTL_CAPTURE_ENABLED=1`, so a live GPU trace works. Off by default: the
     /// capture layer crashed a pipeline compile with lookup archives (Pokémon Pokopia).
     pub gpu_capture: bool,
-    /// `NXKIT_PRESENT_UPSCALE` (`metalfx` or `1` for MetalFX, off otherwise, a launch option): how the present scales a
+    /// `NXKIT_PRESENT_UPSCALE` (`off` or `0` to turn off, MetalFX otherwise, a launch option): how the present scales a
     /// picture that is smaller than the window.
     pub present_upscale: nxkit_metal::PresentUpscale,
     /// `NXKIT_FPS_TARGET` (a whole number, a launch option): the frame rate over `fps_target` of the title module.
@@ -206,8 +206,8 @@ impl HostEnv {
             metal_hud: env.var(launch::METAL_HUD).is_ok_and(|v| v.trim() == "1"),
             gpu_capture: env.var(launch::GPU_CAPTURE).is_ok_and(|v| v.trim() == "1"),
             present_upscale: match env.var(launch::PRESENT_UPSCALE).as_deref().map(str::trim) {
-                Ok("metalfx" | "1") => nxkit_metal::PresentUpscale::MetalFx,
-                _ => nxkit_metal::PresentUpscale::Off,
+                Ok("off" | "0") => nxkit_metal::PresentUpscale::Off,
+                _ => nxkit_metal::PresentUpscale::MetalFx,
             },
             fps_target: env
                 .var(launch::FPS_TARGET)
@@ -458,7 +458,7 @@ mod tests {
         let up = |v: &str| {
             HostEnv::from_env(&Env::from_pairs([("NXKIT_PRESENT_UPSCALE", v)])).present_upscale
         };
-        assert_eq!(d.present_upscale, nxkit_metal::PresentUpscale::Off);
+        assert_eq!(d.present_upscale, nxkit_metal::PresentUpscale::MetalFx);
         assert_eq!(
             (up("metalfx"), up(" 1"), up("off"), up("0"), up("fsr")),
             (
@@ -466,7 +466,7 @@ mod tests {
                 nxkit_metal::PresentUpscale::MetalFx,
                 nxkit_metal::PresentUpscale::Off,
                 nxkit_metal::PresentUpscale::Off,
-                nxkit_metal::PresentUpscale::Off
+                nxkit_metal::PresentUpscale::MetalFx
             )
         );
         assert_eq!(

@@ -140,7 +140,7 @@ impl Settings {
         fps_cvar: None,
         present_snap: false,
         pso_mtl4: false,
-        enc_thread: false,
+        enc_thread: true,
         rec_lock: true,
         pace_profile: "hold",
         rendercond_stale: "place",

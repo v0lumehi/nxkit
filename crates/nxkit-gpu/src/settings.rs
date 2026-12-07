@@ -25,8 +25,8 @@ pub struct GpuSettings {
     pub threads: usize,
     /// The factor of the render size over the size the game asks for. 2.0 renders a 1080p game at 4K.
     pub scale: f32,
-    /// Encode the frames on a thread of their own (`game.json` key `enc_thread`). The environment variable
-    /// `NXKIT_ENC_THREAD=1` turns it on too.
+    /// Encode the frames on a thread of their own (`game.json` key `enc_thread`, on by default). The environment
+    /// variable `NXKIT_ENC_THREAD=0` turns it off.
     pub enc_thread: bool,
     /// The order inside a GOB of the guest textures: [`GobOrder::Switch2`] for a game of the Switch 2.
     pub gob_order: GobOrder,
@@ -160,7 +160,7 @@ impl Default for GpuSettings {
             collect_archive: false,
             threads: 0,
             scale: 2.0,
-            enc_thread: false,
+            enc_thread: true,
             gob_order: GobOrder::Tegra,
             runtime_cache: None,
             build_id: 0,
@@ -171,7 +171,7 @@ impl Default for GpuSettings {
             batch_hooks: None,
             timed_present: std::sync::Arc::default(),
             screen: std::sync::Arc::default(),
-            present_upscale: nxkit_metal::PresentUpscale::Off,
+            present_upscale: nxkit_metal::PresentUpscale::MetalFx,
             temporal_upscale: None,
             shader_hub: None,
         }
@@ -274,7 +274,7 @@ pub struct GpuEnv {
     pub shard_trim: bool,
     /// `NXKIT_PIPELINE_RECORD` (on unless `0`): the runtime cache records the pipelines.
     pub pipeline_record: bool,
-    /// `NXKIT_ENC_THREAD=1`: the encoder thread, besides the `game.json` key.
+    /// `NXKIT_ENC_THREAD` (on unless `0`): encodes frames on a thread of their own.
     pub enc_thread: bool,
     /// `NXKIT_TEMPORAL_UPSCALE` (on unless `0`): the temporal upscale of `game.json` replaces the game's draws (R72).
     pub temporal_upscale: bool,
@@ -359,7 +359,7 @@ impl GpuEnv {
             pipeline_prewarm_wait: num("NXKIT_PIPELINE_PREWARM_WAIT", 20),
             shard_trim: on("NXKIT_SHARD_TRIM"),
             pipeline_record: on("NXKIT_PIPELINE_RECORD"),
-            enc_thread: one("NXKIT_ENC_THREAD"),
+            enc_thread: not_zero("NXKIT_ENC_THREAD"),
             temporal_upscale: on("NXKIT_TEMPORAL_UPSCALE"),
             kpass: on("NXKIT_KPASS"),
         }
@@ -390,4 +390,22 @@ pub fn install(env: GpuEnv) -> Result<(), SlotError> {
 /// The installed settings (the defaults in a unit test).
 pub(crate) fn env() -> &'static GpuEnv {
     ENV.get()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enc_thread_and_metalfx_are_on_by_default_with_opt_out() {
+        let s = GpuSettings::default();
+        assert!(s.enc_thread);
+        assert_eq!(s.present_upscale, nxkit_metal::PresentUpscale::MetalFx);
+
+        let d = GpuEnv::default();
+        assert!(d.enc_thread);
+        assert!(GpuEnv::from_env(&Env::from_pairs([("NXKIT_ENC_THREAD", "1")])).enc_thread);
+        assert!(!GpuEnv::from_env(&Env::from_pairs([("NXKIT_ENC_THREAD", "0")])).enc_thread);
+        assert!(!GpuEnv::from_env(&Env::from_pairs([("NXKIT_ENC_THREAD", " 0 ")])).enc_thread);
+    }
 }

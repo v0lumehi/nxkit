@@ -206,7 +206,7 @@ impl GpuBackend {
         let pool_hint = gpu.pool_hint();
         let walker = Walker::new(settings.shader_dir.clone(), space.address_map());
         let invalidations = walker.invalidations();
-        let threaded = settings.enc_thread || crate::settings::env().enc_thread;
+        let threaded = settings.enc_thread && crate::settings::env().enc_thread;
         Ok(Arc::new_cyclic(|weak: &Weak<Self>| {
             let enc = threaded
                 .then(|| {

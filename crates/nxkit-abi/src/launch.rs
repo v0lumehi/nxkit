@@ -88,8 +88,8 @@ pub const METAL_HUD: &str = "NXKIT_METAL_HUD";
 /// Without it Metal makes no GPU trace capture. Not a launcher option.
 pub const GPU_CAPTURE: &str = "NXKIT_GPU_CAPTURE";
 
-/// `off` or `metalfx`: how the present scales a picture that is smaller than the window, as `DM_PRESENT_UPSCALE` of
-/// the old engine. `metalfx` scales it through MetalFX's spatial scaler, `off` by nearest pixel.
+/// `metalfx` or `off`: how the present scales a picture that is smaller than the window, as `DM_PRESENT_UPSCALE` of
+/// the old engine. `metalfx` (the default) scales it through MetalFX's spatial scaler, `off` by nearest pixel.
 pub const PRESENT_UPSCALE: &str = "NXKIT_PRESENT_UPSCALE";
 
 /// `30`, `60` or `120`: the frame rate in place of `fps_target` of the title module. Unset: the title's.
@@ -359,7 +359,7 @@ pub const OPTIONS: &[Opt] = &[
         label: "Upscaling",
         note: "MetalFX sharpens the picture where the window is larger than the game renders it. Uses more GPU time and \
                can increase heat.",
-        default: "off",
+        default: "metalfx",
         section: "Game",
         basic: false,
         needs: None,

@@ -29,9 +29,9 @@ use crate::upscale::{SpatialUpscaler, UpscaleDesc};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PresentUpscale {
     /// By nearest pixel in the present pass.
-    #[default]
     Off,
     /// Through MetalFX's spatial scaler, where the device has it.
+    #[default]
     MetalFx,
 }
 

@@ -308,9 +308,15 @@ fn candidate_pass_mask(
                 continue;
             }
             if can_be_merge_tail_coarse(plan, clear_fold, idx) {
+                let b_has_color = atts_b.iter().any(|x| {
+                    !x.is_untouched() && matches!(x.slot, nxkit_nvn::passes::Slot::Color(_))
+                });
                 let mut matched_first = None;
                 for &(apos, a) in &renders {
-                    if same_color_attachments(plan.attachments_of(&plan.passes[a]), atts_b) {
+                    let atts_a = plan.attachments_of(&plan.passes[a]);
+                    if same_touched_attachments(atts_a, atts_b)
+                        || (b_has_color && same_color_attachments(atts_a, atts_b))
+                    {
                         matched_first = Some(apos);
                         break;
                     }

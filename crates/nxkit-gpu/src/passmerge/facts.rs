@@ -162,18 +162,34 @@ pub(super) fn collect_facts(
         let has_gate = has_gate_or_cond(frame, p);
 
         if p.kind == PassKind::Compute {
+            if has_gate || pool_fb || has_buffer_copy {
+                f.anchor = true;
+                out.push(f);
+                continue;
+            }
             let dispatches = dispatch_range(ords, p);
             let mut is_indirect = false;
             for n in dispatches {
                 let Some(dd) = detail.dispatches.get(n as usize) else {
                     is_indirect = true;
-                    continue;
+                    break;
                 };
-                is_indirect |= dd.indirect.is_some();
-                if !f.writes_memory && !dd.program.is_empty() {
-                    let kptr = dd.program.as_ptr() as usize;
-                    f.writes_memory = stage_wm(&dd.program, kptr, false);
+                if dd.indirect.is_some() {
+                    is_indirect = true;
+                    break;
                 }
+                if !dd.program.is_empty() {
+                    let kptr = dd.program.as_ptr() as usize;
+                    if stage_wm(&dd.program, kptr, false) {
+                        f.writes_memory = true;
+                        break;
+                    }
+                }
+            }
+            if f.writes_memory || is_indirect {
+                f.anchor = true;
+                out.push(f);
+                continue;
             }
             for i in p.cmds.clone() {
                 if let Some(Cmd::Dispatch { writes, .. }) = frame.cmds.get(i as usize)
@@ -187,9 +203,8 @@ pub(super) fn collect_facts(
                 }
             }
             record_shader_and_image_reads(reads, meta, pass_images.get(idx), textures, &mut f);
-        sort_dedup(&mut f.att_writes);
-        sort_dedup(&mut f.att_loads);
-            f.anchor = has_gate || pool_fb || has_buffer_copy || f.writes_memory || is_indirect;
+            sort_dedup(&mut f.att_writes);
+            sort_dedup(&mut f.att_loads);
             out.push(f);
             continue;
         }
@@ -197,7 +212,6 @@ pub(super) fn collect_facts(
         let atts = plan.attachments_of(p);
         let touched_count = atts.iter().filter(|a| !a.is_untouched()).count();
         let range = draw_range(ords, p);
-        let has_query = has_query(idx, range.clone());
         let bad_att = touched_count == 0
             || atts.iter().filter(|a| !a.is_untouched()).any(|a| {
                 textures.get(&a.tex).is_none_or(|r| {
@@ -206,6 +220,16 @@ pub(super) fn collect_facts(
                         || r.desc.kind == TextureKind::D3
                 })
             });
+        if has_gate
+            || bad_att
+            || pool_fb
+            || has_buffer_copy
+            || has_query(idx, range.clone())
+        {
+            f.anchor = true;
+            out.push(f);
+            continue;
+        }
         let mut is_indirect = false;
         let mut has_cap = false;
         let mut has_store_split = false;
@@ -227,15 +251,15 @@ pub(super) fn collect_facts(
                 continue;
             }
             prev_ptr = ptr;
-            is_indirect |= d.args.is_indirect();
-            has_cap |= d.capture.is_some();
-            has_store_split |= d.raster.discard;
+            is_indirect = d.args.is_indirect();
+            has_cap = d.capture.is_some();
+            has_store_split = d.raster.discard;
+            if is_indirect || has_cap || has_store_split {
+                break;
+            }
             no_depth_ops &= !d.depth_stencil.depth_test
                 && !d.depth_stencil.depth_write
                 && !d.depth_stencil.stencil_test;
-            if f.writes_memory {
-                continue;
-            }
             let combo = (
                 key_ptr(Some(&d.program.vertex)),
                 key_ptr(d.program.fragment.as_ref()),
@@ -243,7 +267,10 @@ pub(super) fn collect_facts(
                 key_ptr(d.program.mesh.as_ref()),
             );
             if combo == last_combo.0 {
-                f.writes_memory = last_combo.1;
+                if last_combo.1 {
+                    f.writes_memory = true;
+                    break;
+                }
                 continue;
             }
             let stages = [
@@ -271,7 +298,15 @@ pub(super) fn collect_facts(
                 }
             }
             last_combo = (combo, any);
-            f.writes_memory = any;
+            if any {
+                f.writes_memory = true;
+                break;
+            }
+        }
+        if f.writes_memory || is_indirect || has_cap || has_store_split {
+            f.anchor = true;
+            out.push(f);
+            continue;
         }
         let mut has_touched_depth = false;
         for a in atts.iter().filter(|a| !a.is_untouched()) {
@@ -305,16 +340,8 @@ pub(super) fn collect_facts(
         record_shader_and_image_reads(reads, meta, pass_images.get(idx), textures, &mut f);
         sort_dedup(&mut f.att_writes);
         sort_dedup(&mut f.att_loads);
-        let clean = !has_gate
-            && !has_query
-            && !bad_att
-            && !has_cap
-            && !has_store_split
-            && !pool_fb
-            && !has_buffer_copy;
         f.no_depth_ops = !has_touched_depth && no_depth_ops;
-        f.eligible = clean;
-        f.anchor = !clean || f.writes_memory || is_indirect;
+        f.eligible = true;
         out.push(f);
     }
     out

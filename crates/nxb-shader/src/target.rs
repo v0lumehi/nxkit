@@ -125,7 +125,7 @@ pub const IOS_FRAG: TargetConv = TargetConv {
 
 impl TargetConv {
     /// Returns the stage-specific compile convention (`MAC_FRAG`/`IOS_FRAG` for `"ps"`,
-    /// `MAC_COMP`/`IOS_COMP` for `"cs"`, `*self` otherwise).
+    /// `MAC_COMP`/`IOS_COMP` for `"cs"` and `"ts"`, `*self` otherwise).
     pub fn for_stage(&self, stage: &str) -> TargetConv {
         match stage {
             "ps" => match self.target {
@@ -133,7 +133,7 @@ impl TargetConv {
                 Target::Ios => IOS_FRAG,
                 _ => *self,
             },
-            "cs" => match self.target {
+            "cs" | "ts" => match self.target {
                 Target::Mac => MAC_COMP,
                 Target::Ios => IOS_COMP,
                 _ => *self,
@@ -231,12 +231,14 @@ mod tests {
         assert!(!ps.compile_flags.contains(&"-fpreserve-invariance"));
         assert!(ps.compile_flags.contains(&"-fwrapv"));
 
-        let cs = MAC.for_stage("cs");
-        assert_eq!(cs, MAC_COMP);
-        assert!(cs.compile_flags.contains(&"-fmetal-math-mode=relaxed"));
-        assert!(!cs.compile_flags.contains(&"-fpreserve-invariance"));
-        assert!(cs.compile_flags.contains(&"-fwrapv"));
-        assert_eq!(IOS.for_stage("cs"), IOS_COMP);
+        for st in ["cs", "ts"] {
+            let conv = MAC.for_stage(st);
+            assert_eq!(conv, MAC_COMP);
+            assert!(conv.compile_flags.contains(&"-fmetal-math-mode=relaxed"));
+            assert!(!conv.compile_flags.contains(&"-fpreserve-invariance"));
+            assert!(conv.compile_flags.contains(&"-fwrapv"));
+            assert_eq!(IOS.for_stage(st), IOS_COMP);
+        }
 
         for st in ["vs", "ms"] {
             let conv = MAC.for_stage(st);

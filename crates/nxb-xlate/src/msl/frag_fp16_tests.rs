@@ -313,3 +313,89 @@ fn loop_free_protects_4hop_dot_rsqrt_and_unclamped_exp2_while_lowering_unrelated
     assert!(out.contains("half v30;"), "{out}");
     assert!(out.contains("half v254;"), "{out}");
 }
+
+#[test]
+fn texturecube_coord_and_lod_pin_1hop_without_tainting_normal_and_roughness_textures() {
+    let mut s = String::from(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct spvDescriptorSetBuffer0 {\n\
+             texture2d<float> fp_t_norm [[id(0)]];\n\
+             sampler fp_t_normSmplr [[id(1)]];\n\
+             texture2d<float> fp_t_rough [[id(2)]];\n\
+             sampler fp_t_roughSmplr [[id(3)]];\n\
+             texturecube<float> fp_t_cube [[id(4)]];\n\
+             sampler fp_t_cubeSmplr [[id(5)]];\n\
+             sampler fp_t_cubeSmplr_w [[id(6)]];\n\
+             constant void* dm_border [[id(7)]];\n\
+         };\n\
+         struct main0_in { float4 position [[position]]; float2 uv0 [[user(locn0)]]; };\n\
+         struct main0_out { float4 out0 [[color(0)]]; };\n\
+         void dm_body_main0(thread main0_out& out, main0_in in, constant spvDescriptorSetBuffer0& spvDescriptorSet0) {\n",
+    );
+    for i in 0..270 {
+        let _ = writeln!(s, "    float v{i};");
+    }
+    s.push_str("    float2 v270;\n");
+    for i in 0..270 {
+        let _ = writeln!(s, "    v{i} = {i}.0f;");
+    }
+    s.push_str(
+        "    float2 t0 = in.uv0;\n\
+         v270 = spvDescriptorSet0.fp_t_norm.sample(spvDescriptorSet0.fp_t_normSmplr, t0).xy;\n\
+         v200 = v270[0];\n\
+         v201 = v270[1];\n\
+         v202 = fma(v200, 2.0f, -1.0f);\n\
+         v203 = fma(v201, 2.0f, -1.0f);\n\
+         v210 = spvDescriptorSet0.fp_t_rough.sample(spvDescriptorSet0.fp_t_roughSmplr, t0).x;\n\
+         v211 = max(v210, 0.04f);\n\
+         v212 = fma(v211, 6.0f, 0.5f);\n\
+         float3 t1 = float3(v202, v203, 0.5f);\n\
+         v220 = dm_bs(spvDescriptorSet0.fp_t_cube.sample(spvDescriptorSet0.fp_t_cubeSmplr, t1, level(v212)), spvDescriptorSet0.dm_border, 0u, spvDescriptorSet0.fp_t_cube, spvDescriptorSet0.fp_t_cubeSmplr_w, t1, level(v212)).x;\n\
+         out.out0 = float4(v220, 0.0f, 0.0f, 1.0f);\n\
+         }\nfragment main0_out main0_f(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]]) { main0_out o; return o; }\n",
+    );
+    let out = try_lower_frag_fp16(&s).expect("cubemap + lod shader should lower");
+    // Immediate cubemap dir (v202, v203) and level arg (v212) stay FP32 (1-hop pin)...
+    assert!(out.contains("float v202;"), "{out}");
+    assert!(out.contains("float v203;"), "{out}");
+    assert!(out.contains("float v212;"), "{out}");
+    // ...while upstream normal/roughness chains drop to half without being transitively tainted.
+    assert!(out.contains("half2 v270;"), "{out}");
+    assert!(out.contains("half v200;"), "{out}");
+    assert!(out.contains("half v201;"), "{out}");
+    assert!(out.contains("half v210;"), "{out}");
+    assert!(out.contains("half v211;"), "{out}");
+}
+
+#[test]
+fn texture2d_uv_and_gradient_still_taint_transitively() {
+    let mut s = String::from(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct spvDescriptorSetBuffer0 {\n\
+             texture2d<float> fp_t_2d [[id(0)]];\n\
+             sampler fp_t_2dSmplr [[id(1)]];\n\
+         };\n\
+         struct main0_in { float4 position [[position]]; };\n\
+         struct main0_out { float4 out0 [[color(0)]]; };\n\
+         void dm_body_main0(thread main0_out& out, main0_in in, constant spvDescriptorSetBuffer0& spvDescriptorSet0) {\n",
+    );
+    for i in 0..270 {
+        let _ = writeln!(s, "    float v{i};");
+    }
+    for i in 0..270 {
+        let _ = writeln!(s, "    v{i} = {i}.0f;");
+    }
+    s.push_str(
+        "    v250 = (v10 * 0.5f);\n\
+         v251 = (v250 + 0.1f);\n\
+         v252 = (v20 * 0.25f);\n\
+         float2 t0 = float2(v251, 0.5f);\n\
+         v260 = spvDescriptorSet0.fp_t_2d.sample(spvDescriptorSet0.fp_t_2dSmplr, t0, gradient2d(float2(v252, 0.0f), float2(0.0f, 0.1f))).x;\n\
+         out.out0 = float4(v260, 0.0f, 0.0f, 1.0f);\n\
+         }\nfragment main0_out main0_f(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]]) { main0_out o; return o; }\n",
+    );
+    let out = try_lower_frag_fp16(&s).expect("2d uv + gradient shader should lower");
+    for v in ["float v10;", "float v20;", "float v250;", "float v251;", "float v252;"] {
+        assert!(out.contains(v), "expected {v} in FP32\n{out}");
+    }
+}

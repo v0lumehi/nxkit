@@ -39,7 +39,8 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
     }
     let last_loop_close = find_last_loop_close(&lines, body_start, frag_start);
 
-    let depth_texs = collect_depth_textures(&lines);
+    let depth_texs = collect_float_tex_decls(&lines, "depth2d");
+    let cube_texs = collect_float_tex_decls(&lines, "texturecube");
     let mut float_scalars = HashSet::new();
     let mut float_vecs = HashMap::new();
     let mut existing_half = HashMap::new();
@@ -210,12 +211,17 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
         }
 
         if has_texture_op(rhs) {
+            let is_cube = !cube_texs.is_empty() && cube_texs.iter().any(|ct| rhs_uses_tex(rhs, ct));
             scan_t_idents(rhs, |tn| {
                 if let Some(def) = temp_defs.get(tn) {
-                    collect_v_idents(def, &mut seeds_bwd);
+                    collect_v_idents(def, if is_cube { &mut epilogue_pin } else { &mut seeds_bwd });
                 }
             });
-            collect_texture_arg_vars(rhs, &mut seeds_bwd);
+            collect_texture_arg_vars(
+                rhs,
+                (!is_cube).then_some(&mut seeds_bwd),
+                &mut epilogue_pin,
+            );
             if rhs.contains(".gather(")
                 || (!rhs.contains(".sample_compare(") && depth_texs.iter().any(|dt| rhs.contains(dt)))
             {
@@ -388,10 +394,10 @@ fn find_last_loop_close(lines: &[&str], body_start: usize, frag_start: usize) ->
     last_close
 }
 
-fn collect_depth_textures<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+fn collect_float_tex_decls<'a>(lines: &[&'a str], prefix: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
     for &l in lines {
-        if let Some(pos) = l.find("depth2d") {
+        if let Some(pos) = l.find(prefix) {
             let after = &l[pos..];
             if let Some(gt) = after.find("<float>") {
                 let rest = after[gt + "<float>".len()..].trim_start();
@@ -406,6 +412,22 @@ fn collect_depth_textures<'a>(lines: &[&'a str]) -> Vec<&'a str> {
         }
     }
     out
+}
+
+fn rhs_uses_tex(rhs: &str, name: &str) -> bool {
+    let bytes = rhs.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = rhs[from..].find(name) {
+        let start = from + rel;
+        let end = start + name.len();
+        let prev_ok = start == 0 || !is_ident_byte(bytes[start - 1]);
+        let next_ok = end == bytes.len() || !is_ident_byte(bytes[end]);
+        if prev_ok && next_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
 }
 
 fn is_dw_float_load(rhs: &str) -> bool {
@@ -489,7 +511,11 @@ fn collect_rounding_arg_vars<'a>(rhs: &'a str, out: &mut HashSet<&'a str>) {
     }
 }
 
-fn collect_texture_arg_vars<'a>(rhs: &'a str, out: &mut HashSet<&'a str>) {
+fn collect_texture_arg_vars<'a>(
+    rhs: &'a str,
+    mut bwd_out: Option<&mut HashSet<&'a str>>,
+    lod_out: &mut HashSet<&'a str>,
+) {
     let mut idx = 0;
     let bytes = rhs.as_bytes();
     while let Some(rel) = rhs[idx..].find('.') {
@@ -501,7 +527,31 @@ fn collect_texture_arg_vars<'a>(rhs: &'a str, out: &mut HashSet<&'a str>) {
             || after.starts_with("read(")
             || after.starts_with("calculate_");
         if matched && let Some(open_rel) = after.find('(') {
-            collect_v_idents(&after[open_rel + 1..], out);
+            let args_start = dot + 1 + open_rel + 1;
+            let mut depth = 1usize;
+            let mut end = bytes.len();
+            for (k, &b) in bytes[args_start..].iter().enumerate() {
+                match b {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = args_start + k;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for arg in split_top_level_commas(&rhs[args_start..end]) {
+                let a = arg.trim();
+                let dst = if a.starts_with("level(") || a.starts_with("bias(") {
+                    &mut *lod_out
+                } else {
+                    bwd_out.as_deref_mut().unwrap_or(&mut *lod_out)
+                };
+                collect_v_idents(a, dst);
+            }
         }
         idx = (dot + 1).min(bytes.len());
     }

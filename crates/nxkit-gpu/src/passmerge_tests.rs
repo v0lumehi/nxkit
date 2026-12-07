@@ -46,6 +46,50 @@ fn merge_into_unions_hazards_and_records_tail() {
 }
 
 #[test]
+fn candidate_mask_skips_distinct_depth_only_passes() {
+    let mut table = nxkit_nvn::resource::ResourceTable::new();
+    let td = nxkit_nvn::layout::TextureDesc {
+        target: nxkit_nvn::layout::Target::D2,
+        format: 0x13,
+        flags: 0,
+        samples: 0,
+        width: 32,
+        height: 32,
+        depth: 1,
+        levels: 1,
+        stride: 0,
+        packaged_block: None,
+    };
+    let d0 = table
+        .create(td, nxkit_nvn::space::GpuAddr::new(0x10_000).unwrap())
+        .unwrap();
+    let d1 = table
+        .create(td, nxkit_nvn::space::GpuAddr::new(0x20_000).unwrap())
+        .unwrap();
+    let mut rec = nxkit_nvn::frame::CmdStream::new();
+    let ds = nxkit_nvn::frame::DrawState::default();
+    for did in [d0, d1] {
+        let mut rt = nxkit_nvn::frame::RtSet::default();
+        rt.depth = Some(did);
+        let rti = rec.push_rt_set(rt);
+        rec.cmds.push(Cmd::SetRenderTargets(rti));
+        rec.cmds.push(Cmd::Draw {
+            state: ds,
+            reads: Default::default(),
+        });
+    }
+    let mut frame = Frame::default();
+    frame.append(&rec);
+    let mut p = PassPlan::default();
+    nxkit_nvn::analyse::Analyser::new()
+        .analyse(&frame, &table, &mut p)
+        .unwrap();
+    assert_eq!(p.passes.len(), 2);
+    let mask = candidate_pass_mask(&p, &ClearFold::empty(), &[false; 2], &[false; 2]);
+    assert_eq!(mask, vec![false, false]);
+}
+
+#[test]
 fn merge_window_skips_unrelated_and_preserves_chained_hoist() {
     let Ok(ctx) = nxkit_metal::Context::system_default() else {
         return;

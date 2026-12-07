@@ -160,7 +160,7 @@ pub(super) fn range_body(map: &str, lm: &str) -> String {
          \x20   {{\n\
          \x20       return (dm_last < dm_chi) ? 1 : 0;\n\
          \x20   }}\n\
-         \x20   dm_gmem_slot dm_s = dm_gmem_lookup(dm_start, {arr});\n"
+         \x20   dm_gmem_slot dm_s = dm_gmem_lookup(dm_start, &{arr}[0]);\n"
     );
     // Indent cache fill cleanly at 4 spaces for Miss path.
     let mut fill = String::new();
@@ -198,7 +198,7 @@ pub(super) fn load2_body(name: &str, map: &str, lm: &str) -> String {
          \x20       }}\n\
          \x20       else\n\
          \x20       {{\n\
-         \x20           dm_gmem_slot dm_s = dm_gmem_lookup(dm_a, {arr});\n"
+         \x20           dm_gmem_slot dm_s = dm_gmem_lookup(dm_a, &{arr}[0]);\n"
     );
     let mut fill = String::new();
     cache_fill_lines(&mut fill, lm);

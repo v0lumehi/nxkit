@@ -344,7 +344,7 @@ pub(super) fn body(em: &Em<'_>, i: usize) -> R<Option<String>> {
             let _ = writeln!(s, "        return;");
             let _ = writeln!(s, "    }}");
             let call = if let Some((map, _)) = super::gmem_cache::gmem_map_info(em.res) {
-                format!("dm_lraw_slow{i}(dm_a, (*{SET_NAME}.{map})._m0)")
+                format!("dm_lraw_slow{i}(dm_a, &(*{SET_NAME}.{map})._m0[0])")
             } else {
                 format!("dm_lraw_slow{i}(dm_a{shared_args})")
             };
@@ -503,7 +503,7 @@ pub(super) fn flat_prefix(em: &Em<'_>, i: usize) -> Option<String> {
                 let _ = writeln!(s, "        uint dm_bo = (uint(dm_a) & 3u) * 8u;");
                 let _ = writeln!(
                     s,
-                    "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>((dm_a & ~3ul) + dm_d);"
+                    "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>(reinterpret_cast<device uint*>((dm_a & ~3ul) + dm_d));"
                 );
                 let _ = writeln!(
                     s,
@@ -539,7 +539,7 @@ pub(super) fn flat_prefix(em: &Em<'_>, i: usize) -> Option<String> {
             let _ = writeln!(s, "        ulong dm_d = {d};");
             let _ = writeln!(
                 s,
-                "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>(dm_a + dm_d);"
+                "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>(reinterpret_cast<device uint*>(dm_a + dm_d));"
             );
             let _ = writeln!(s, "        uint dm_e = as_type<uint>(a2);");
             let _ = writeln!(s, "        uint dm_c = dm_e;");
@@ -584,7 +584,7 @@ pub(super) fn flat_prefix(em: &Em<'_>, i: usize) -> Option<String> {
             } else {
                 let _ = writeln!(
                     s,
-                    "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>(dm_a + dm_d);"
+                    "        device atomic_uint* dm_p = reinterpret_cast<device atomic_uint*>(reinterpret_cast<device uint*>(dm_a + dm_d));"
                 );
                 let _ = writeln!(
                     s,

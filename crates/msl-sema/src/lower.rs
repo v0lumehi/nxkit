@@ -1439,7 +1439,28 @@ impl Cx {
             ),
             Type::UINT,
         );
-        let cond = conv(bit, &Type::BOOL)?;
+        let mask_cond = conv(bit, &Type::BOOL)?;
+        let cond = if let Some((fc_id, _)) = self
+            .out
+            .fconsts
+            .iter()
+            .enumerate()
+            .find(|(_, fc)| &*fc.name == "dm_no_border" && fc.ty == Type::BOOL)
+        {
+            let not_no_border = Expr::new(
+                ExprKind::Unary(
+                    UnOp::Not,
+                    Box::new(Expr::new(ExprKind::FnConst(fc_id), Type::BOOL)),
+                ),
+                Type::BOOL,
+            );
+            Expr::new(
+                ExprKind::Logical(true, Box::new(not_no_border), Box::new(mask_cond)),
+                Type::BOOL,
+            )
+        } else {
+            mask_cond
+        };
         let mut k = 5;
         let extra: Vec<_> = opts
             .iter()

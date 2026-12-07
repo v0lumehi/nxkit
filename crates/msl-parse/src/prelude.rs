@@ -8,8 +8,9 @@
 use msl_lex::Token;
 
 /// hash -> helper name, the content of the prototype's `prelude.json`.
-pub const PRELUDE: [(&str, &str); 20] = [
+pub const PRELUDE: [(&str, &str); 21] = [
     ("5320f275455261ce", "dm_bs"),
+    ("8838137bcb89b1ad", "dm_bs"),
     ("41926c7574d941ba", "spvFAdd"),
     ("001ab26fd933eecb", "mod"),
     ("8dbe309a5c5e6b8e", "spvUnsafeArray"),

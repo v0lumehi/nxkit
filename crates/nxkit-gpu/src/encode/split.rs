@@ -83,11 +83,25 @@ pub(super) fn descs(desc: &RenderPassDesc) -> Option<(RenderPassDesc, RenderPass
     Some((first, again))
 }
 
+fn render_stages() -> Stages {
+    Stages::VERTEX | Stages::FRAGMENT | Stages::OBJECT | Stages::MESH
+}
+
 /// The barrier at the start of a pass of a split: it waits for all earlier work.
 pub(super) fn barrier() -> Dependency {
     Dependency {
         scope: Scope::FromEarlierPasses,
         after: Stages::ALL,
+        before: render_stages(),
+        visibility: Visibility::Device,
+    }
+}
+
+/// The barrier at the end of a vertex-store pass: later passes wait for its vertex-stage writes.
+pub(super) fn after_store() -> Dependency {
+    Dependency {
+        scope: Scope::ToLaterPasses,
+        after: render_stages(),
         before: Stages::ALL,
         visibility: Visibility::Device,
     }
@@ -96,7 +110,28 @@ pub(super) fn barrier() -> Dependency {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nxkit_metal::{ColorAttachment, Context, DepthAttachment, Format, Texture, TextureDesc};
+    use nxkit_metal::{
+        ArgumentTable, ColorAttachment, Context, DepthAttachment, Format, FrameRing,
+        RenderCommand, Texture, TextureDesc,
+    };
+
+    #[test]
+    fn split_barriers_encode_on_render_pass() {
+        let Ok(ctx) = Context::system_default() else {
+            return;
+        };
+        let table = ArgumentTable::new(&ctx, 1, 1).unwrap();
+        let mut ring = FrameRing::new(&ctx).unwrap();
+        let mut frame = ring.begin().unwrap();
+        let mut rp = frame
+            .commands()
+            .begin_render_pass(&RenderPassDesc::default(), &table)
+            .unwrap();
+        assert!(rp.encode(&RenderCommand::Depend(barrier())).is_ok());
+        assert!(rp.encode(&RenderCommand::Depend(after_store())).is_ok());
+        rp.end();
+        let _ = frame.submit();
+    }
 
     #[test]
     fn a_split_pass_stores_everything_and_goes_on_loading() {

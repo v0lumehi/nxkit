@@ -104,12 +104,7 @@ pub(crate) fn run(
     if jobs.is_empty() {
         return;
     }
-    let all = Dependency {
-        scope: Scope::FromEarlierPasses,
-        after: Stages::ALL,
-        before: Stages::ALL,
-        visibility: Visibility::Device,
-    };
+    let (before_compute, before_render, after_render) = feedback_barriers();
     let enc_ok = |r: nxkit_metal::Result<()>, stats: &mut EncodeStats| {
         if r.is_err() {
             stats.skip(Skip::Encode);
@@ -118,7 +113,7 @@ pub(crate) fn run(
     // 1: the counts of the draws.
     if let Ok(mut cp) = cb.begin_compute_pass(vertex) {
         stats.compute_passes += 1;
-        enc_ok(cp.encode(&ComputeCommand::Depend(all)), stats);
+        enc_ok(cp.encode(&ComputeCommand::Depend(before_compute)), stats);
         for j in &jobs {
             for c in [
                 ComputeCommand::SetPipeline(setup.clone()),
@@ -141,7 +136,7 @@ pub(crate) fn run(
         let desc = RenderPassDesc::default();
         if let Ok(mut rp) = cb.begin_render_pass_split(&desc, vertex, fragment) {
             stats.render_passes += 1;
-            enc_ok(rp.encode(&RenderCommand::Depend(all)), stats);
+            enc_ok(rp.encode(&RenderCommand::Depend(before_render)), stats);
             for j in &jobs {
                 let Some(k) = &j.kernel else { continue };
                 let mut cmds = vec![
@@ -170,7 +165,7 @@ pub(crate) fn run(
     // 3: the geometry kernels, the state steps and the records.
     if let Ok(mut cp) = cb.begin_compute_pass(vertex) {
         stats.compute_passes += 1;
-        enc_ok(cp.encode(&ComputeCommand::Depend(all)), stats);
+        enc_ok(cp.encode(&ComputeCommand::Depend(before_compute)), stats);
         for j in &jobs {
             if let Some(k) = &j.kernel {
                 for c in [
@@ -209,7 +204,7 @@ pub(crate) fn run(
     let desc = RenderPassDesc::default();
     if let Ok(mut rp) = cb.begin_render_pass_split(&desc, vertex, fragment) {
         stats.render_passes += 1;
-        enc_ok(rp.encode(&RenderCommand::Depend(all)), stats);
+        enc_ok(rp.encode(&RenderCommand::Depend(before_render)), stats);
         for j in &jobs {
             let mut cmds = vec![
                 RenderCommand::SetPipeline(j.tf_pipeline.clone()),
@@ -241,13 +236,7 @@ pub(crate) fn run(
                 enc_ok(rp.encode(c), stats);
             }
         }
-        let later = Dependency {
-            scope: Scope::ToLaterPasses,
-            after: Stages::ALL,
-            before: Stages::ALL,
-            visibility: Visibility::Device,
-        };
-        enc_ok(rp.encode(&RenderCommand::Depend(later)), stats);
+        enc_ok(rp.encode(&RenderCommand::Depend(after_render)), stats);
         rp.end();
     }
     stats.kinds.captures += jobs.len() as u32;
@@ -294,6 +283,30 @@ fn capture_draw(d: &DrawDetail, vertex: Option<Arc<str>>, topology: Option<u32>)
         c.topology = t;
     }
     c
+}
+
+/// Pass-valid dependencies for transform-feedback compute and capture render passes.
+fn feedback_barriers() -> (Dependency, Dependency, Dependency) {
+    let render = Stages::VERTEX | Stages::FRAGMENT | Stages::OBJECT | Stages::MESH;
+    let before_compute = Dependency {
+        scope: Scope::FromEarlierPasses,
+        after: Stages::ALL,
+        before: Stages::DISPATCH | Stages::BLIT,
+        visibility: Visibility::Device,
+    };
+    let before_render = Dependency {
+        scope: Scope::FromEarlierPasses,
+        after: Stages::ALL,
+        before: render,
+        visibility: Visibility::Device,
+    };
+    let after_render = Dependency {
+        scope: Scope::ToLaterPasses,
+        after: render,
+        before: Stages::ALL,
+        visibility: Visibility::Device,
+    };
+    (before_compute, before_render, after_render)
 }
 
 /// Puts `bytes` into the scratch buffer.
@@ -559,4 +572,32 @@ fn job(sh: &Shared<'_>, scratch: &Scratch, d: &DrawDetail) -> Result<Job, Skip> 
         tf_primitive,
         buffers,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nxkit_metal::{Context, FrameRing};
+
+    #[test]
+    fn feedback_barriers_encode_on_their_passes() {
+        let Ok(ctx) = Context::system_default() else {
+            return;
+        };
+        let table = ArgumentTable::new(&ctx, 1, 1).unwrap();
+        let mut ring = FrameRing::new(&ctx).unwrap();
+        let mut frame = ring.begin().unwrap();
+        let (before_compute, before_render, after_render) = feedback_barriers();
+        let mut cp = frame.commands().begin_compute_pass(&table).unwrap();
+        assert!(cp.encode(&ComputeCommand::Depend(before_compute)).is_ok());
+        cp.end();
+        let mut rp = frame
+            .commands()
+            .begin_render_pass(&RenderPassDesc::default(), &table)
+            .unwrap();
+        assert!(rp.encode(&RenderCommand::Depend(before_render)).is_ok());
+        assert!(rp.encode(&RenderCommand::Depend(after_render)).is_ok());
+        rp.end();
+        let _ = frame.submit();
+    }
 }

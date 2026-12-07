@@ -461,6 +461,7 @@ fn render_pass_inner(
     // The partial clears of the pass, each before the draw it precedes (`partial`).
     let mut clears = partial::PartialQueue::new(sh.frame, pass, range.start, &s.promoted_clears);
     let prepped_pass = sh.prepped.get(&index);
+    let mut had_store = false;
     let mut n = range.start;
     while n < range.end {
         clears.encode_before(sh, &s.pc, &mut rp, &mut tr, stats, n);
@@ -499,7 +500,9 @@ fn render_pass_inner(
                 &tables.fragment,
             ) {
                 stats.render_passes += 1;
-                let _ = sp.encode(&RenderCommand::Depend(split::barrier()));
+                if sp.encode(&RenderCommand::Depend(split::barrier())).is_err() {
+                    stats.skipped[Skip::Encode as usize] += 1;
+                }
                 let mut str = Tracker::new(s.pc.size);
                 let mut smemo = ArgsMemo::default();
                 for k in n..m {
@@ -517,6 +520,9 @@ fn render_pass_inner(
                         stats,
                     );
                 }
+                if sp.encode(&RenderCommand::Depend(split::after_store())).is_err() {
+                    stats.skipped[Skip::Encode as usize] += 1;
+                }
                 sp.end();
             }
             let Ok(next) =
@@ -533,7 +539,9 @@ fn render_pass_inner(
             };
             rp = next;
             stats.render_passes += 1;
-            let _ = rp.encode(&RenderCommand::Depend(split::barrier()));
+            if rp.encode(&RenderCommand::Depend(split::barrier())).is_err() {
+                stats.skipped[Skip::Encode as usize] += 1;
+            }
             tr = Tracker::new(s.pc.size);
             if sh.clear_fold.skips(index) {
                 return;
@@ -550,7 +558,7 @@ fn render_pass_inner(
                 n + r.draws <= range.end && !crate::diag::skip_list_on() && !crate::patch::draw_on()
             })
             .filter(|r| !clears.has_between(n, n + r.draws))
-            .filter(|r| !(n..n + r.draws).any(|d| is_capture(sh, d)))
+            .filter(|r| !(n..n + r.draws).any(|d| is_capture(sh, d) || split::is_store(sh, d)))
             && (n..n + run.draws).all(|d| {
                 !is_off(d)
                     && counts(d).is_none()
@@ -562,6 +570,9 @@ fn render_pass_inner(
         {
             n += run.draws;
             continue;
+        }
+        if resume.is_none() && sh.detail.has_discard_draws() && split::is_store(sh, n) {
+            had_store = true;
         }
         if let Some(prep) = prepped_pass.and_then(|p| p.get(n)) {
             preprep::draw_counted(
@@ -614,6 +625,9 @@ fn render_pass_inner(
     );
     if let Some(p) = sh.prof {
         p.end_pass_render(&mut rp, index);
+    }
+    if had_store && rp.encode(&RenderCommand::Depend(split::after_store())).is_err() {
+        stats.skipped[Skip::Encode as usize] += 1;
     }
     crate::fence::render_signal(sh, &mut rp, index, stats);
     rp.end();

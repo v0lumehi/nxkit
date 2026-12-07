@@ -200,3 +200,36 @@ fn pins_loop_free_divisions_and_1hop_consumers_to_fp32() {
     assert!(out.contains("v264 = (1.0f / v262);"), "{out}");
     assert!(out.contains("v268 = log2(v12);"), "{out}");
 }
+
+#[test]
+fn wraps_cbuf_load_with_trailing_component_swizzle() {
+    let mut s = String::from(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct support_buffer_block { float4 _m5[4]; };\n\
+         struct spvDescriptorSetBuffer0 { constant support_buffer_block* support_buffer [[id(0)]]; };\n\
+         struct main0_in { float4 position [[position]]; };\n\
+         struct main0_out { float4 out0 [[color(0)]]; };\n\
+         void dm_body_main0(thread main0_out& out, main0_in in, constant spvDescriptorSetBuffer0& spvDescriptorSet0) {\n",
+    );
+    for i in 0..270 {
+        let _ = writeln!(s, "    float v{i};");
+    }
+    for i in 0..270 {
+        let _ = writeln!(s, "    v{i} = {i}.0f;");
+    }
+    s.push_str(
+        "    v260 = (*spvDescriptorSet0.support_buffer)._m5[0].x;\n\
+         v261 = (v260 * 0.5f);\n\
+         out.out0 = float4(v261, 0.0f, 0.0f, 1.0f);\n\
+         }\nfragment main0_out main0_f(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]]) { main0_out o; return o; }\n",
+    );
+    let out = try_lower_frag_fp16(&s).expect("should lower with swizzled cbuf load");
+    assert!(
+        out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0].x)"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0]).x"),
+        "{out}"
+    );
+}

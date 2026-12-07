@@ -44,12 +44,41 @@ pub const MAC_FRAG: TargetConv = TargetConv {
     ],
 };
 
+/// The Mac convention for compute shaders lowered to Metal 3.0 native `atomic_float`.
+pub const MAC_COMP_M3: TargetConv = TargetConv {
+    target: Target::Mac,
+    compile_flags: &[
+        "-c",
+        "-O2",
+        "-std=metal3.0",
+        "-fmetal-math-mode=relaxed",
+        "-fpreserve-invariance",
+        "-fwrapv",
+        BRACKET_DEPTH,
+    ],
+};
+
 /// The iOS convention (`dm/ios/tools/ios_metal.py`): iOS 18, relaxed math (NaN and Inf kept), invariance, `-O2`.
 pub const IOS: TargetConv = TargetConv {
     target: Target::Ios,
     compile_flags: &[
         "-c",
         "-O2",
+        "-mios-version-min=18.0",
+        "-fmetal-math-mode=relaxed",
+        "-fpreserve-invariance",
+        "-fwrapv",
+        BRACKET_DEPTH,
+    ],
+};
+
+/// The iOS convention for compute shaders lowered to Metal 3.0 native `atomic_float`.
+pub const IOS_COMP_M3: TargetConv = TargetConv {
+    target: Target::Ios,
+    compile_flags: &[
+        "-c",
+        "-O2",
+        "-std=metal3.0",
         "-mios-version-min=18.0",
         "-fmetal-math-mode=relaxed",
         "-fpreserve-invariance",
@@ -82,6 +111,19 @@ impl TargetConv {
             }
         } else {
             *self
+        }
+    }
+
+    /// Returns the compile convention taking source-level Metal 3.0 requirements into account.
+    pub fn for_stage_src(&self, stage: &str, src: &str) -> TargetConv {
+        if stage != "ps" && src.contains("atomic_float") {
+            match self.target {
+                Target::Mac => MAC_COMP_M3,
+                Target::Ios => IOS_COMP_M3,
+                _ => *self,
+            }
+        } else {
+            self.for_stage(stage)
         }
     }
 
@@ -166,5 +208,13 @@ mod tests {
             assert!(conv.compile_flags.contains(&"-fmetal-math-mode=relaxed"));
             assert!(conv.compile_flags.contains(&"-fpreserve-invariance"));
         }
+    }
+
+    #[test]
+    fn compute_with_atomic_float_uses_metal3() {
+        assert_eq!(MAC.for_stage_src("cs", "device atomic_float*"), MAC_COMP_M3);
+        assert_eq!(MAC.for_stage_src("cs", "device atomic_uint*"), MAC);
+        assert_eq!(IOS.for_stage_src("cs", "device atomic_float*"), IOS_COMP_M3);
+        assert_eq!(MAC.for_stage_src("ps", "device atomic_float*"), MAC_FRAG);
     }
 }

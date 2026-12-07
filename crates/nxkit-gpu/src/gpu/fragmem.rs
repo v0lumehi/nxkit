@@ -260,7 +260,16 @@ pub(super) fn pass_frag_mem_barriers(
     let mut conservative_from: Option<usize> = None;
     let mut seen_draws = [(0usize, usize::MAX); 256];
 
-    for (pi, p) in plan.passes.iter().enumerate() {
+    // Scan passes in execution order (`ep = 0..n`): once `conservative_from = Some(ep)` is set,
+    // later passes (`ep' > ep`) unconditionally need a barrier and earlier passes (`ep' <= ep`)
+    // never depend on writes at `ep' >= ep`, so scanning further draws is dead work.
+    for ep in 0..n {
+        let pi = if pass_merge.order.len() == n {
+            pass_merge.order[ep]
+        } else {
+            ep
+        };
+        let p = &plan.passes[pi];
         if p.kind != PassKind::Render {
             continue;
         }
@@ -272,7 +281,6 @@ pub(super) fn pass_frag_mem_barriers(
         let Some(draws) = detail.draws.get(first..end) else {
             continue;
         };
-        let ep = exec_of[pi];
         let mut prev_ptr = 0usize;
         for d in draws {
             let dptr = std::sync::Arc::as_ptr(d) as usize;
@@ -300,8 +308,8 @@ pub(super) fn pass_frag_mem_barriers(
                 continue;
             }
             if meta.non_sbuf_write {
-                conservative_from = Some(conservative_from.map_or(ep, |c| c.min(ep)));
-                continue;
+                conservative_from = Some(ep);
+                break;
             }
             let mut mask = meta.rw_sbuf_mask;
             while mask != 0 {
@@ -324,9 +332,16 @@ pub(super) fn pass_frag_mem_barriers(
                         });
                     }
                 } else {
-                    conservative_from = Some(conservative_from.map_or(ep, |c| c.min(ep)));
+                    conservative_from = Some(ep);
+                    break;
                 }
             }
+            if conservative_from.is_some() {
+                break;
+            }
+        }
+        if conservative_from.is_some() {
+            break;
         }
     }
 
@@ -362,13 +377,14 @@ fn evaluate_passes(
     if writes.is_empty() && conservative_from.is_none() {
         return out;
     }
+    let min_write_ep = writes.iter().map(|w| w.exec_pos).min();
     for (pi, p) in plan.passes.iter().enumerate() {
         let ep = exec_of[pi];
         if conservative_from.is_some_and(|c| ep > c) {
             out[pi] = true;
             continue;
         }
-        if !writes.iter().any(|w| w.exec_pos < ep) {
+        if !min_write_ep.is_some_and(|m| m < ep) {
             continue;
         }
         let mut hit = false;

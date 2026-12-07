@@ -260,6 +260,11 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
     } else {
         msl
     };
+    let msl = if shader == Shader::Compute && job.mesh_stage.is_none() {
+        super::atomic_float::try_lower_atomic_float(&msl).unwrap_or(msl)
+    } else {
+        msl
+    };
     libraries.push(Library {
         suffix: "_b".into(),
         msl,

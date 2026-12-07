@@ -239,8 +239,28 @@ fn wrap_cbuf_loads(s: &str) -> String {
                         cur = cur + 1 + end_b_rel + 1;
                     }
                     if bytes[cur - 1] == b']' {
+                        let mut swiz_len = 0usize;
+                        if bytes.get(cur) == Some(&b'.') {
+                            let mut sw = cur + 1;
+                            while sw < bytes.len()
+                                && matches!(bytes[sw], b'x' | b'y' | b'z' | b'w')
+                            {
+                                sw += 1;
+                            }
+                            let len = sw - (cur + 1);
+                            if (1..=4).contains(&len)
+                                && !bytes.get(sw).copied().is_some_and(is_ident_byte)
+                            {
+                                swiz_len = len;
+                                cur = sw;
+                            }
+                        }
                         out.push_str(&s[i..start]);
-                        out.push_str("half(");
+                        if swiz_len >= 2 {
+                            out.push_str(&format!("half{swiz_len}("));
+                        } else {
+                            out.push_str("half(");
+                        }
                         out.push_str(&s[start..cur]);
                         out.push(')');
                         i = cur;

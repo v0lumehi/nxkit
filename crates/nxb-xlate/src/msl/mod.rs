@@ -17,6 +17,9 @@ pub mod abi;
 #[cfg(test)]
 mod alu_tests;
 pub mod args;
+pub mod atomic_float;
+#[cfg(test)]
+mod atomic_float_tests;
 #[cfg(test)]
 mod bind_tests;
 pub mod buffers;

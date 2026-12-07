@@ -87,15 +87,17 @@ impl Shared {
     }
 
     fn lib_one(&self, stage: &str, src: &str) -> Result<FileDigest, String> {
-        let conv = MAC.for_stage(stage);
+        let conv = MAC.for_stage_src(stage, src);
         let cid = &self.compiler_id;
         let tools = &self.tools;
         let pch = if stage == "ps" {
             self.pch_frag.as_deref()
-        } else {
+        } else if conv == MAC {
             self.pch.as_deref()
+        } else {
+            None
         };
-        let own = if stage == "ps" {
+        let own = if stage == "ps" || conv != MAC {
             None
         } else {
             self.own.as_ref()

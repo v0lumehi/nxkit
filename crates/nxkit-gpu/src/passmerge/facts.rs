@@ -211,37 +211,45 @@ pub(super) fn collect_facts(
         let mut has_store_split = false;
         let mut no_depth_ops = !range.is_empty();
         let mut prev_ptr = 0usize;
+        let mut prev_stage: [(usize, bool); 4] = [(0, false); 4];
         for n in range {
             let Some(d) = detail.draws.get(n as usize) else {
                 no_depth_ops = false;
                 continue;
             };
+            let ptr = std::sync::Arc::as_ptr(d) as usize;
+            if ptr == prev_ptr {
+                continue;
+            }
+            prev_ptr = ptr;
             is_indirect |= d.args.is_indirect();
             has_cap |= d.capture.is_some();
             has_store_split |= d.raster.discard;
             no_depth_ops &= !d.depth_stencil.depth_test
                 && !d.depth_stencil.depth_write
                 && !d.depth_stencil.stencil_test;
-            let ptr = std::sync::Arc::as_ptr(d) as usize;
-            if ptr == prev_ptr {
-                continue;
-            }
-            prev_ptr = ptr;
             if f.writes_memory {
                 continue;
             }
             let stages = [
-                Some((&d.program.vertex, true)),
-                d.program.fragment.as_ref().map(|k| (k, false)),
-                d.program.task.as_ref().map(|k| (k, false)),
-                d.program.mesh.as_ref().map(|k| (k, false)),
+                (Some(&d.program.vertex), true),
+                (d.program.fragment.as_ref(), false),
+                (d.program.task.as_ref(), false),
+                (d.program.mesh.as_ref(), false),
             ];
-            for (k, vertex) in stages.into_iter().flatten() {
-                if k.is_empty() {
+            for (si, (key, vertex)) in stages.into_iter().enumerate() {
+                let Some(k) = key.filter(|k| !k.is_empty()) else {
                     continue;
-                }
+                };
                 let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
-                if stage_wm(k, kptr, vertex) {
+                let wm = if prev_stage[si].0 == kptr {
+                    prev_stage[si].1
+                } else {
+                    let wm = stage_wm(k, kptr, vertex);
+                    prev_stage[si] = (kptr, wm);
+                    wm
+                };
+                if wm {
                     f.writes_memory = true;
                     break;
                 }

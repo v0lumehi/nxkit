@@ -5,14 +5,15 @@ use super::*;
 
 #[test]
 fn split_chunks_caps_lead_passes_with_mega_passes_and_fits_ring() {
-    // 60 tiny passes followed by 2 mega-passes: lead chunk must stay <= 12 passes and chunks cover all passes.
+    // 60 tiny passes followed by 2 mega-passes: lead chunk stays <= LEAD_MAX_PASSES (36) and chunks fit `threads`.
     let mut weights = vec![24u32; 60];
     weights.extend([900, 900]);
     let threads = 6;
     let max_buffers = threads + 3;
     let (ends, stream) = split_chunks(&weights, threads, max_buffers, true);
     assert!(stream);
-    assert!(ends[0] <= 12, "lead chunk was {} passes", ends[0]);
+    assert!(ends[0] <= 36, "lead chunk was {} passes", ends[0]);
+    assert!(ends.len() <= threads);
     assert!(ends.len() < max_buffers);
     assert_eq!(ends.last().copied(), Some(weights.len()));
     assert!(ends.windows(2).all(|w| w[0] < w[1]));
@@ -23,7 +24,7 @@ fn split_chunks_snaps_away_from_compute_runs() {
     use super::chunks::split_chunks_with_kinds;
     use nxkit_nvn::passes::PassKind;
 
-    // Tail cuts must not split the middle of consecutive compute runs, while using full worker count.
+    // Tail cuts must not split the middle of consecutive compute runs.
     let mut kinds = Vec::new();
     let mut weights = Vec::new();
     for i in 0..28usize {
@@ -37,8 +38,8 @@ fn split_chunks_snaps_away_from_compute_runs() {
     }
     let (ends, stream) = split_chunks_with_kinds(&weights, &kinds, 6, 9, true);
     assert!(stream);
-    assert!(ends[0] <= 12);
-    assert!(ends.len() >= 5, "expected full worker tail split: {ends:?}");
+    assert!(ends[0] <= 36);
+    assert!(ends.len() >= 4, "expected full 1-wave split: {ends:?}");
     for &e in &ends[..ends.len() - 1] {
         assert!(
             !(kinds[e - 1] == PassKind::Compute && kinds[e] == PassKind::Compute),
@@ -53,17 +54,17 @@ fn a_lead_chunk_takes_a_small_prefix_of_the_weight_and_the_chunks_keep_their_end
     let mut ends = jobs::split(&weights, 4);
     assert_eq!(ends, vec![10, 20, 30, 40]);
     assert!(lead_chunk(&weights, &mut ends, 8));
-    // total = 400 -> div_ceil(16) = 25, first 3 passes accumulate 30.
-    assert_eq!(ends, vec![3, 10, 20, 30, 40]);
+    // total = 400 -> div_ceil(6) = 67, first 7 passes accumulate 70.
+    assert_eq!(ends, vec![7, 10, 20, 30, 40]);
 }
 
 #[test]
 fn mega_pass_after_min_prefix_stays_out_of_lead_chunk() {
-    let weights = vec![10, 10, 200, 100, 100, 100, 100, 100];
+    let weights = vec![10, 10, 500, 100, 100, 100, 100, 100];
     let mut ends = jobs::split(&weights, 2);
-    assert_eq!(ends, vec![4, 8]);
+    assert_eq!(ends, vec![3, 8]);
     assert!(lead_chunk(&weights, &mut ends, 8));
-    assert_eq!(ends, vec![2, 4, 8]);
+    assert_eq!(ends, vec![2, 3, 8]);
 }
 
 #[test]
@@ -98,7 +99,7 @@ fn lead_chunk_fits_alongside_full_worker_split_and_upload_buffer() {
     let mut ends = jobs::split(&weights, threads);
     assert_eq!(ends.len(), threads);
     assert!(lead_chunk(&weights, &mut ends, max_buffers));
-    assert_eq!(ends.len(), threads + 1);
+    assert!(ends.len() >= threads && ends.len() <= threads + 1);
     assert!(ends.len() < max_buffers);
 }
 

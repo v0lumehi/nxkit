@@ -209,6 +209,83 @@ impl CopyBack {
         }
     }
 
+    /// Evaluates copy-back eligibility for all non-memoryless attachment uses under a single cache lock.
+    pub(crate) fn collect_candidates(
+        &self,
+        uses: &crate::fastmap::FastMap<TexId, crate::textures::Use>,
+        view: &dyn crate::snapshot::EncodeView,
+    ) -> FastSet<TexId> {
+        let mut out = FastSet::default();
+        if !enabled() {
+            return out;
+        }
+        let diag_cb = crate::diag("copyback");
+        let pool_gen = self.pool_gen;
+        let mut misses: Vec<(TexId, TextureRecord)> = Vec::new();
+        let mut notes: Vec<(TexId, TextureRecord, Why, Option<u32>)> = Vec::new();
+        {
+            let mut cache = self.why_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if cache.0 != pool_gen || cache.1.len() > 8192 {
+                cache.1.clear();
+                cache.0 = pool_gen;
+            }
+            for (&id, u) in uses {
+                if !u.attachment || u.memoryless {
+                    continue;
+                }
+                let Ok(rec) = view.record(id) else {
+                    continue;
+                };
+                if rec.frame_local {
+                    if diag_cb {
+                        notes.push((id, *rec, Why::FrameLocal, None));
+                    }
+                    continue;
+                }
+                let key = (
+                    id,
+                    rec.address.get(),
+                    rec.end(),
+                    rec.desc.format,
+                    rec.desc.flags,
+                    rec.frame_local,
+                );
+                if let Some(&(why, flags)) = cache.1.get(&key) {
+                    if diag_cb {
+                        notes.push((id, *rec, why, flags));
+                    }
+                    if why == Why::Copied && flags.is_some() {
+                        out.insert(id);
+                    }
+                } else {
+                    misses.push((id, *rec));
+                }
+            }
+            for (id, rec) in misses {
+                let key = (
+                    id,
+                    rec.address.get(),
+                    rec.end(),
+                    rec.desc.format,
+                    rec.desc.flags,
+                    rec.frame_local,
+                );
+                let (why, flags) = self.why_uncached(id, &rec);
+                cache.1.insert(key, (why, flags));
+                if diag_cb {
+                    notes.push((id, rec, why, flags));
+                }
+                if why == Why::Copied && flags.is_some() {
+                    out.insert(id);
+                }
+            }
+        }
+        for (id, rec, why, flags) in notes {
+            self.note(id, &rec, why, flags);
+        }
+        out
+    }
+
     /// The pool flags of a texture that is copied back after a frame wrote it, or `None` when it is not copied back
     /// (see `why` and the rules in the module comment).
     pub(crate) fn candidate(&self, id: TexId, rec: &TextureRecord) -> Option<u32> {

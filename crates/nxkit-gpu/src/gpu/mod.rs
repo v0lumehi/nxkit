@@ -287,6 +287,8 @@ pub struct Gpu {
     passmerge_writes: [FastMap<String, bool>; 2],
     /// Reusable scratch collections for [`Gpu::fit_handles`].
     fit_scratch: handles::fit::FitScratch,
+    /// Persistent `pool_ids` format-view cache keyed by `(desc_epoch, pool_ids.len())`.
+    format_view_cache: format_views::FormatViewCache,
 }
 
 impl Gpu {
@@ -369,6 +371,7 @@ impl Gpu {
             frag_mem_cache: fragmem::FragMemCache::default(),
             passmerge_writes: Default::default(),
             fit_scratch: Default::default(),
+            format_view_cache: Default::default(),
         })
     }
 

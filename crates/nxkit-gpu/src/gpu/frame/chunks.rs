@@ -41,13 +41,13 @@ pub(super) fn stream_enabled() -> bool {
 }
 
 /// The share of the weight of a frame that its lead chunk takes at least: one in this many.
-pub(super) const LEAD_SHARE: u64 = 16;
+pub(super) const LEAD_SHARE: u64 = 6;
 
 /// Minimum passes guaranteed in the lead chunk before mega-pass capping triggers.
 const LEAD_MIN_PASSES: usize = 1;
 
 /// Maximum passes allowed in the streamed lead chunk so GPU work keeps busy across chunk commit.
-const LEAD_MAX_PASSES: usize = 12;
+const LEAD_MAX_PASSES: usize = 36;
 
 /// The frames with fewer passes than this are not streamed: their encode is short.
 pub(super) const STREAM_MIN_PASSES: usize = 8;
@@ -118,7 +118,7 @@ pub(super) fn split_chunks_with_kinds(
             }
         }
         if lead > 0 && lead < weights.len() {
-            let tail_parts = parts.min(max_buffers.saturating_sub(2)).max(1);
+            let tail_parts = parts.saturating_sub(1).min(max_buffers.saturating_sub(2)).max(1);
             let mut ends = Vec::with_capacity(1 + tail_parts);
             ends.push(lead);
             for e in jobs::split(&weights[lead..], tail_parts) {

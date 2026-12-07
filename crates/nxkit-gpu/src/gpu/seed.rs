@@ -119,7 +119,14 @@ impl Gpu {
             u.shader_img_write |= image_uses.written.contains(id);
             u.format_view |= image_uses.format_view.contains(id);
         }
-        super::format_views::mark_format_views(plan, snapshot, detail, &self.store, &mut uses);
+        super::format_views::mark_format_views(
+            plan,
+            snapshot,
+            detail,
+            &self.store,
+            &mut self.format_view_cache,
+            &mut uses,
+        );
         self.pin_copyback_targets(plan, snapshot, &mut uses);
         let ords = crate::ordinal::ordinals(frame);
         crate::kpass::mark_target_uses(

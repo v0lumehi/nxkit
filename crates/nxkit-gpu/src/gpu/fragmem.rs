@@ -258,7 +258,7 @@ pub(super) fn pass_frag_mem_barriers(
         return out;
     }
     cache.by_ptr.clear();
-    let mut writer_ptrs: Vec<usize> = Vec::new();
+    let mut writer_ptrs: crate::fastmap::FastSet<usize> = crate::fastmap::FastSet::default();
     let has_frag_keys = !detail.frag_keys.is_empty();
     if has_frag_keys {
         let mut prev = 0usize;
@@ -268,10 +268,8 @@ pub(super) fn pass_frag_mem_barriers(
                 continue;
             }
             prev = kptr;
-            if stage_meta(cache, programs, k, kptr, false).writes_memory
-                && !writer_ptrs.contains(&kptr)
-            {
-                writer_ptrs.push(kptr);
+            if stage_meta(cache, programs, k, kptr, false).writes_memory {
+                writer_ptrs.insert(kptr);
             }
         }
         if writer_ptrs.is_empty() {
@@ -290,6 +288,7 @@ pub(super) fn pass_frag_mem_barriers(
     }
 
     let mut prev_fs: (usize, StageMeta) = (0, StageMeta::default());
+    let mut prev_non_writer = 0usize;
     let mut writes: Vec<FragWrite> = Vec::new();
     let mut conservative_from: Option<usize> = None;
     let mut seen_draws = [(0usize, usize::MAX); 256];
@@ -317,18 +316,24 @@ pub(super) fn pass_frag_mem_barriers(
         };
         let mut prev_ptr = 0usize;
         for d in draws {
-            let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty()) else {
-                continue;
-            };
-            let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
-            if has_frag_keys && !writer_ptrs.contains(&kptr) {
-                continue;
-            }
             let dptr = std::sync::Arc::as_ptr(d) as usize;
             if dptr == prev_ptr {
                 continue;
             }
             prev_ptr = dptr;
+            let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty()) else {
+                continue;
+            };
+            let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+            if has_frag_keys {
+                if kptr == prev_non_writer {
+                    continue;
+                }
+                if !writer_ptrs.contains(&kptr) {
+                    prev_non_writer = kptr;
+                    continue;
+                }
+            }
             let dslot = dptr.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
             if seen_draws[dslot] == (dptr, pi) {
                 continue;
@@ -782,6 +787,88 @@ mod tests {
         });
         assert_eq!(
             pass_frag_mem_barriers(&mut cache, &progs, &frame, &plan, &slow, &ords, &merge),
+            vec![false, true]
+        );
+    }
+
+    #[test]
+    fn mixed_writer_and_repeated_non_writer_draws_track_exact_barriers() {
+        let Ok(ctx) = Context::system_default() else {
+            return;
+        };
+        let progs = Programs::new(&ctx, std::path::PathBuf::from("/nonexistent"));
+        let k_clean: Arc<str> = Arc::from("clean_fs");
+        let k_write: Arc<str> = Arc::from("write_fs");
+        let mut cache = FragMemCache::default();
+        cache.by_key[0].insert(
+            k_clean.to_string(),
+            StageMeta {
+                writes_memory: false,
+                ..Default::default()
+            },
+        );
+        cache.by_key[0].insert(
+            k_write.to_string(),
+            StageMeta {
+                writes_memory: true,
+                rw_sbuf_mask: 1,
+                ..Default::default()
+            },
+        );
+        let mut rec = CmdStream::new();
+        let empty = rec.push_list(&[]);
+        for _ in 0..4 {
+            rec.cmds.push(Cmd::Draw {
+                state: DrawState::default(),
+                reads: empty,
+            });
+        }
+        rec.cmds.push(Cmd::BufferCopy);
+        let mut frame = Frame::default();
+        frame.append(&rec);
+        let plan = PassPlan::from_parts(
+            vec![
+                Pass::from_parts(PassKind::Render, Boundary::Start, 0..4, 0..0, 0..0, 0..0),
+                Pass::from_parts(PassKind::Copy, Boundary::Foreign, 4..5, 0..0, 0..0, 0..0),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+        );
+        let ords = ordinals(&frame);
+        let merge = PassMerge::identity(plan.passes.len());
+
+        let mut d_clean1 = empty_draw();
+        d_clean1.program.fragment = Some(Arc::clone(&k_clean));
+        let mut d_clean2 = empty_draw();
+        d_clean2.program.fragment = Some(Arc::clone(&k_clean));
+        d_clean2.raster.depth_clamp = true;
+        let mut d_write = empty_draw();
+        d_write.program.fragment = Some(Arc::clone(&k_write));
+        d_write.sbufs.push(UboDetail {
+            stage: Stage::Fragment,
+            slot: 0,
+            address: 0x8000,
+            size: 0x100,
+            snapshot: None,
+        });
+
+        let arc_clean1 = Arc::new(d_clean1);
+        let mut detail = FrameDetail::default();
+        detail.push_draw(Arc::clone(&arc_clean1));
+        detail.push_draw(arc_clean1); // adjacent repeated Arc<DrawDetail>
+        detail.push_draw(Arc::new(d_clean2)); // distinct draw sharing non-writer kptr
+        detail.push_draw(Arc::new(d_write));
+        detail.copies.push(crate::detail::CopyDetail {
+            kind: CopyKind::BufferToBuffer,
+            src_addr: 0x8040,
+            dst_addr: 0xa000,
+            bytes: 32,
+            ..Default::default()
+        });
+        assert_eq!(
+            pass_frag_mem_barriers(&mut cache, &progs, &frame, &plan, &detail, &ords, &merge),
             vec![false, true]
         );
     }

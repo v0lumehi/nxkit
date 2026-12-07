@@ -306,12 +306,26 @@ impl Gpu {
             u.attachment = true;
             self.store.clear_shader_img_write(out_id);
         }
-        super::format_views::mark_format_views(plan, view, detail, &self.store, uses);
+        let t_fmtv = hitch.then(Instant::now);
+        super::format_views::mark_format_views(
+            plan,
+            view,
+            detail,
+            &self.store,
+            &mut self.format_view_cache,
+            uses,
+        );
+        let fmtv_ns = t_fmtv.map_or(0, |t| nanos(t, Instant::now()));
+        let t_cb = hitch.then(Instant::now);
         self.copyback.note_presented(frame);
         // A render target that is copied back stays at the native size: the copy-back needs the guest layout. The
         // other attachments of its passes stay at the native size too, since a pass renders at one scale.
         self.pin_copyback_targets(plan, view, uses);
+        let cb_ns = t_cb.map_or(0, |t| nanos(t, Instant::now()));
+        let t_kp = hitch.then(Instant::now);
         self.mark_kpass_targets(frame, plan, detail, ords, view, scale, uses);
+        let kp_ns = t_kp.map_or(0, |t| nanos(t, Instant::now()));
+        let t_scale = hitch.then(Instant::now);
         if scale > 1.0 {
             let mut presented = Vec::new();
             for c in &frame.cmds {
@@ -378,6 +392,8 @@ impl Gpu {
                 }
             }
         }
+        let scale_ns = t_scale.map_or(0, |t| nanos(t, Instant::now()));
+        let t_ensure = hitch.then(Instant::now);
         for (id, u) in uses.iter() {
             self.store.note(*id, *u);
         }
@@ -396,6 +412,17 @@ impl Gpu {
                 },
                 Err(e) => stats.skip(crate::tex_skip(format_args!("use {id:?}: {e:?}"))),
             }
+        }
+        let ensure_ns = t_ensure.map_or(0, |t| nanos(t, Instant::now()));
+        if hitch {
+            eprintln!(
+                "DIAG hitch uses: fmtv {:.2} ms, cb {:.2} ms, kp {:.2} ms, scale {:.2} ms, ensure {:.2} ms",
+                fmtv_ns as f64 / 1e6,
+                cb_ns as f64 / 1e6,
+                kp_ns as f64 / 1e6,
+                scale_ns as f64 / 1e6,
+                ensure_ns as f64 / 1e6,
+            );
         }
         mark(t0, "uses+ensure");
         let t_resolve = Instant::now();

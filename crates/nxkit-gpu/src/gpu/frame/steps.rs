@@ -154,17 +154,7 @@ impl Gpu {
         uses: &mut FastMap<TexId, Use>,
     ) {
         if crate::copyback::enabled() {
-            let cand: FastSet<TexId> = uses
-                .iter()
-                .filter(|(id, u)| {
-                    u.attachment
-                        && !u.memoryless
-                        && view
-                            .record(**id)
-                            .is_ok_and(|rec| self.copyback.candidate(**id, rec).is_some())
-                })
-                .map(|(id, _)| *id)
-                .collect();
+            let cand = self.copyback.collect_candidates(uses, view);
             if !cand.is_empty() {
                 let mut co: FastSet<TexId> = FastSet::default();
                 for p in plan.passes.iter().filter(|p| p.kind == PassKind::Render) {

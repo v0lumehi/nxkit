@@ -299,6 +299,7 @@ fn build_with(s: &Structured, ctx: &Context<'_>, opt: &Options, ints: &[u32]) ->
     }
     if let Some(msl) = fetch {
         let msl = super::frag_fp16::try_lower_frag_fp16(&msl).unwrap_or(msl);
+        let msl = super::half_tex::try_narrow_half_textures(&msl).unwrap_or(msl);
         libraries.push(Library {
             suffix: "_bf".into(),
             msl,

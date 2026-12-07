@@ -385,7 +385,7 @@ impl TextureStore {
         let id = rec.id;
         let flags = self.flags.get(&id).copied().unwrap_or(0);
         let mut is_native = scale != 1.0 && (flags & FLAG_NATIVE) != 0;
-        if scale != 1.0 && !is_native {
+        if scale != 1.0 && !is_native && (rec.residency == Residency::GuestNewer || u.attachment) {
             let h = self.heat.entry(id).or_default();
             h.writes += u32::from(rec.residency == Residency::GuestNewer);
             h.renders += u32::from(u.attachment);

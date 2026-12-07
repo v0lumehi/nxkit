@@ -248,6 +248,8 @@ pub(crate) struct Walker {
     prewalked: FastMap<u64, prewalk::PreWalked>,
     /// Cached speculative piece walks per held queue, consumed by [`Walker::submit_range`] in order.
     prewalked_pieces: FastMap<u64, std::collections::VecDeque<prewalk::PrePiece>>,
+    /// Cached speculative sequence of mixed submit/piece ops per held queue (`Walker::prewalk_ops`).
+    prewalked_ops: FastMap<u64, std::collections::VecDeque<prewalk::PreOpEntry>>,
     pw_stats: PreWalkStats,
     has_snapshots: std::cell::Cell<bool>,
 }
@@ -290,6 +292,7 @@ impl Walker {
             prewalk_ubos: std::cell::RefCell::new(Vec::new()),
             prewalked: FastMap::default(),
             prewalked_pieces: FastMap::default(),
+            prewalked_ops: FastMap::default(),
             pw_stats: PreWalkStats::default(),
             has_snapshots: std::cell::Cell::new(false),
         }
@@ -298,12 +301,15 @@ impl Walker {
     #[cfg(test)]
     pub(crate) fn has_prewalked(&self, queue: u64) -> bool {
         self.prewalked.contains_key(&queue)
+            || self.prewalked_pieces.contains_key(&queue)
+            || self.prewalked_ops.contains_key(&queue)
     }
 
     pub(crate) fn program_set(&mut self, program: u64, keys: &[StageKey]) {
         self.prog_epoch = self.prog_epoch.wrapping_add(1);
         self.prewalked.clear();
         self.prewalked_pieces.clear();
+        self.prewalked_ops.clear();
         self.programs.set(program, keys);
     }
 
@@ -311,6 +317,7 @@ impl Walker {
         self.prog_epoch = self.prog_epoch.wrapping_add(1);
         self.prewalked.clear();
         self.prewalked_pieces.clear();
+        self.prewalked_ops.clear();
         self.programs.release(program);
     }
 
@@ -449,6 +456,7 @@ impl Walker {
         self.frame_snaps.get_mut().clear();
         self.prewalked.clear();
         self.prewalked_pieces.clear();
+        self.prewalked_ops.clear();
         let s = std::mem::take(&mut self.pw_stats);
         if crate::diag("hitch") && (s.hits + s.misses + s.aborts + s.invalidations) > 0 {
             eprintln!(

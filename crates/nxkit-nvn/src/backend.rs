@@ -58,6 +58,29 @@ impl std::error::Error for BackendError {}
 /// The result type of the backend.
 pub type BackendResult<T> = std::result::Result<T, BackendError>;
 
+/// A held queue operation staged for background speculative walking ([`Backend::prewalk_ops_owned`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrewalkOp {
+    /// A full submit of command handles with the queue origin captured at submit time.
+    Submit {
+        /// Command buffer handles in submit order.
+        handles: Vec<CommandHandle>,
+        /// Queue `origin_lower_left` captured at submit time.
+        origin: bool,
+    },
+    /// A split recording piece with its `[start, stop)` paths and queue origin.
+    Piece {
+        /// Recording handle containing the piece.
+        handle: CommandHandle,
+        /// Start path inside the recording.
+        start: Vec<u64>,
+        /// Optional stop path where the piece halts.
+        stop: Option<Vec<u64>>,
+        /// Queue `origin_lower_left` captured at submit time.
+        origin: bool,
+    },
+}
+
 /// What a flush needs besides the frame: the textures and the descriptor pools. The backend reads the descriptors to
 /// resolve texture handles. It applies what the GPU wrote to the table ([`ResourceTable::gpu_wrote`] and
 /// [`ResourceTable::synced`]).
@@ -371,6 +394,15 @@ pub trait Backend: Send + Sync {
         _queue: u64,
         _pieces: Vec<(CommandHandle, Vec<u64>, Option<Vec<u64>>)>,
         _origin_lower_left: bool,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        None
+    }
+
+    /// Speculatively walks a sequence of held submit/piece operations for `queue` on a background thread.
+    fn prewalk_ops_owned(
+        &self,
+        _queue: u64,
+        _ops: Vec<PrewalkOp>,
     ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
         None
     }

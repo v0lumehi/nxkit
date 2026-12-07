@@ -214,6 +214,29 @@ impl Backend for GpuBackend {
         }))
     }
 
+    fn prewalk_ops_owned(
+        &self,
+        queue: u64,
+        ops: Vec<nxkit_nvn::backend::PrewalkOp>,
+    ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
+        let device = self.device_lower_left.load(Ordering::Acquire);
+        let epoch = self.prewalk_epoch.snapshot(queue);
+        let walker = Arc::clone(&self.walker);
+        let guest = self.guest.clone();
+        let prewalk_epoch = Arc::clone(&self.prewalk_epoch);
+        Some(Box::new(move || {
+            if !prewalk_epoch.matches(queue, epoch) {
+                return;
+            }
+            let mut w = locked(&*walker);
+            if !prewalk_epoch.matches(queue, epoch) {
+                return;
+            }
+            w.device_origin(device);
+            w.prewalk_ops(&mut GuestView(guest), queue, &ops);
+        }))
+    }
+
     fn flush_frame(
         &self,
         frame: &Frame,

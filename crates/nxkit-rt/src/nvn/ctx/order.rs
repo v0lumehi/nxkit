@@ -218,14 +218,8 @@ impl Gpu {
                 });
             };
             match target {
-                PreTarget::Whole {
-                    handles: pre_handles,
-                    origin: pre_origin,
-                } => {
-                    if let Some(bg) =
-                        self.backend
-                            .prewalk_owned(queue, pre_handles.clone(), pre_origin)
-                    {
+                PreTarget::Ops { ops, pre_handles } => {
+                    if let Some(bg) = self.backend.prewalk_ops_owned(queue, ops.clone()) {
                         self.prewalk_worker.spawn_bg_for(
                             queue,
                             Box::new(move || {
@@ -237,39 +231,73 @@ impl Gpu {
                         );
                         drop(front);
                         spawn_predecode(pre_handles);
-                    } else {
-                        let _ = crate::nvn::frametime::sub(7, || {
-                            front.predecode_on(queue as usize, &pre_handles)
-                        });
-                        drop(front);
-                        if let Some(deferred) =
-                            self.backend.prewalk(queue, &pre_handles, pre_origin)
-                        {
-                            deferred();
+                    } else if let Some(first) = ops.into_iter().next() {
+                        match first {
+                            nxkit_nvn::backend::PrewalkOp::Submit {
+                                handles: first_handles,
+                                origin: first_origin,
+                            } => {
+                                if let Some(bg) = self.backend.prewalk_owned(
+                                    queue,
+                                    first_handles.clone(),
+                                    first_origin,
+                                ) {
+                                    self.prewalk_worker.spawn_bg_for(
+                                        queue,
+                                        Box::new(move || {
+                                            if let Some(q) = qos {
+                                                nxkit_hos::sys::set_current_qos(q);
+                                            }
+                                            bg();
+                                        }),
+                                    );
+                                    drop(front);
+                                    spawn_predecode(first_handles);
+                                } else {
+                                    let _ = crate::nvn::frametime::sub(7, || {
+                                        front.predecode_on(queue as usize, &first_handles)
+                                    });
+                                    drop(front);
+                                    if let Some(deferred) = self.backend.prewalk(
+                                        queue,
+                                        &first_handles,
+                                        first_origin,
+                                    ) {
+                                        deferred();
+                                    }
+                                }
+                            }
+                            nxkit_nvn::backend::PrewalkOp::Piece {
+                                handle,
+                                start,
+                                stop,
+                                origin: first_origin,
+                            } => {
+                                let legacy_handles = if start == [handle.0] {
+                                    vec![handle]
+                                } else {
+                                    Vec::new()
+                                };
+                                if let Some(bg) = self.backend.prewalk_pieces_owned(
+                                    queue,
+                                    vec![(handle, start, stop)],
+                                    first_origin,
+                                ) {
+                                    self.prewalk_worker.spawn_bg_for(
+                                        queue,
+                                        Box::new(move || {
+                                            if let Some(q) = qos {
+                                                nxkit_hos::sys::set_current_qos(q);
+                                            }
+                                            bg();
+                                        }),
+                                    );
+                                }
+                                drop(front);
+                                spawn_predecode(legacy_handles);
+                            }
                         }
                     }
-                }
-                PreTarget::Pieces {
-                    pieces,
-                    pre_handles,
-                    origin: pre_origin,
-                } => {
-                    if let Some(bg) = self
-                        .backend
-                        .prewalk_pieces_owned(queue, pieces, pre_origin)
-                    {
-                        self.prewalk_worker.spawn_bg_for(
-                            queue,
-                            Box::new(move || {
-                                if let Some(q) = qos {
-                                    nxkit_hos::sys::set_current_qos(q);
-                                }
-                                bg();
-                            }),
-                        );
-                    }
-                    drop(front);
-                    spawn_predecode(pre_handles);
                 }
             }
         }
@@ -650,62 +678,53 @@ impl Gpu {
 }
 
 enum PreTarget {
-    Whole {
-        handles: Vec<CommandHandle>,
-        origin: bool,
-    },
-    Pieces {
-        pieces: Vec<(CommandHandle, Vec<u64>, Option<Vec<u64>>)>,
+    Ops {
+        ops: Vec<nxkit_nvn::backend::PrewalkOp>,
         pre_handles: Vec<CommandHandle>,
-        origin: bool,
     },
 }
 
-/// Selects the next held work on `queue` to speculatively prewalk/predecode, skipping leading sync ops and stopping
-/// at any boundary after the first submit or contiguous run of pieces.
+/// Collects all held submit and split-piece ops on `queue` in FIFO order, skipping sync ops.
 fn pick_pretarget(gate: &Gate, queue: u64) -> Option<PreTarget> {
-    let mut iter = gate
-        .held
-        .iter()
-        .filter(|h| h.queue == queue)
-        .skip_while(|h| matches!(h.op, Op::Fence { .. } | Op::Wait { .. }))
-        .peekable();
-    match &iter.peek()?.op {
-        Op::Submit { handles, origin } => Some(PreTarget::Whole {
-            handles: handles.clone(),
-            origin: *origin,
-        }),
-        Op::Piece { .. } => {
-            let mut origin = false;
-            let mut pieces = Vec::new();
-            let mut pre_handles = Vec::new();
-            for (i, h) in iter.enumerate() {
-                let Op::Piece {
-                    handle,
-                    start,
-                    stop,
-                    origin: orig,
-                    ..
-                } = &h.op
-                else {
-                    break;
-                };
-                if i == 0 {
-                    origin = *orig;
-                }
-                if *start == [handle.0] {
-                    pre_handles.push(*handle);
-                }
-                pieces.push((*handle, start.clone(), stop.clone()));
-            }
-            Some(PreTarget::Pieces {
-                pieces,
-                pre_handles,
-                origin,
-            })
+    let mut ops = Vec::new();
+    let mut pre_handles = Vec::new();
+    let mut push_pre = |h: CommandHandle| {
+        if !pre_handles.contains(&h) {
+            pre_handles.push(h);
         }
-        Op::Fence { .. } | Op::Wait { .. } => None,
+    };
+    for h in gate.held.iter().filter(|h| h.queue == queue) {
+        match &h.op {
+            Op::Submit { handles, origin } => {
+                for &ch in handles {
+                    push_pre(ch);
+                }
+                ops.push(nxkit_nvn::backend::PrewalkOp::Submit {
+                    handles: handles.clone(),
+                    origin: *origin,
+                });
+            }
+            Op::Piece {
+                handle,
+                start,
+                stop,
+                origin,
+                ..
+            } => {
+                if *start == [handle.0] {
+                    push_pre(*handle);
+                }
+                ops.push(nxkit_nvn::backend::PrewalkOp::Piece {
+                    handle: *handle,
+                    start: start.clone(),
+                    stop: stop.clone(),
+                    origin: *origin,
+                });
+            }
+            Op::Fence { .. } | Op::Wait { .. } => {}
+        }
     }
+    (!ops.is_empty()).then_some(PreTarget::Ops { ops, pre_handles })
 }
 
 #[cfg(test)]
@@ -723,7 +742,9 @@ mod tests {
     }
 
     #[test]
-    fn pick_pretarget_skips_leading_syncs_and_ignores_trailing_ops() {
+    fn pick_pretarget_skips_syncs_and_collects_all_queue_ops_in_order() {
+        use nxkit_nvn::backend::PrewalkOp;
+
         let mut gate = Gate::new(true);
         gate.push(1, Op::Wait { sync: 1 });
         gate.push(
@@ -733,43 +754,60 @@ mod tests {
                 origin: false,
             },
         );
+        gate.push(1, Op::Fence { sync: 2 });
+        gate.push(1, piece_op(0x300, vec![0x300], Some(vec![0x340])));
+        gate.push(1, piece_op(0x300, vec![0x340], None));
         gate.push(
             1,
             Op::Submit {
-                handles: vec![CommandHandle(0x200)],
+                handles: vec![CommandHandle(0x200), CommandHandle(0x100)],
                 origin: true,
             },
         );
-        match pick_pretarget(&gate, 1) {
-            Some(PreTarget::Whole { handles, origin }) => {
-                assert_eq!(handles, vec![CommandHandle(0x100)]);
-                assert!(!origin);
-            }
-            _ => panic!("expected Whole target"),
-        }
-
-        let mut gate2 = Gate::new(true);
-        gate2.push(2, Op::Fence { sync: 7 });
-        gate2.push(2, piece_op(0x300, vec![0x300], Some(vec![0x340])));
-        gate2.push(2, piece_op(0x300, vec![0x340], None));
-        gate2.push(
+        // Ops on another queue are excluded.
+        gate.push(
             2,
             Op::Submit {
-                handles: vec![CommandHandle(0x400)],
+                handles: vec![CommandHandle(0x900)],
                 origin: false,
             },
         );
-        match pick_pretarget(&gate2, 2) {
-            Some(PreTarget::Pieces {
-                pieces,
-                pre_handles,
-                origin,
-            }) => {
-                assert_eq!(pieces.len(), 2);
-                assert_eq!(pre_handles, vec![CommandHandle(0x300)]);
-                assert!(origin);
-            }
-            _ => panic!("expected Pieces target"),
-        }
+
+        let Some(PreTarget::Ops { ops, pre_handles }) = pick_pretarget(&gate, 1) else {
+            panic!("expected Ops target");
+        };
+        assert_eq!(
+            ops,
+            vec![
+                PrewalkOp::Submit {
+                    handles: vec![CommandHandle(0x100)],
+                    origin: false,
+                },
+                PrewalkOp::Piece {
+                    handle: CommandHandle(0x300),
+                    start: vec![0x300],
+                    stop: Some(vec![0x340]),
+                    origin: true,
+                },
+                PrewalkOp::Piece {
+                    handle: CommandHandle(0x300),
+                    start: vec![0x340],
+                    stop: None,
+                    origin: true,
+                },
+                PrewalkOp::Submit {
+                    handles: vec![CommandHandle(0x200), CommandHandle(0x100)],
+                    origin: true,
+                },
+            ]
+        );
+        assert_eq!(
+            pre_handles,
+            vec![
+                CommandHandle(0x100),
+                CommandHandle(0x300),
+                CommandHandle(0x200),
+            ]
+        );
     }
 }

@@ -455,5 +455,131 @@ fn prewalk_pieces_followed_by_submit_range_matches_direct_walk_and_drains() {
     assert_eq!(d_pre.draws, d_dir.draws);
     let mut buf = [0u8; 4];
     mem_pre.read(0x1240, &mut buf).unwrap();
-    assert_eq!(u32::from_le_bytes(buf), 0x1122_3344);
+    assert_eq!(
+        u32::from_le_bytes(buf),
+        0x1122_3344
+    );
+}
+
+#[test]
+fn prewalk_ops_incrementally_reuses_prefix_and_truncates_on_invalidation() {
+    use nxkit_nvn::backend::{PrewalkOp, ShaderKey, StageKey};
+    use nxkit_nvn::ext::DrawKind;
+
+    let map = AddressMap::new(0x1000, 0x2000, 0x1000).unwrap();
+    let mut w_pre = Walker::new(Default::default(), map);
+    let mut w_dir = Walker::new(Default::default(), map);
+    let mut mem_pre = VecMem::new(0x1000, 0x1000);
+    let mut mem_dir = VecMem::new(0x1000, 0x1000);
+    let sk = [StageKey {
+        index: 0,
+        key: Some(ShaderKey([2; 8])),
+        code: 0,
+        code_len: 0,
+    }];
+    w_pre.program_set(0x2000, &sk);
+    w_dir.program_set(0x2000, &sk);
+
+    let prog = Ext::new(ExtCode::Program, 0).u64(0x2000).u32(0b01);
+    let draw = Ext::new(ExtCode::Draw, DrawKind::Arrays as u16)
+        .u32(4)
+        .u32(0)
+        .u32(3);
+    let wait = Ext::new(ExtCode::WaitEvent, 0).u64(0x2800).u64(1);
+
+    // Submits at 0x1000 (Whole), 0x1200 (Piece + Piece), and 0x1400 (Whole tail).
+    write_records(
+        &mut mem_pre,
+        0x1000,
+        &[Record::Ext(prog), Record::Ext(draw), Record::End],
+    );
+    write_records(
+        &mut mem_dir,
+        0x1000,
+        &[Record::Ext(prog), Record::Ext(draw), Record::End],
+    );
+    let split_recs = [
+        Record::Ext(draw),
+        Record::Ext(wait),
+        Record::Ext(draw),
+        Record::End,
+    ];
+    write_records(&mut mem_pre, 0x1200, &split_recs);
+    write_records(&mut mem_dir, 0x1200, &split_recs);
+    write_records(&mut mem_pre, 0x1400, &[Record::Ext(draw), Record::End]);
+    write_records(&mut mem_dir, 0x1400, &[Record::Ext(draw), Record::End]);
+
+    let mut at = Vec::new();
+    nxkit_nvn::decode::queue_marks_at(&mem_pre, 0x1200, &mut at).unwrap();
+    let place = at[0].1.clone();
+
+    let h0 = CommandHandle(0x1000);
+    let h1 = CommandHandle(0x1200);
+    let h2 = CommandHandle(0x1400);
+    let ops_initial = vec![
+        PrewalkOp::Submit {
+            handles: vec![h0],
+            origin: true,
+        },
+        PrewalkOp::Piece {
+            handle: h1,
+            start: vec![0x1200],
+            stop: Some(place.clone()),
+            origin: false,
+        },
+    ];
+    w_pre.prewalk_ops(&mut mem_pre, 1, &ops_initial);
+    assert_eq!(w_pre.prewalked_ops.get(&1).map(|q| q.len()), Some(2));
+    // Mark first entry so we verify prefix reuse preserves it across incremental extension.
+    let first_ptr = std::sync::Arc::as_ptr(&w_pre.prewalked_ops[&1][0].pw.detail.draws[0]);
+
+    let ops_extended = vec![
+        ops_initial[0].clone(),
+        ops_initial[1].clone(),
+        PrewalkOp::Piece {
+            handle: h1,
+            start: place.clone(),
+            stop: None,
+            origin: false,
+        },
+        PrewalkOp::Submit {
+            handles: vec![h2],
+            origin: true,
+        },
+    ];
+    w_pre.prewalk_ops(&mut mem_pre, 1, &ops_extended);
+    assert_eq!(w_pre.prewalked_ops.get(&1).map(|q| q.len()), Some(4));
+    assert_eq!(
+        std::sync::Arc::as_ptr(&w_pre.prewalked_ops[&1][0].pw.detail.draws[0]),
+        first_ptr,
+        "matching prefix entry must be reused"
+    );
+
+    // Invalidating 0x1200..0x1280 drops op 1..3 while keeping op 0 (at 0x1000).
+    w_pre.invalidations().push(0x1200, 0x1280);
+    w_pre.drain_invalidations();
+    assert_eq!(w_pre.prewalked_ops.get(&1).map(|q| q.len()), Some(1));
+
+    // Re-prewalk remaining ops and consume all 4 in order.
+    w_pre.prewalk_ops(&mut mem_pre, 1, &ops_extended);
+    w_pre.queue_origin(1, true);
+    w_pre.submit(&mut mem_pre, 1, &[h0]);
+    w_pre.queue_origin(1, false);
+    w_pre.submit_range(&mut mem_pre, 1, 0x1200, &[0x1200], Some(place.clone()));
+    w_pre.submit_range(&mut mem_pre, 1, 0x1200, &place, None);
+    w_pre.queue_origin(1, true);
+    w_pre.submit(&mut mem_pre, 1, &[h2]);
+    assert_eq!(w_pre.pw_stats.hits, 4);
+    assert_eq!(w_pre.pw_stats.misses, 0);
+    assert!(!w_pre.prewalked_ops.contains_key(&1));
+
+    w_dir.queue_origin(1, true);
+    w_dir.submit(&mut mem_dir, 1, &[h0]);
+    w_dir.queue_origin(1, false);
+    w_dir.submit_range(&mut mem_dir, 1, 0x1200, &[0x1200], Some(place.clone()));
+    w_dir.submit_range(&mut mem_dir, 1, 0x1200, &place, None);
+    w_dir.queue_origin(1, true);
+    w_dir.submit(&mut mem_dir, 1, &[h2]);
+
+    assert_eq!(w_pre.take().draws, w_dir.take().draws);
 }

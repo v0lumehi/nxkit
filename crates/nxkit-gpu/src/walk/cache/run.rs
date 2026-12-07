@@ -56,6 +56,15 @@ impl Walker {
                 .retain(|_, pieces| !pieces.iter().any(|p| p.pw.overlaps_any(&ranges)));
             self.pw_stats.invalidations += (before - self.prewalked_pieces.len()) as u32;
         }
+        if !ranges.is_empty() && !self.prewalked_ops.is_empty() {
+            for entries in self.prewalked_ops.values_mut() {
+                if let Some(first_bad) = entries.iter().position(|e| e.pw.overlaps_any(&ranges)) {
+                    self.pw_stats.invalidations += (entries.len() - first_bad) as u32;
+                    entries.truncate(first_bad);
+                }
+            }
+            self.prewalked_ops.retain(|_, entries| !entries.is_empty());
+        }
         for (start, end) in ranges.drain(..) {
             self.cache.invalidate(start, end);
         }

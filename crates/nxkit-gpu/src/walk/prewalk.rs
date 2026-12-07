@@ -66,6 +66,23 @@ pub(super) struct PrePiece {
     pub(super) pw: PreWalked,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum PreOpKey {
+    Submit(Vec<CommandHandle>),
+    Piece {
+        handle: u64,
+        start: Vec<u64>,
+        stop: Option<Vec<u64>>,
+    },
+}
+
+/// One speculative op in a queue's multi-op prewalk cache (`Walker::prewalk_ops`).
+pub(super) struct PreOpEntry {
+    pub(super) key: PreOpKey,
+    pub(super) queue_origin: bool,
+    pub(super) pw: PreWalked,
+}
+
 impl PreWalked {
     /// True if any sorted disjoint span overlaps any interval in `sorted_ranges`.
     pub(super) fn overlaps_any(&self, sorted_ranges: &[(u64, u64)]) -> bool {
@@ -144,6 +161,52 @@ impl Walker {
         }
     }
 
+    /// Runs one speculative `submit` or `submit_range` body without mutating guest memory or `self.queues`.
+    fn run_prewalk_body<M: GuestMem>(
+        &mut self,
+        mem: &mut M,
+        st: &mut State,
+        handles: Vec<CommandHandle>,
+        device_origin: bool,
+        queue_origin: bool,
+        stop: Option<Vec<u64>>,
+        in_state: State,
+        body: impl FnOnce(&mut Self, &mut M, &mut State),
+    ) -> (PreWalked, bool) {
+        self.snaps.get_mut().clear();
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_origin = std::mem::replace(&mut self.origin_lower_left, device_origin);
+        let records_before = self.counters.records;
+        let saved_bypass = std::mem::replace(&mut self.bypass, true);
+        self.stop = stop;
+        self.at.clear();
+        self.stopped = false;
+        self.prewalking = true;
+        self.prewalk_aborted = false;
+        self.prewalk_needs_snaps.set(false);
+        self.prewalk_spans.clear();
+        self.prewalk_updates.clear();
+        self.prewalk_ubos.borrow_mut().clear();
+        body(self, mem, st);
+        let aborted = self.prewalk_aborted;
+        self.stop = None;
+        self.stopped = false;
+        self.prewalking = false;
+        self.prewalk_aborted = false;
+        self.bypass = saved_bypass;
+        self.origin_lower_left = saved_origin;
+        self.snaps.get_mut().clear();
+        let pw = self.finish_prewalk(
+            handles,
+            queue_origin,
+            in_state,
+            st.clone(),
+            saved_out,
+            records_before,
+        );
+        (pw, aborted)
+    }
+
     /// Speculatively walks `handles` for a held submit on `queue` without mutating guest memory or queue state.
     /// Aborts immediately if a recording mutates memory (`UpdateUniform`) or uses transform feedback.
     pub(crate) fn prewalk<M: GuestMem>(
@@ -158,40 +221,26 @@ impl Walker {
         if self.feedback.active() {
             return;
         }
-        self.snaps.get_mut().clear();
         let in_state = self.queues.get(&queue).cloned().unwrap_or_default();
         let mut st = in_state.clone();
         st.origins[0] = origin_lower_left;
-        let saved_out = std::mem::take(&mut self.out);
-        let saved_origin = std::mem::replace(&mut self.origin_lower_left, origin_lower_left);
-        let records_before = self.counters.records;
-        let saved_bypass = std::mem::replace(&mut self.bypass, true);
-        self.prewalking = true;
-        self.prewalk_aborted = false;
-        self.prewalk_needs_snaps.set(false);
-        self.prewalk_spans.clear();
-        self.prewalk_updates.clear();
-        self.prewalk_ubos.borrow_mut().clear();
-        for h in handles {
-            st.copy_strides = [0; 2];
-            self.walk_top(mem, &mut st, h.0);
-            if self.prewalk_aborted {
-                break;
-            }
-        }
-        let aborted = self.prewalk_aborted;
-        self.prewalking = false;
-        self.prewalk_aborted = false;
-        self.bypass = saved_bypass;
-        self.origin_lower_left = saved_origin;
-        self.snaps.get_mut().clear();
-        let pw = self.finish_prewalk(
+        let (pw, aborted) = self.run_prewalk_body(
+            mem,
+            &mut st,
             handles.to_vec(),
             origin_lower_left,
+            origin_lower_left,
+            None,
             in_state,
-            st,
-            saved_out,
-            records_before,
+            |w, mem, st| {
+                for h in handles {
+                    st.copy_strides = [0; 2];
+                    w.walk_top(mem, st, h.0);
+                    if w.prewalk_aborted {
+                        break;
+                    }
+                }
+            },
         );
         if !aborted {
             self.prewalked.insert(queue, pw);
@@ -214,41 +263,22 @@ impl Walker {
         let mut st = self.queues.get(&queue).cloned().unwrap_or_default();
         let mut out_pieces = std::collections::VecDeque::with_capacity(pieces.len());
         for (handle, start, stop) in pieces {
-            self.snaps.get_mut().clear();
             let in_state = st.clone();
             st.origins[0] = origin_lower_left;
             if *start == [handle.0] {
                 st.copy_strides = [0; 2];
             }
-            let saved_out = std::mem::take(&mut self.out);
-            let saved_origin = std::mem::replace(&mut self.origin_lower_left, origin_lower_left);
-            let records_before = self.counters.records;
-            let saved_bypass = std::mem::replace(&mut self.bypass, true);
-            self.stop = stop.clone();
-            self.at.clear();
-            self.stopped = false;
-            self.prewalking = true;
-            self.prewalk_aborted = false;
-            self.prewalk_needs_snaps.set(false);
-            self.prewalk_spans.clear();
-            self.prewalk_updates.clear();
-            self.prewalk_ubos.borrow_mut().clear();
-            self.resume(mem, &mut st, start, 0);
-            let aborted = self.prewalk_aborted;
-            self.stop = None;
-            self.stopped = false;
-            self.prewalking = false;
-            self.prewalk_aborted = false;
-            self.bypass = saved_bypass;
-            self.origin_lower_left = saved_origin;
-            self.snaps.get_mut().clear();
-            let pw = self.finish_prewalk(
+            let (pw, aborted) = self.run_prewalk_body(
+                mem,
+                &mut st,
                 vec![*handle],
                 origin_lower_left,
+                origin_lower_left,
+                stop.clone(),
                 in_state,
-                st.clone(),
-                saved_out,
-                records_before,
+                |w, mem, st| {
+                    w.resume(mem, st, start, 0);
+                },
             );
             if aborted {
                 self.pw_stats.aborts += 1;
@@ -263,6 +293,148 @@ impl Walker {
         }
         if !out_pieces.is_empty() {
             self.prewalked_pieces.insert(queue, out_pieces);
+        }
+    }
+
+    /// Incrementally prewalks all held `ops` on `queue`, reusing any still-valid prefix from earlier runs.
+    pub(crate) fn prewalk_ops<M: GuestMem>(
+        &mut self,
+        mem: &mut M,
+        queue: u64,
+        ops: &[nxkit_nvn::backend::PrewalkOp],
+    ) {
+        use nxkit_nvn::backend::PrewalkOp;
+
+        self.drain_invalidations();
+        if self.feedback.active() || ops.is_empty() {
+            self.prewalked_ops.remove(&queue);
+            return;
+        }
+        let mut out = self.prewalked_ops.remove(&queue).unwrap_or_default();
+        let base_state = self.queues.get(&queue).cloned().unwrap_or_default();
+        let mut matched = 0usize;
+        for (idx, (entry, op)) in out.iter().zip(ops.iter()).enumerate() {
+            let (key_ok, op_origin) = match (&entry.key, op) {
+                (PreOpKey::Submit(eh), PrewalkOp::Submit { handles, origin }) => {
+                    (eh == handles, *origin)
+                }
+                (
+                    PreOpKey::Piece {
+                        handle: eh,
+                        start: es,
+                        stop: est,
+                    },
+                    PrewalkOp::Piece {
+                        handle,
+                        start,
+                        stop,
+                        origin,
+                    },
+                ) => (*eh == handle.0 && es == start && est == stop, *origin),
+                _ => (false, false),
+            };
+            if !key_ok
+                || entry.queue_origin != op_origin
+                || entry.pw.origin_lower_left != self.origin_lower_left
+                || entry.pw.prog_epoch != self.prog_epoch
+                || entry.pw.updated_epoch != self.updated_epoch
+            {
+                break;
+            }
+            let expected_in = if idx == 0 {
+                let mut s = base_state.clone();
+                s.origins[1] = op_origin;
+                s
+            } else {
+                let mut s = out[idx - 1].pw.out_state.clone();
+                s.origins[1] = op_origin;
+                s
+            };
+            if entry.pw.in_state != expected_in {
+                break;
+            }
+            matched += 1;
+        }
+        out.truncate(matched);
+
+        let mut st = out.back().map_or(base_state, |e| e.pw.out_state.clone());
+        let device_origin = self.origin_lower_left;
+        for op in &ops[matched..] {
+            match op {
+                PrewalkOp::Submit { handles, origin } => {
+                    st.origins[1] = *origin;
+                    let in_state = st.clone();
+                    st.origins[0] = device_origin;
+                    let (pw, aborted) = self.run_prewalk_body(
+                        mem,
+                        &mut st,
+                        handles.clone(),
+                        device_origin,
+                        device_origin,
+                        None,
+                        in_state,
+                        |w, mem, st| {
+                            for h in handles {
+                                st.copy_strides = [0; 2];
+                                w.walk_top(mem, st, h.0);
+                                if w.prewalk_aborted {
+                                    break;
+                                }
+                            }
+                        },
+                    );
+                    if aborted {
+                        self.pw_stats.aborts += 1;
+                        break;
+                    }
+                    out.push_back(PreOpEntry {
+                        key: PreOpKey::Submit(handles.clone()),
+                        queue_origin: *origin,
+                        pw,
+                    });
+                }
+                PrewalkOp::Piece {
+                    handle,
+                    start,
+                    stop,
+                    origin,
+                } => {
+                    st.origins[1] = *origin;
+                    let in_state = st.clone();
+                    st.origins[0] = device_origin;
+                    if *start == [handle.0] {
+                        st.copy_strides = [0; 2];
+                    }
+                    let (pw, aborted) = self.run_prewalk_body(
+                        mem,
+                        &mut st,
+                        vec![*handle],
+                        device_origin,
+                        device_origin,
+                        stop.clone(),
+                        in_state,
+                        |w, mem, st| {
+                            w.resume(mem, st, start, 0);
+                        },
+                    );
+                    if aborted {
+                        self.pw_stats.aborts += 1;
+                        break;
+                    }
+                    out.push_back(PreOpEntry {
+                        key: PreOpKey::Piece {
+                            handle: handle.0,
+                            start: start.clone(),
+                            stop: stop.clone(),
+                        },
+                        queue_origin: *origin,
+                        pw,
+                    });
+                }
+            }
+        }
+        if !out.is_empty() {
+            self.prewalked_ops.insert(queue, out);
         }
     }
 
@@ -289,6 +461,35 @@ impl Walker {
         handles: &[CommandHandle],
         started: Instant,
     ) -> bool {
+        if let Some(front) = self.prewalked_ops.get(&queue).and_then(|q| q.front()) {
+            let matches = matches!(&front.key, PreOpKey::Submit(h) if h.as_slice() == handles);
+            if !matches {
+                self.pw_stats.misses += 1;
+                self.pw_stats.miss_key += 1;
+                self.prewalked_ops.remove(&queue);
+                return false;
+            }
+            let Some(entry) = self
+                .prewalked_ops
+                .get_mut(&queue)
+                .and_then(|q| q.pop_front())
+            else {
+                return false;
+            };
+            if self
+                .prewalked_ops
+                .get(&queue)
+                .is_some_and(std::collections::VecDeque::is_empty)
+            {
+                self.prewalked_ops.remove(&queue);
+            }
+            let applied =
+                self.apply_prewalked_entry(mem, queue, entry.pw, handles.len() as u32, started);
+            if !applied {
+                self.prewalked_ops.remove(&queue);
+            }
+            return applied;
+        }
         let Some(pw) = self.prewalked.remove(&queue) else {
             self.pw_stats.misses += 1;
             self.pw_stats.miss_empty += 1;
@@ -312,6 +513,44 @@ impl Walker {
         stop: Option<&[u64]>,
         started: Instant,
     ) -> bool {
+        if let Some(front) = self.prewalked_ops.get(&queue).and_then(|q| q.front()) {
+            let matches = matches!(
+                &front.key,
+                PreOpKey::Piece { handle: eh, start: es, stop: est }
+                    if *eh == handle && es.as_slice() == start && est.as_deref() == stop
+            );
+            if !matches {
+                self.pw_stats.misses += 1;
+                self.pw_stats.miss_key += 1;
+                self.prewalked_ops.remove(&queue);
+                return false;
+            }
+            let Some(entry) = self
+                .prewalked_ops
+                .get_mut(&queue)
+                .and_then(|q| q.pop_front())
+            else {
+                return false;
+            };
+            if self
+                .prewalked_ops
+                .get(&queue)
+                .is_some_and(std::collections::VecDeque::is_empty)
+            {
+                self.prewalked_ops.remove(&queue);
+            }
+            let applied = self.apply_prewalked_entry(
+                mem,
+                queue,
+                entry.pw,
+                u32::from(start == [handle]),
+                started,
+            );
+            if !applied {
+                self.prewalked_ops.remove(&queue);
+            }
+            return applied;
+        }
         let Some(front) = self.prewalked_pieces.get(&queue).and_then(|q| q.front()) else {
             self.pw_stats.misses += 1;
             self.pw_stats.miss_empty += 1;

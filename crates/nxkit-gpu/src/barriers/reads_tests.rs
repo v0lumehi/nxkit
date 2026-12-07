@@ -288,6 +288,8 @@ fn render_pass_splits_pre_frag_and_frag_reads_and_ignores_sticky_unbound() {
                 handle: 30,
             },
         ],
+        tex_gen: 0,
+        frag_tex_start: 0,
         samplers: Vec::new(),
         images: Vec::new(),
         dynamic: Default::default(),

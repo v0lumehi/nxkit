@@ -76,9 +76,38 @@ const MESH: usize = 4;
 /// compute.
 const MESH_TEXTURES: usize = 3;
 
+static NEXT_TEX_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub(super) fn next_tex_gen() -> u64 {
+    let mut g = NEXT_TEX_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if g == 0 {
+        g = NEXT_TEX_GEN
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .max(1);
+    }
+    g
+}
+
+/// Generation stamp for vertex/fragment texture bindings on a queue state, ignored in state equality checks.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TexGen(pub(super) u64);
+
+impl Default for TexGen {
+    fn default() -> Self {
+        Self(next_tex_gen())
+    }
+}
+
+impl PartialEq for TexGen {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 /// The state of one queue between its draws.
 #[derive(Clone, PartialEq)]
 pub(super) struct State {
+    tex_gen: TexGen,
     program: [u64; 6],
     vertex_buffer: [(u64, u64); STREAMS],
     ubo: [[(u64, u32); UBOS]; BANKS],
@@ -114,6 +143,7 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            tex_gen: TexGen::default(),
             program: [0; 6],
             vertex_buffer: [(0, 0); STREAMS],
             ubo: [[(0, 0); UBOS]; BANKS],

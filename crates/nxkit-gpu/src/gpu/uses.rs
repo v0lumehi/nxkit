@@ -33,6 +33,8 @@ pub(super) fn ensure_tex_gen(
 pub(super) struct DeclViewsData {
     pub(super) pairs: Box<[(u32, nxkit_metal::TextureKind)]>,
     pub(super) by_slot: [Option<nxkit_metal::TextureKind>; 32],
+    pub(super) decl_mask: u64,
+    pub(super) has_high_decl: bool,
     pub(super) has_non_d2: bool,
     pub(super) non_d2_mask: u32,
     pub(super) has_high_non_d2: bool,
@@ -81,10 +83,17 @@ pub(super) fn declared_views(
         })
         .unwrap_or_default();
     let mut by_slot = [None; 32];
+    let mut decl_mask = 0u64;
+    let mut has_high_decl = false;
     let mut has_non_d2 = false;
     let mut non_d2_mask = 0u32;
     let mut has_high_non_d2 = false;
     for &(reg, k) in &pairs {
+        if reg < 64 {
+            decl_mask |= 1u64 << reg;
+        } else {
+            has_high_decl = true;
+        }
         if let Some(slot) = by_slot.get_mut(reg as usize) {
             *slot = Some(k);
         }
@@ -100,6 +109,8 @@ pub(super) fn declared_views(
     let v = Arc::new(DeclViewsData {
         pairs,
         by_slot,
+        decl_mask,
+        has_high_decl,
         has_non_d2,
         non_d2_mask,
         has_high_non_d2,
@@ -499,6 +510,7 @@ impl Gpu {
                         detail,
                         ords,
                         textures,
+                        &handles.map,
                         view,
                         &pass_images,
                         reads_pool,
@@ -565,6 +577,7 @@ impl Gpu {
         detail: &FrameDetail,
         ords: &[crate::ordinal::Ordinal],
         textures: &FastMap<TexId, Res>,
+        handles: &FastMap<u64, crate::bindless::Resolved>,
         view: &dyn EncodeView,
         pass_images: &[crate::images::PassImages],
         reads_pool: bool,
@@ -598,6 +611,7 @@ impl Gpu {
                 detail,
                 ords,
                 textures,
+                Some(handles),
                 view,
                 pass_images,
                 |q_idx| {
@@ -621,6 +635,7 @@ impl Gpu {
                 detail,
                 ords,
                 textures,
+                Some(handles),
                 view,
                 pass_images,
                 |_| false,

@@ -51,7 +51,7 @@ fn the_parts_of_a_split_recording_walk_as_the_whole() {
     assert_eq!(first, 3, "the draws before the wait");
     assert_eq!(split.draws.len(), all.draws.len());
     for (a, b) in all.draws.iter().zip(&split.draws) {
-        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        assert_eq!(a, b);
     }
 }
 
@@ -106,7 +106,7 @@ fn submit_range_uses_templates_for_calls_without_stop() {
         assert_eq!(first_draws, 10, "2x plain_sub (4 draws each) + 2 draws before wait");
         assert_eq!(split.draws.len(), all.draws.len());
         for (a, b) in all.draws.iter().zip(&split.draws) {
-            assert_eq!(format!("{a:?}"), format!("{b:?}"));
+            assert_eq!(a, b);
         }
     }
     let counters = parts.w.take_counters();

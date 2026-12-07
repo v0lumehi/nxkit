@@ -42,6 +42,7 @@ pub(super) fn run_prefix(
     barriers: &mut BarrierState,
     transfer: &mut Transfer,
     frag_mem_cache: &mut crate::gpu::fragmem::FragMemCache,
+    passmerge_writes: &mut [FastMap<String, bool>; 2],
     first: &mut CommandBuffer,
     stats: &mut EncodeStats,
 ) -> PrefixOutput {
@@ -156,6 +157,7 @@ pub(super) fn run_prefix(
                 ords,
                 textures,
                 programs,
+                passmerge_writes,
                 reads_scratch,
                 pass_images,
                 clear_fold,

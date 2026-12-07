@@ -57,6 +57,9 @@ impl State {
     #[inline]
     pub(super) fn set_texture(&mut self, slot: usize, handle: u64) {
         if let Some(t) = self.texture.get_mut(slot) {
+            if *t != handle && slot < 64 {
+                self.tex_gen.0 = next_tex_gen();
+            }
             *t = handle;
             let bit = 1u32 << (slot & 31);
             let word = &mut self.occ.tex[slot >> 5];
@@ -85,6 +88,9 @@ impl State {
     #[inline]
     pub(super) fn set_separate_texture(&mut self, slot: usize, handle: u64) {
         if let Some(t) = self.separate_texture.get_mut(slot) {
+            if *t != handle && slot < SEPARATE_SLOTS / 2 {
+                self.tex_gen.0 = next_tex_gen();
+            }
             *t = handle;
             let bit = 1u128 << (slot & 127);
             let word = &mut self.occ.sep_tex[slot >> 7];

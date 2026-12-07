@@ -106,6 +106,7 @@ pub(super) fn collect_facts(
     ords: &[Ordinal],
     textures: &FastMap<TexId, Res>,
     programs: &Programs,
+    stage_writes: &mut [FastMap<String, bool>; 2],
     reads: &ReadsScratch,
     pass_images: &[PassImages],
     clear_fold: &ClearFold,
@@ -119,9 +120,15 @@ pub(super) fn collect_facts(
     let mut writes_cache: FastMap<(usize, bool), bool> =
         FastMap::with_capacity_and_hasher(128, Default::default());
     let mut stage_wm = |k: &str, kptr: usize, vertex: bool| -> bool {
-        *writes_cache
-            .entry((kptr, vertex))
-            .or_insert_with(|| programs.stage(k, vertex).is_ok_and(|s| s.writes_memory))
+        *writes_cache.entry((kptr, vertex)).or_insert_with(|| {
+            let map = &mut stage_writes[usize::from(vertex)];
+            if let Some(&wm) = map.get(k) {
+                return wm;
+            }
+            let wm = programs.stage(k, vertex).is_ok_and(|s| s.writes_memory);
+            map.insert(k.to_owned(), wm);
+            wm
+        })
     };
     for (idx, p) in plan.passes.iter().enumerate() {
         let mut f = PassFacts {

@@ -205,7 +205,9 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                 }
             });
             collect_texture_arg_vars(rhs, &mut seeds_bwd);
-            if !rhs.contains(".sample_compare(") && depth_texs.iter().any(|dt| rhs.contains(dt)) {
+            if rhs.contains(".gather(")
+                || (!rhs.contains(".sample_compare(") && depth_texs.iter().any(|dt| rhs.contains(dt)))
+            {
                 seeds_fwd.insert(lhs_v);
             }
             continue;

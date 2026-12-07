@@ -38,6 +38,8 @@ pub(crate) fn empty_draw() -> DrawDetail {
         sbufs: Vec::new(),
         has_snapshot: false,
         textures: Vec::new(),
+        tex_gen: 0,
+        frag_tex_start: 0,
         samplers: Vec::new(),
         images: Vec::new(),
         dynamic: Default::default(),

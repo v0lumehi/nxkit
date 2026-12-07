@@ -284,7 +284,7 @@ pub struct DynamicDetail {
 }
 
 /// Everything about one draw.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct DrawDetail {
     /// The shaders.
     pub program: ProgramRef,
@@ -315,6 +315,10 @@ pub struct DrawDetail {
     /// The textures. A separate texture (`nvnCommandBufferBindSeparateTexture`) has the slot
     /// [`SEPARATE_TEXTURE_SLOT0`] + its index, as `reg` of the reflection.
     pub textures: Vec<TextureBind>,
+    /// Generation stamp identifying `textures` across draws when unmodified since state binding (`0` = unshared).
+    pub tex_gen: u64,
+    /// Start index of `Stage::Fragment` entries in `textures` when all vertex binds precede fragment binds (`0` otherwise).
+    pub frag_tex_start: u16,
     /// The separate samplers.
     pub samplers: Vec<SamplerBind>,
     /// The storage images (`BindImage`) of the vertex and fragment stages, by `slot` of the `img` binding.
@@ -326,6 +330,31 @@ pub struct DrawDetail {
     pub feedback_input: bool,
     /// The transform feedback capture that the draw writes, when a capture is on (`crate::feedback`).
     pub capture: Option<Box<CaptureDetail>>,
+}
+
+impl PartialEq for DrawDetail {
+    fn eq(&self, other: &Self) -> bool {
+        self.program == other.program
+            && self.push == other.push
+            && self.blend == other.blend
+            && self.write_masks == other.write_masks
+            && self.depth_stencil == other.depth_stencil
+            && self.raster == other.raster
+            && self.topology == other.topology
+            && self.attributes == other.attributes
+            && self.streams == other.streams
+            && self.args == other.args
+            && self.ubos == other.ubos
+            && self.sbufs == other.sbufs
+            && self.has_snapshot == other.has_snapshot
+            && self.textures == other.textures
+            && self.frag_tex_start == other.frag_tex_start
+            && self.samplers == other.samplers
+            && self.images == other.images
+            && self.dynamic == other.dynamic
+            && self.feedback_input == other.feedback_input
+            && self.capture == other.capture
+    }
 }
 
 /// The transform feedback capture of a draw: where its records go and how the capture state goes on. The state of a

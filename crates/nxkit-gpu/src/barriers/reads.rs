@@ -28,6 +28,7 @@ use decls::{ComboTexInfo, StageSlot, build_combo};
 pub(crate) use decls::{POOL_KIND_ALL, TexDecls, texture_kind_bit};
 
 const SEEN_DRAWS_LEN: usize = 1024;
+const SEEN_TEX_LEN: usize = 256;
 const FRAG_SLOTS: usize = 512;
 const PRE_SLOTS: usize = 128;
 
@@ -75,6 +76,7 @@ pub(crate) struct ReadsScratch {
     idx_map: FastMap<(usize, bool), StageSlot>,
     combo_cache: FastMap<(usize, usize, usize, usize), ComboTexInfo>,
     seen_draws: Vec<(usize, u32)>,
+    seen_tex: Vec<(usize, (usize, usize, usize, usize), u32)>,
     seen_handles_frag: Vec<(u64, u32)>,
     seen_handles_pre: Vec<(u64, u32)>,
     seen_handles_mesh: Vec<(u64, u32)>,
@@ -95,6 +97,7 @@ impl Default for ReadsScratch {
             idx_map: FastMap::default(),
             combo_cache: FastMap::default(),
             seen_draws: vec![(0, 0); SEEN_DRAWS_LEN],
+            seen_tex: vec![(0, (0, 0, 0, 0), 0); SEEN_TEX_LEN],
             seen_handles_frag: vec![(0, 0); FRAG_SLOTS],
             seen_handles_pre: vec![(0, 0); PRE_SLOTS],
             seen_handles_mesh: vec![(0, 0); PRE_SLOTS],
@@ -160,6 +163,7 @@ impl ReadsScratch {
         self.epoch = self.epoch.wrapping_add(1);
         if self.epoch == 0 {
             self.seen_draws.fill((0, 0));
+            self.seen_tex.fill((0, (0, 0, 0, 0), 0));
             self.seen_handles_frag.fill((0, 0));
             self.seen_handles_pre.fill((0, 0));
             self.seen_handles_mesh.fill((0, 0));
@@ -357,17 +361,32 @@ fn collect_render_pass(
         if d.textures.is_empty() || (!info.any_frag_slots && !info.any_pre_slots) {
             continue;
         }
-        let tex_slice = (d.textures.as_ptr() as usize, d.textures.len(), combo);
+        let tex_id = if d.tex_gen != 0 {
+            d.tex_gen as usize
+        } else {
+            d.textures.as_ptr() as usize
+        };
+        let tex_slice = (tex_id, d.textures.len(), combo);
         if tex_slice == prev_tex {
             continue;
         }
         prev_tex = tex_slice;
+        let tslot = (tex_id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) & (SEEN_TEX_LEN - 1);
+        if scratch.seen_tex[tslot] == (tex_id, combo, epoch) {
+            continue;
+        }
+        scratch.seen_tex[tslot] = (tex_id, combo, epoch);
 
         let filter_frag = info.frag_pool_kinds == 0;
         let filter_vs = !info.pre_frag_fallback;
         let filter_mesh = !info.mesh_fallback;
         let any_pre = info.any_pre_slots;
-        for t in &d.textures {
+        let binds = if !any_pre && filter_vs && filter_mesh && usize::from(d.frag_tex_start) <= d.textures.len() {
+            &d.textures[usize::from(d.frag_tex_start)..]
+        } else {
+            &d.textures[..]
+        };
+        for t in binds {
             if t.handle == 0 {
                 continue;
             }

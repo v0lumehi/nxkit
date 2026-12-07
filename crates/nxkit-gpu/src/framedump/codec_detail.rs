@@ -345,6 +345,8 @@ fn read_draw(r: &mut Reader<'_>, intern: &mut DetailIntern) -> Result<DrawDetail
         ubos,
         sbufs,
         textures,
+        tex_gen: 0,
+        frag_tex_start: 0,
         samplers,
         images,
         dynamic,

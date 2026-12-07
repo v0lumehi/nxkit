@@ -240,7 +240,10 @@ pub(crate) fn augment_cached(
             }
         }
         if let Some(dd) = f.draws.get_mut(i) {
-            Arc::make_mut(dd).textures.extend_from_slice(extra);
+            let d = Arc::make_mut(dd);
+            d.textures.extend_from_slice(extra);
+            d.tex_gen = 0;
+            d.frag_tex_start = 0;
         }
     }
     for (i, d) in detail.dispatches.iter().enumerate() {

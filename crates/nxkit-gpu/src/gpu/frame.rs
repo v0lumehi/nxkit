@@ -51,6 +51,8 @@ impl Gpu {
             self.programs.set_swaps(swaps);
             self.reads_decl.clear();
             self.frag_mem_cache.clear();
+            self.passmerge_writes[0].clear();
+            self.passmerge_writes[1].clear();
             self.icbs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -355,6 +357,7 @@ impl Gpu {
                 &mut self.barriers,
                 &mut self.transfer,
                 &mut self.frag_mem_cache,
+                &mut self.passmerge_writes,
                 first,
                 &mut stats,
             );
@@ -380,6 +383,7 @@ impl Gpu {
                             &mut self.barriers,
                             &mut self.transfer,
                             &mut self.frag_mem_cache,
+                            &mut self.passmerge_writes,
                             first,
                             &mut stats,
                         )

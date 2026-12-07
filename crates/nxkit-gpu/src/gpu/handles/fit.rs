@@ -5,10 +5,13 @@ use super::*;
 #[derive(Clone, Copy)]
 struct ComboViews {
     stages: [Option<usize>; 4],
+    stage_decl_mask: [u64; 4],
+    stage_has_high_decl: [bool; 4],
     stage_non_d2_mask: [u32; 4],
     stage_has_high_non_d2: [bool; 4],
     non_empty: bool,
     any_decl_non_d2: bool,
+    only_frag: bool,
 }
 
 /// Reusable per-frame scratch collections for [`Gpu::fit_handles`].
@@ -20,6 +23,7 @@ pub(in crate::gpu) struct FitScratch {
     combo_cache: FastMap<(usize, usize, usize, usize), ComboViews>,
     quick_fit: Box<[(u64, nxkit_metal::TextureKind, u32); 4096]>,
     seen_draws: Box<[(usize, u32); 1024]>,
+    seen_tex: Box<[(usize, (usize, usize, usize, usize), u32); 256]>,
     epoch: u32,
 }
 
@@ -33,6 +37,7 @@ impl Default for FitScratch {
             combo_cache: FastMap::default(),
             quick_fit: Box::new([(0, nxkit_metal::TextureKind::D2, 0); 4096]),
             seen_draws: Box::new([(0, 0); 1024]),
+            seen_tex: Box::new([(0, (0, 0, 0, 0), 0); 256]),
             epoch: 0,
         }
     }
@@ -86,6 +91,7 @@ impl Gpu {
         if fs.epoch == 0 {
             fs.quick_fit.fill((0, nxkit_metal::TextureKind::D2, 0));
             fs.seen_draws.fill((0, 0));
+            fs.seen_tex.fill((0, (0, 0, 0, 0), 0));
             fs.epoch = 1;
         }
         let fit_gen = fs.epoch;
@@ -96,6 +102,7 @@ impl Gpu {
         let combo_cache = &mut fs.combo_cache;
         let quick_fit = &mut *fs.quick_fit;
         let seen_draws = &mut *fs.seen_draws;
+        let seen_tex = &mut *fs.seen_tex;
         let note_pair =
             |h: u64,
              k: nxkit_metal::TextureKind,
@@ -125,10 +132,13 @@ impl Gpu {
             (usize::MAX, 0, 0, 0),
             ComboViews {
                 stages: [None; 4],
+                stage_decl_mask: [0; 4],
+                stage_has_high_decl: [false; 4],
                 stage_non_d2_mask: [0; 4],
                 stage_has_high_non_d2: [false; 4],
                 non_empty: false,
                 any_decl_non_d2: false,
+                only_frag: false,
             },
         );
         for d in &detail.draws {
@@ -192,25 +202,37 @@ impl Gpu {
                             false,
                         ),
                     ];
+                    let mut stage_decl_mask = [0u64; 4];
+                    let mut stage_has_high_decl = [false; 4];
                     let mut stage_non_d2_mask = [0u32; 4];
                     let mut stage_has_high_non_d2 = [false; 4];
                     let mut non_empty = false;
                     let mut any_decl_non_d2 = false;
+                    let mut has_non_frag = false;
                     for (si, idx) in stages.into_iter().enumerate() {
                         if let Some(i) = idx {
                             let v = &decl_arena[i];
-                            non_empty |= !v.is_empty();
+                            let ne = !v.is_empty();
+                            non_empty |= ne;
+                            if ne && si != 1 {
+                                has_non_frag = true;
+                            }
                             any_decl_non_d2 |= v.has_non_d2;
+                            stage_decl_mask[si] = v.decl_mask;
+                            stage_has_high_decl[si] = v.has_high_decl;
                             stage_non_d2_mask[si] = v.non_d2_mask;
                             stage_has_high_non_d2[si] = v.has_high_non_d2;
                         }
                     }
                     let cv = ComboViews {
                         stages,
+                        stage_decl_mask,
+                        stage_has_high_decl,
                         stage_non_d2_mask,
                         stage_has_high_non_d2,
                         non_empty,
                         any_decl_non_d2,
+                        only_frag: non_empty && !has_non_frag,
                     };
                     combo_cache.insert(combo, cv);
                     cv
@@ -221,30 +243,28 @@ impl Gpu {
             if !cv.non_empty || (non_d2_empty && !cv.any_decl_non_d2) {
                 continue;
             }
-            let tex_slice = (d.textures.as_ptr() as usize, d.textures.len(), combo);
+            let tex_id = if d.tex_gen != 0 {
+                d.tex_gen as usize
+            } else {
+                d.textures.as_ptr() as usize
+            };
+            let tex_slice = (tex_id, d.textures.len(), combo);
             if tex_slice == prev_tex {
                 continue;
             }
             prev_tex = tex_slice;
-            if !cv.any_decl_non_d2 {
-                for t in &d.textures {
-                    if t.handle == 0 || !handles.maybe_non_d2(t.handle) {
-                        continue;
-                    }
-                    let si = match t.stage {
-                        crate::detail::Stage::Vertex => 0,
-                        crate::detail::Stage::Fragment => 1,
-                        crate::detail::Stage::Task => 2,
-                        crate::detail::Stage::Mesh => 3,
-                        _ => continue,
-                    };
-                    let Some(idx) = cv.stages[si] else { continue };
-                    if let Some(k) = decl_arena[idx].kind(t.slot) {
-                        note_pair(t.handle, k, quick_fit, needed);
-                    }
-                }
+            let tslot = (tex_id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) & 255;
+            if seen_tex[tslot] == (tex_id, combo, fit_gen) {
+                continue;
+            }
+            seen_tex[tslot] = (tex_id, combo, fit_gen);
+            let binds = if cv.only_frag && usize::from(d.frag_tex_start) <= d.textures.len() {
+                &d.textures[usize::from(d.frag_tex_start)..]
             } else {
-                for t in &d.textures {
+                &d.textures[..]
+            };
+            if !cv.any_decl_non_d2 {
+                for t in binds {
                     if t.handle == 0 {
                         continue;
                     }
@@ -255,6 +275,39 @@ impl Gpu {
                         crate::detail::Stage::Mesh => 3,
                         _ => continue,
                     };
+                    let declared = if t.slot < 64 {
+                        (cv.stage_decl_mask[si] & (1u64 << t.slot)) != 0
+                    } else {
+                        cv.stage_has_high_decl[si]
+                    };
+                    if !declared || !handles.maybe_non_d2(t.handle) {
+                        continue;
+                    }
+                    let Some(idx) = cv.stages[si] else { continue };
+                    if let Some(k) = decl_arena[idx].kind(t.slot) {
+                        note_pair(t.handle, k, quick_fit, needed);
+                    }
+                }
+            } else {
+                for t in binds {
+                    if t.handle == 0 {
+                        continue;
+                    }
+                    let si = match t.stage {
+                        crate::detail::Stage::Vertex => 0,
+                        crate::detail::Stage::Fragment => 1,
+                        crate::detail::Stage::Task => 2,
+                        crate::detail::Stage::Mesh => 3,
+                        _ => continue,
+                    };
+                    let declared = if t.slot < 64 {
+                        (cv.stage_decl_mask[si] & (1u64 << t.slot)) != 0
+                    } else {
+                        cv.stage_has_high_decl[si]
+                    };
+                    if !declared {
+                        continue;
+                    }
                     let Some(idx) = cv.stages[si] else { continue };
                     let slot_non_d2 = if t.slot < 32 {
                         (cv.stage_non_d2_mask[si] & (1u32 << t.slot)) != 0
@@ -333,5 +386,139 @@ impl Gpu {
         }
         needed_list.clear();
         self.fit_scratch.needed = needed_list;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bindless::Resolved;
+    use crate::detail::{DrawArgs, ProgramRef, Stage, TextureBind};
+    use crate::programs::Programs;
+
+    #[test]
+    fn scan_fits_slices_only_frag_reuses_tex_gen_and_filters_decl_mask() {
+        let Ok(ctx) = nxkit_metal::Context::system_default() else {
+            return;
+        };
+        let programs = Programs::new(&ctx, std::path::PathBuf::from("/nonexistent"));
+        let make_decl = |pairs: &[(u32, nxkit_metal::TextureKind)]| -> DeclViews {
+            let mut by_slot = [None; 32];
+            let mut decl_mask = 0u64;
+            let mut has_high_decl = false;
+            let mut has_non_d2 = false;
+            let mut non_d2_mask = 0u32;
+            let mut has_high_non_d2 = false;
+            for &(reg, k) in pairs {
+                if reg < 64 {
+                    decl_mask |= 1u64 << reg;
+                } else {
+                    has_high_decl = true;
+                }
+                if let Some(s) = by_slot.get_mut(reg as usize) {
+                    *s = Some(k);
+                }
+                if k != nxkit_metal::TextureKind::D2 {
+                    has_non_d2 = true;
+                    if reg < 32 {
+                        non_d2_mask |= 1u32 << reg;
+                    } else {
+                        has_high_non_d2 = true;
+                    }
+                }
+            }
+            Arc::new(crate::gpu::uses::DeclViewsData {
+                pairs: pairs.to_vec().into_boxed_slice(),
+                by_slot,
+                decl_mask,
+                has_high_decl,
+                has_non_d2,
+                non_d2_mask,
+                has_high_non_d2,
+            })
+        };
+        let mut fit_decl = [FastMap::default(), FastMap::default()];
+        fit_decl[1].insert("vs_empty".to_owned(), make_decl(&[]));
+        fit_decl[1].insert(
+            "vs_cube".to_owned(),
+            make_decl(&[(0, nxkit_metal::TextureKind::Cube)]),
+        );
+        fit_decl[0].insert(
+            "fs".to_owned(),
+            make_decl(&[(2, nxkit_metal::TextureKind::Cube)]),
+        );
+
+        let mut handles = Handles::default();
+        let res = Resolved {
+            texture: 1,
+            kind: nxkit_metal::TextureKind::D2,
+            tex_id: Some(nxkit_nvn::resource::TexId(1)),
+            ..Resolved::default()
+        };
+        handles.map.insert(0x101, res);
+        handles.map.insert(0x202, res);
+        handles.map.insert(0x303, res);
+        handles.map.insert(0x404, res);
+
+        let mut draw1 = crate::walk::empty_draw();
+        draw1.program = ProgramRef {
+            vertex: Arc::from("vs_empty"),
+            fragment: Some(Arc::from("fs")),
+            task: None,
+            mesh: None,
+            geometry: None,
+        };
+        // VS bind at slot 0 precedes frag binds (`frag_tex_start = 1`); slot 1 is undeclared in `fs`.
+        draw1.textures = vec![
+            TextureBind {
+                stage: Stage::Vertex,
+                slot: 0,
+                handle: 0x101,
+            },
+            TextureBind {
+                stage: Stage::Fragment,
+                slot: 1,
+                handle: 0x202,
+            },
+            TextureBind {
+                stage: Stage::Fragment,
+                slot: 2,
+                handle: 0x303,
+            },
+        ];
+        draw1.tex_gen = 77;
+        draw1.frag_tex_start = 1;
+
+        // Distinct `DrawDetail` with identical `tex_gen = 77` and combo hits `seen_tex` cache.
+        let mut draw2 = draw1.clone();
+        draw2.args = DrawArgs::Arrays {
+            first: 3,
+            count: 3,
+            instances: 1,
+            base_instance: 0,
+        };
+        draw2.textures[2].handle = 0x404;
+
+        let mut detail = FrameDetail::default();
+        detail.draws.push(Arc::new(draw1));
+        detail.draws.push(Arc::new(draw2));
+
+        let mut fs = FitScratch::default();
+        Gpu::scan_fits(&mut fit_decl, &mut fs, &programs, &detail, &handles);
+        assert_eq!(fs.needed, vec![(0x303, nxkit_metal::TextureKind::Cube)]);
+
+        // With declared VS cube slot and distinct `tex_gen`, VS slot 0 is scanned (no `only_frag` skip).
+        let mut draw3 = (*detail.draws[0]).clone();
+        draw3.program.vertex = Arc::from("vs_cube");
+        draw3.tex_gen = 88;
+        detail.draws.push(Arc::new(draw3));
+        Gpu::scan_fits(&mut fit_decl, &mut fs, &programs, &detail, &handles);
+        assert_eq!(
+            fs.needed,
+            vec![
+                (0x303, nxkit_metal::TextureKind::Cube),
+                (0x101, nxkit_metal::TextureKind::Cube),
+            ]
+        );
     }
 }

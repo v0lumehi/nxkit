@@ -224,12 +224,47 @@ fn wraps_cbuf_load_with_trailing_component_swizzle() {
          }\nfragment main0_out main0_f(main0_in in [[stage_in]], constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0)]]) { main0_out o; return o; }\n",
     );
     let out = try_lower_frag_fp16(&s).expect("should lower with swizzled cbuf load");
-    assert!(
-        out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0].x)"),
-        "{out}"
-    );
+    assert!(out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0].x)"), "{out}");
     assert!(
         !out.contains("half((*spvDescriptorSet0.support_buffer)._m5[0]).x"),
         "{out}"
     );
+}
+
+#[test]
+fn lowers_loop_free_fma_chain_and_keeps_gather_and_div_fp32() {
+    let mut s = String::from(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct main0_in { float4 position [[position]]; };\n\
+         struct main0_out { float4 out0 [[color(0)]]; };\n\
+         void dm_body_main0(thread main0_out& out, main0_in in, texture2d<float> t0_tex, sampler s0) {\n",
+    );
+    for i in 0..260 {
+        let _ = writeln!(s, "    float v{i};");
+    }
+    for i in 0..260 {
+        let _ = writeln!(s, "    v{i} = {i}.0f;");
+    }
+    s.push_str(
+        "    float2 t0 = float2(in.position.x, in.position.y);\n\
+         v250 = t0_tex.gather(s0, t0, int2(0, 0), component::x).x;\n\
+         v251 = v250 * 2.0f;\n\
+         v252 = fma(v10, v11, v12);\n\
+         v253 = fma(v20, 0.5f, v13);\n\
+         v254 = (v253 / v14);\n\
+         v255 = exp2(v254);\n\
+         v256 = v252 * 0.5f;\n\
+         out.out0 = float4(v251, v255, v256, 1.0f);\n\
+         }\nfragment main0_out main0_f(main0_in in [[stage_in]]) { main0_out o; return o; }\n",
+    );
+    let out = try_lower_frag_fp16(&s).expect("loop-free shader with unrelated ALU must lower");
+    assert!(out.contains("float v250;"), "{out}");
+    assert!(out.contains("float v251;"), "{out}");
+    assert!(out.contains("half v10;"), "{out}");
+    assert!(out.contains("half v252;"), "{out}");
+    assert!(out.contains("float v20;"), "{out}");
+    assert!(out.contains("float v253;"), "{out}");
+    assert!(out.contains("float v14;"), "{out}");
+    assert!(out.contains("float v254;"), "{out}");
+    assert!(out.contains("float v255;"), "{out}");
 }

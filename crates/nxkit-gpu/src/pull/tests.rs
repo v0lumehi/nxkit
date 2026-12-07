@@ -165,6 +165,8 @@ fn draw(attributes: Vec<AttributeDetail>, streams: Vec<StreamDetail>) -> DrawDet
         sbufs: vec![],
         has_snapshot: false,
         textures: vec![],
+        tex_gen: 0,
+        frag_tex_start: 0,
         samplers: Vec::new(),
         images: vec![],
         dynamic: Default::default(),

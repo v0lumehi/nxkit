@@ -166,6 +166,7 @@ impl Walker {
                 {
                     let mut d = (**a).clone();
                     d.textures[pos].handle = handle;
+                    d.tex_gen = 0;
                     *a = Arc::new(d);
                     t.draws[p.idx as usize] = a.clone();
                 }

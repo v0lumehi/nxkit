@@ -141,7 +141,10 @@ impl Walker {
         d.textures
             .reserve_exact(texture_count(st, 0) + texture_count(st, 1));
         textures_into(st, 0, Stage::Vertex, &mut d.textures);
+        let frag_start = d.textures.len();
         textures_into(st, 1, Stage::Fragment, &mut d.textures);
+        d.tex_gen = st.tex_gen.0;
+        d.frag_tex_start = u16::try_from(frag_start).unwrap_or(0);
         samplers_into(st, 0, Stage::Vertex, &mut d.samplers);
         samplers_into(st, 1, Stage::Fragment, &mut d.samplers);
         images_into(st, 0, Stage::Vertex, &mut d.images);

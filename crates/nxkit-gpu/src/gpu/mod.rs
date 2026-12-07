@@ -283,6 +283,8 @@ pub struct Gpu {
     ever_read_pool: bool,
     /// Persistent cross-frame shader metadata cache for `frag_mem_barrier`.
     frag_mem_cache: fragmem::FragMemCache,
+    /// Persistent cross-frame `writes_memory` cache per stage (`[false=other, true=vertex]`) for `passmerge`.
+    passmerge_writes: [FastMap<String, bool>; 2],
     /// Reusable scratch collections for [`Gpu::fit_handles`].
     fit_scratch: handles::fit::FitScratch,
 }
@@ -365,6 +367,7 @@ impl Gpu {
             handle_trimmed_epoch: 0,
             ever_read_pool: false,
             frag_mem_cache: fragmem::FragMemCache::default(),
+            passmerge_writes: Default::default(),
             fit_scratch: Default::default(),
         })
     }

@@ -70,6 +70,7 @@ fn dispatch_range(ords: &[Ordinal], pass: &Pass) -> std::ops::Range<u32> {
 }
 
 fn resolve_handle_bid(
+    handles: Option<&FastMap<u64, crate::bindless::Resolved>>,
     cache: &mut FastMap<u64, Option<TexId>>,
     view: &dyn EncodeView,
     textures: &FastMap<TexId, Res>,
@@ -77,6 +78,12 @@ fn resolve_handle_bid(
 ) -> Option<TexId> {
     if handle == 0 {
         return None;
+    }
+    if let Some(m) = handles {
+        return m
+            .get(&handle)
+            .and_then(|r| r.tex_id)
+            .map(|id| barrier_id(textures, id));
     }
     if let Some(&cached) = cache.get(&handle) {
         return cached;
@@ -89,6 +96,15 @@ fn resolve_handle_bid(
     bid
 }
 
+struct NonAttScratch<'a> {
+    handles: Option<&'a FastMap<u64, crate::bindless::Resolved>>,
+    handle_cache: &'a mut FastMap<u64, Option<TexId>>,
+    seen_draws: &'a mut [(usize, u32)],
+    seen_handles: &'a mut [(u64, u32)],
+    seen_tex: &'a mut [(u64, u32)],
+    epoch: u32,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compute_non_att_access(
     frame: &Frame,
@@ -98,7 +114,7 @@ fn compute_non_att_access(
     textures: &FastMap<TexId, Res>,
     view: &dyn EncodeView,
     pass_images: &[PassImages],
-    handle_cache: &mut FastMap<u64, Option<TexId>>,
+    sc: &mut NonAttScratch<'_>,
     pass_idx: usize,
 ) -> FastSet<TexId> {
     let mut set = FastSet::default();
@@ -134,11 +150,26 @@ fn compute_non_att_access(
             _ => {}
         }
     }
+    let epoch = sc.epoch;
+    let note_bind = |h: u64,
+                     seen_handles: &mut [(u64, u32)],
+                     handle_cache: &mut FastMap<u64, Option<TexId>>,
+                     set: &mut FastSet<TexId>| {
+        if h == 0 {
+            return;
+        }
+        let hslot = ((h.wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 54) as usize;
+        if seen_handles[hslot] == (h, epoch) {
+            return;
+        }
+        seen_handles[hslot] = (h, epoch);
+        if let Some(bid) = resolve_handle_bid(sc.handles, handle_cache, view, textures, h) {
+            set.insert(bid);
+        }
+    };
     match p.kind {
         PassKind::Render => {
             let mut prev_ptr = 0usize;
-            let mut seen_draws = [0usize; 1024];
-            let mut seen_handles = [0u64; 1024];
             for d_idx in draw_range(ords, p) {
                 if let Some(d) = detail.draws.get(d_idx as usize) {
                     let ptr = std::sync::Arc::as_ptr(d) as usize;
@@ -147,23 +178,22 @@ fn compute_non_att_access(
                     }
                     prev_ptr = ptr;
                     let dslot = ((ptr as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54) as usize;
-                    if seen_draws[dslot] == ptr {
+                    if sc.seen_draws[dslot] == (ptr, epoch) {
                         continue;
                     }
-                    seen_draws[dslot] = ptr;
-                    for bind in d.textures.iter().chain(&d.images) {
-                        let h = bind.handle;
-                        if h == 0 {
+                    sc.seen_draws[dslot] = (ptr, epoch);
+                    for bind in &d.images {
+                        note_bind(bind.handle, sc.seen_handles, sc.handle_cache, &mut set);
+                    }
+                    if d.tex_gen != 0 {
+                        let tslot = (d.tex_gen.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as usize;
+                        if sc.seen_tex[tslot] == (d.tex_gen, epoch) {
                             continue;
                         }
-                        let hslot = ((h.wrapping_mul(0x9e37_79b9_7f4a_7c15)) >> 54) as usize;
-                        if seen_handles[hslot] == h {
-                            continue;
-                        }
-                        seen_handles[hslot] = h;
-                        if let Some(bid) = resolve_handle_bid(handle_cache, view, textures, h) {
-                            set.insert(bid);
-                        }
+                        sc.seen_tex[tslot] = (d.tex_gen, epoch);
+                    }
+                    for bind in &d.textures {
+                        note_bind(bind.handle, sc.seen_handles, sc.handle_cache, &mut set);
                     }
                 }
             }
@@ -172,9 +202,13 @@ fn compute_non_att_access(
             for d_idx in dispatch_range(ords, p) {
                 if let Some(d) = detail.dispatches.get(d_idx as usize) {
                     for bind in d.textures.iter().chain(&d.images) {
-                        if let Some(bid) =
-                            resolve_handle_bid(handle_cache, view, textures, bind.handle)
-                        {
+                        if let Some(bid) = resolve_handle_bid(
+                            sc.handles,
+                            sc.handle_cache,
+                            view,
+                            textures,
+                            bind.handle,
+                        ) {
                             set.insert(bid);
                         }
                     }
@@ -252,6 +286,7 @@ pub(crate) fn plan(
     detail: &FrameDetail,
     ords: &[Ordinal],
     textures: &FastMap<TexId, Res>,
+    handles: Option<&FastMap<u64, crate::bindless::Resolved>>,
     view: &dyn EncodeView,
     pass_images: &[PassImages],
     mut pass_reads_pool: impl FnMut(usize) -> bool,
@@ -272,6 +307,10 @@ pub(crate) fn plan(
     let mut skip = vec![false; n];
     let mut folded: FastMap<(usize, u8), u32> = FastMap::default();
     let mut handle_cache: FastMap<u64, Option<TexId>> = FastMap::default();
+    let mut seen_draws = vec![(0usize, 0u32); 1024];
+    let mut seen_handles = vec![(0u64, 0u32); 1024];
+    let mut seen_tex = vec![(0u64, 0u32); 256];
+    let mut non_att_epoch = 0u32;
     let mut non_att_cache: Vec<Option<FastSet<TexId>>> = vec![None; n];
     let mut pool_read_cache: Vec<Option<bool>> = Vec::new();
 
@@ -448,6 +487,21 @@ pub(crate) fn plan(
                     .filter(|b| barrier_id(textures, b.tex) == target_bid)
                     .count();
                 let non_att = non_att_cache[q_idx].get_or_insert_with(|| {
+                    non_att_epoch = non_att_epoch.wrapping_add(1);
+                    if non_att_epoch == 0 {
+                        seen_draws.fill((0, 0));
+                        seen_handles.fill((0, 0));
+                        seen_tex.fill((0, 0));
+                        non_att_epoch = 1;
+                    }
+                    let mut sc = NonAttScratch {
+                        handles,
+                        handle_cache: &mut handle_cache,
+                        seen_draws: &mut seen_draws,
+                        seen_handles: &mut seen_handles,
+                        seen_tex: &mut seen_tex,
+                        epoch: non_att_epoch,
+                    };
                     compute_non_att_access(
                         frame,
                         plan,
@@ -456,7 +510,7 @@ pub(crate) fn plan(
                         textures,
                         view,
                         pass_images,
-                        &mut handle_cache,
+                        &mut sc,
                         q_idx,
                     )
                 });

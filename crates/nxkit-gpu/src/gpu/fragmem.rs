@@ -49,6 +49,22 @@ struct StageMeta {
     rw_sbuf_mask: u32,
 }
 
+/// Persistent cross-frame cache of shader [`StageMeta`] declarations for [`pass_frag_mem_barriers`].
+#[derive(Default)]
+pub(crate) struct FragMemCache {
+    by_key: [FastMap<String, StageMeta>; 2],
+    by_ptr: FastMap<(usize, bool), StageMeta>,
+}
+
+impl FragMemCache {
+    /// Clears all cached shader metadata (called on shader hot-swap).
+    pub(crate) fn clear(&mut self) {
+        self.by_key[0].clear();
+        self.by_key[1].clear();
+        self.by_ptr.clear();
+    }
+}
+
 fn stage_meta_of(p: &StageProgram) -> StageMeta {
     let mut meta = StageMeta {
         writes_memory: p.writes_memory,
@@ -83,17 +99,27 @@ fn stage_meta_of(p: &StageProgram) -> StageMeta {
 }
 
 fn stage_meta(
-    cache: &mut FastMap<(usize, bool), StageMeta>,
+    cache: &mut FragMemCache,
     programs: &Programs,
-    key: &std::sync::Arc<str>,
+    key: &str,
+    kptr: usize,
     vertex: bool,
 ) -> StageMeta {
-    let kptr = std::sync::Arc::as_ptr(key).cast::<u8>() as usize;
-    *cache.entry((kptr, vertex)).or_insert_with(|| {
-        programs
+    if let Some(&m) = cache.by_ptr.get(&(kptr, vertex)) {
+        return m;
+    }
+    let key_map = &mut cache.by_key[usize::from(vertex)];
+    let m = if let Some(&m) = key_map.get(key) {
+        m
+    } else {
+        let m = programs
             .stage(key, vertex)
-            .map_or_else(|_| StageMeta::default(), |p| stage_meta_of(&p))
-    })
+            .map_or_else(|_| StageMeta::default(), |p| stage_meta_of(&p));
+        key_map.insert(key.to_owned(), m);
+        m
+    };
+    cache.by_ptr.insert((kptr, vertex), m);
+    m
 }
 
 fn copy_touches_write(
@@ -186,6 +212,7 @@ fn draw_touches_write(
 /// Computes `out[pass_index]` = true when `pass_index` must include `Stages::FRAGMENT` in `after`
 /// because an earlier render pass wrote fragment memory (`sbuf`, `gmem_log`, or `geometry`) that may overlap.
 pub(super) fn pass_frag_mem_barriers(
+    cache: &mut FragMemCache,
     programs: &Programs,
     frame: &Frame,
     plan: &PassPlan,
@@ -195,8 +222,27 @@ pub(super) fn pass_frag_mem_barriers(
 ) -> Vec<bool> {
     let n = plan.passes.len();
     let out = vec![false; n];
-    if n == 0 {
+    if n == 0 || detail.draws.is_empty() {
         return out;
+    }
+    cache.by_ptr.clear();
+    if !detail.frag_keys.is_empty() {
+        let mut prev = 0usize;
+        let mut any_writes = false;
+        for k in &detail.frag_keys {
+            let kptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+            if kptr == prev {
+                continue;
+            }
+            prev = kptr;
+            if stage_meta(cache, programs, k, kptr, false).writes_memory {
+                any_writes = true;
+                break;
+            }
+        }
+        if !any_writes {
+            return out;
+        }
     }
     let mut exec_of = vec![0usize; n];
     if pass_merge.order.len() == n {
@@ -209,10 +255,10 @@ pub(super) fn pass_frag_mem_barriers(
         }
     }
 
-    let mut stage_cache: FastMap<(usize, bool), StageMeta> = FastMap::default();
     let mut prev_fs: (usize, StageMeta) = (0, StageMeta::default());
     let mut writes: Vec<FragWrite> = Vec::new();
     let mut conservative_from: Option<usize> = None;
+    let mut seen_draws = [(0usize, usize::MAX); 256];
 
     for (pi, p) in plan.passes.iter().enumerate() {
         if p.kind != PassKind::Render {
@@ -227,7 +273,18 @@ pub(super) fn pass_frag_mem_barriers(
             continue;
         };
         let ep = exec_of[pi];
+        let mut prev_ptr = 0usize;
         for d in draws {
+            let dptr = std::sync::Arc::as_ptr(d) as usize;
+            if dptr == prev_ptr {
+                continue;
+            }
+            prev_ptr = dptr;
+            let dslot = dptr.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56;
+            if seen_draws[dslot] == (dptr, pi) {
+                continue;
+            }
+            seen_draws[dslot] = (dptr, pi);
             let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty()) else {
                 continue;
             };
@@ -235,7 +292,7 @@ pub(super) fn pass_frag_mem_barriers(
             let meta = if kptr == prev_fs.0 {
                 prev_fs.1
             } else {
-                let m = stage_meta(&mut stage_cache, programs, k, false);
+                let m = stage_meta(cache, programs, k, kptr, false);
                 prev_fs = (kptr, m);
                 m
             };
@@ -283,29 +340,28 @@ pub(super) fn pass_frag_mem_barriers(
         &exec_of,
         &writes,
         conservative_from,
-        &mut stage_cache,
+        cache,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_passes<'a>(
+fn evaluate_passes(
     programs: &Programs,
     frame: &Frame,
     plan: &PassPlan,
-    detail: &'a FrameDetail,
+    detail: &FrameDetail,
     ords: &[Ordinal],
     pass_merge: &PassMerge,
     exec_of: &[usize],
     writes: &[FragWrite],
     conservative_from: Option<usize>,
-    stage_cache: &mut FastMap<(usize, bool), StageMeta>,
+    stage_cache: &mut FragMemCache,
 ) -> Vec<bool> {
     let n = plan.passes.len();
     let mut out = vec![false; n];
     if writes.is_empty() && conservative_from.is_none() {
         return out;
     }
-    let mut cs_cache: FastMap<&'a str, StageMeta> = FastMap::default();
     for (pi, p) in plan.passes.iter().enumerate() {
         let ep = exec_of[pi];
         if conservative_from.is_some_and(|c| ep > c) {
@@ -348,7 +404,8 @@ fn evaluate_passes<'a>(
                         if prev[si].0 == ptr {
                             return prev[si].1;
                         }
-                        let gmem = stage_meta(stage_cache, programs, k, vertex).has_gmem_or_geom;
+                        let gmem =
+                            stage_meta(stage_cache, programs, k, ptr, vertex).has_gmem_or_geom;
                         prev[si] = (ptr, gmem);
                         gmem
                     }) {
@@ -383,14 +440,14 @@ fn evaluate_passes<'a>(
                             break;
                         }
                         let key = dd.program.as_str();
-                        let gmem = cs_cache
-                            .entry(key)
-                            .or_insert_with(|| {
-                                programs
-                                    .stage(key, false)
-                                    .map_or_else(|_| StageMeta::default(), |s| stage_meta_of(&s))
-                            })
-                            .has_gmem_or_geom;
+                        let gmem = stage_meta(
+                            stage_cache,
+                            programs,
+                            key,
+                            key.as_ptr() as usize,
+                            false,
+                        )
+                        .has_gmem_or_geom;
                         if gmem {
                             hit = true;
                             break;
@@ -535,7 +592,7 @@ mod tests {
             return;
         };
         let progs = Programs::new(&ctx, std::path::PathBuf::from("/nonexistent"));
-        let mut cache = FastMap::default();
+        let mut cache = FragMemCache::default();
         let merge = PassMerge::default();
         let r = evaluate_passes(
             &progs, &frame, &plan, &detail, &ords, &merge, &exec_of, &writes, None, &mut cache,
@@ -580,5 +637,87 @@ mod tests {
             &progs, &frame, &plan, &detail, &ords, &merge, &exec_of, &writes0, None, &mut cache,
         );
         assert!(r3[1]);
+    }
+
+    #[test]
+    fn frag_keys_fast_path_and_slow_path_match() {
+        let Ok(ctx) = Context::system_default() else {
+            return;
+        };
+        let progs = Programs::new(&ctx, std::path::PathBuf::from("/nonexistent"));
+        let merge = PassMerge::default();
+        let mut cache = FragMemCache::default();
+        let k_clean: Arc<str> = Arc::from("clean_fs");
+        let k_write: Arc<str> = Arc::from("write_fs");
+        cache.by_key[0].insert(
+            k_clean.to_string(),
+            StageMeta {
+                writes_memory: false,
+                ..Default::default()
+            },
+        );
+        cache.by_key[0].insert(
+            k_write.to_string(),
+            StageMeta {
+                writes_memory: true,
+                rw_sbuf_mask: 1,
+                ..Default::default()
+            },
+        );
+
+        let mut rec = CmdStream::new();
+        let empty = rec.push_list(&[]);
+        rec.cmds.push(Cmd::Draw {
+            state: DrawState::default(),
+            reads: empty,
+        });
+        rec.cmds.push(Cmd::BufferCopy);
+        let mut frame = Frame::default();
+        frame.append(&rec);
+        let plan = PassPlan::from_parts(
+            vec![
+                Pass::from_parts(PassKind::Render, Boundary::Start, 0..1, 0..0, 0..0, 0..0),
+                Pass::from_parts(PassKind::Copy, Boundary::Foreign, 1..2, 0..0, 0..0, 0..0),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+        );
+        let ords = ordinals(&frame);
+
+        // Fast path: frag_keys has only non-writing shaders -> skips pass scan and returns all false.
+        let mut d_clean = empty_draw();
+        d_clean.program.fragment = Some(Arc::clone(&k_clean));
+        let mut fast = FrameDetail::default();
+        fast.push_draw(Arc::new(d_clean));
+        assert_eq!(
+            pass_frag_mem_barriers(&mut cache, &progs, &frame, &plan, &fast, &ords, &merge),
+            vec![false, false]
+        );
+
+        // Slow path: frag_keys contains a writing shader -> runs full overlap check and flags overlapping copy.
+        let mut d_write = empty_draw();
+        d_write.program.fragment = Some(Arc::clone(&k_write));
+        d_write.sbufs.push(UboDetail {
+            stage: Stage::Fragment,
+            slot: 0,
+            address: 0x5000,
+            size: 0x100,
+            snapshot: None,
+        });
+        let mut slow = FrameDetail::default();
+        slow.push_draw(Arc::new(d_write));
+        slow.copies.push(crate::detail::CopyDetail {
+            kind: CopyKind::BufferToBuffer,
+            src_addr: 0x5080,
+            dst_addr: 0x9000,
+            bytes: 16,
+            ..Default::default()
+        });
+        assert_eq!(
+            pass_frag_mem_barriers(&mut cache, &progs, &frame, &plan, &slow, &ords, &merge),
+            vec![false, true]
+        );
     }
 }

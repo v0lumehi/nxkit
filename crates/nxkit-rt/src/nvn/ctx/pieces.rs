@@ -127,13 +127,20 @@ impl Gpu {
         p: Part<'_>,
     ) -> AbiResult<()> {
         let key = (queue, p.handle.0);
+        let hitch = super::hitch_on();
         if p.start == [p.handle.0] {
             self.queue_flush.submitted();
+            if hitch {
+                self.pump_prof
+                    .pieces_first
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
             let mut decoded = None;
             let start_owned = p.start.to_vec();
             let stop_owned = p.stop.map(<[u64]>::to_vec);
             let start_scoped = start_owned.clone();
             let stop_scoped = stop_owned.clone();
+            let walk_prof = hitch.then(|| &self.pump_prof.walk_ns);
             let err = self.submit_worker.run(
                 || {
                     self.backend.submit_range_owned(
@@ -153,8 +160,17 @@ impl Gpu {
                         p.origin,
                     )
                 },
+                walk_prof,
                 || match crate::nvn::frametime::sub(2, || {
-                    front.decode_pieces(queue as usize, p.handle, p.cuts)
+                    let t = hitch.then(std::time::Instant::now);
+                    let r = front.decode_pieces(queue as usize, p.handle, p.cuts);
+                    if let Some(t) = t {
+                        self.pump_prof.decode_ns.fetch_add(
+                            t.elapsed().as_nanos() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                    r
                 }) {
                     Ok(parts) => {
                         decoded = Some(parts);
@@ -182,8 +198,20 @@ impl Gpu {
             if gate.pieces.get(&key).is_some_and(|q| q.is_empty()) {
                 gate.pieces.remove(&key);
             }
+            let t_app = hitch.then(std::time::Instant::now);
             front.append_piece(queue as usize, &first);
+            if let Some(t) = t_app {
+                self.pump_prof.append_ns.fetch_add(
+                    t.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
             return Ok(());
+        }
+        if hitch {
+            self.pump_prof
+                .pieces_rest
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         let next = gate.pieces.get_mut(&key).and_then(|q| q.pop_front());
         let Some(piece) = next else {
@@ -196,6 +224,7 @@ impl Gpu {
         if gate.pieces.get(&key).is_some_and(|q| q.is_empty()) {
             gate.pieces.remove(&key);
         }
+        let t_walk = hitch.then(std::time::Instant::now);
         if let Some(walk) = self.backend().submit_range(
             queue,
             p.handle,
@@ -205,7 +234,20 @@ impl Gpu {
         ) {
             crate::nvn::frametime::sub(3, walk);
         }
+        if let Some(t) = t_walk {
+            self.pump_prof.walk_ns.fetch_add(
+                t.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        let t_app = hitch.then(std::time::Instant::now);
         front.append_piece(queue as usize, &piece);
+        if let Some(t) = t_app {
+            self.pump_prof.append_ns.fetch_add(
+                t.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
         Ok(())
     }
 }

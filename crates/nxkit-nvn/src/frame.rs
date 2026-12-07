@@ -240,14 +240,47 @@ impl CmdStream {
         append(&mut self.cmds, &mut self.lists, other);
     }
 
-    /// The commands `cmds` and the marks `marks` of this stream as a stream of their own, with the marks counted from
-    /// the first of those commands. The lists stay whole, so the spans need no change. A submit that the queue gate
-    /// splits at its waits goes to the frame in such pieces.
+    /// The commands `cmds` and the marks `marks` of this stream as a sealed stream of their own, with its `lists`
+    /// compacted to only the spans referenced by `cmds` and the marks counted from the first of those commands. A submit
+    /// that the queue gate splits at its waits goes to the frame in such pieces.
     pub fn piece(&self, cmds: Range<usize>, marks: Range<usize>) -> CmdStream {
         let base = cmds.start as u32;
+        let slice = &self.cmds[cmds];
+        let mut out_cmds = Vec::with_capacity(slice.len());
+        let mut out_lists = Vec::new();
+        let mut span_at = Vec::new();
+        let mut copy_span = |s: Span| -> Span {
+            if s.len == 0 {
+                return Span::default();
+            }
+            let start = out_lists.len() as u32;
+            out_lists.extend_from_slice(&self.lists[s.start as usize..(s.start + s.len) as usize]);
+            Span { start, len: s.len }
+        };
+        for (idx, c) in slice.iter().enumerate() {
+            let mapped = match *c {
+                Cmd::Draw { state, reads } => {
+                    span_at.push(idx as u32);
+                    Cmd::Draw {
+                        state,
+                        reads: copy_span(reads),
+                    }
+                }
+                Cmd::Dispatch { reads, writes } => {
+                    span_at.push(idx as u32);
+                    Cmd::Dispatch {
+                        reads: copy_span(reads),
+                        writes: copy_span(writes),
+                    }
+                }
+                other => other,
+            };
+            out_cmds.push(mapped);
+        }
+        let sealed = out_cmds.len();
         CmdStream {
-            cmds: self.cmds[cmds].to_vec(),
-            lists: self.lists.clone(),
+            cmds: out_cmds,
+            lists: out_lists,
             marks: self.marks[marks]
                 .iter()
                 .map(|m| Mark {
@@ -255,8 +288,8 @@ impl CmdStream {
                     op: m.op,
                 })
                 .collect(),
-            span_at: Vec::new(),
-            sealed: usize::MAX,
+            span_at,
+            sealed,
         }
     }
 
@@ -564,5 +597,69 @@ mod tests {
         );
         let identity = TargetView::from_words([0, u32::MAX, u32::MAX, u32::MAX]);
         assert_eq!(identity, TargetView::default());
+    }
+
+    #[test]
+    fn piece_compacts_lists_and_reconstructs_full_frame_identically() {
+        let mut s = CmdStream::new();
+        let l0 = s.push_list(&[t(10), t(11)]);
+        let l1 = s.push_list(&[t(20)]);
+        let l2 = s.push_list(&[t(30), t(31), t(32)]);
+        let l3 = s.push_list(&[t(40)]);
+        s.cmds.push(Cmd::Draw {
+            state: DrawState::default(),
+            reads: l0,
+        });
+        s.cmds.push(Cmd::Dispatch {
+            reads: l1,
+            writes: l2,
+        });
+        s.cmds.push(Cmd::Draw {
+            state: DrawState::default(),
+            reads: Span::default(),
+        });
+        s.cmds.push(Cmd::Draw {
+            state: DrawState::default(),
+            reads: l3,
+        });
+        s.marks.push(Mark {
+            at: 2,
+            op: crate::marks::MarkOp::RenderEnable(false),
+        });
+
+        let p0 = s.piece(0..2, 0..0);
+        let p1 = s.piece(2..4, 0..1);
+        assert_eq!(p0.lists, vec![t(10), t(11), t(20), t(30), t(31), t(32)]);
+        assert_eq!(p1.lists, vec![t(40)]);
+        assert_eq!(p0.sealed, p0.cmds.len());
+        assert_eq!(p1.sealed, p1.cmds.len());
+        assert_eq!(p1.marks[0].at, 0);
+
+        let (mut full, mut split) = (Frame::new(), Frame::new());
+        full.append(&s);
+        split.append(&p0);
+        split.append(&p1);
+        assert_eq!(full.cmds.len(), split.cmds.len());
+        for (a, b) in full.cmds.iter().zip(split.cmds.iter()) {
+            match (*a, *b) {
+                (Cmd::Draw { reads: ra, .. }, Cmd::Draw { reads: rb, .. }) => {
+                    assert_eq!(full.list(ra), split.list(rb));
+                }
+                (
+                    Cmd::Dispatch {
+                        reads: ra,
+                        writes: wa,
+                    },
+                    Cmd::Dispatch {
+                        reads: rb,
+                        writes: wb,
+                    },
+                ) => {
+                    assert_eq!(full.list(ra), split.list(rb));
+                    assert_eq!(full.list(wa), split.list(wb));
+                }
+                _ => assert_eq!(a, b),
+            }
+        }
     }
 }

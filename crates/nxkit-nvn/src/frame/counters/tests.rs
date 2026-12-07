@@ -261,3 +261,43 @@ fn a_report_at_a_new_address_reads_the_report_at_its_place_in_the_frame_before()
     assert!(f.skips(1));
     assert_eq!(rc.take_stats().placed, 1);
 }
+
+#[test]
+fn many_reports_without_reset_grow_sums_linearly_and_match_exact_slots() {
+    let (mut rc, mut f) = (RenderConds::new(), Frame::new());
+    for i in 0..100u64 {
+        let mut s = stream(1, &[(1, report(0x100 + i * 16))]);
+        run(&mut rc, &mut f, Q, &s);
+        let _ = &mut s;
+    }
+    assert_eq!(f.counters.writes.len(), 100);
+    assert_eq!(f.counters.sums.len(), 100);
+    for (i, _) in f.counters.writes.iter().enumerate() {
+        let got = sums(&f, i);
+        let expected: Vec<u32> = (0..=i as u32).collect();
+        assert_eq!(got, expected, "write {i}");
+    }
+}
+
+#[test]
+fn interleaved_queues_and_resets_keep_exact_sums_and_zero_flags() {
+    let (mut rc, mut f) = (RenderConds::new(), Frame::new());
+    // Queue 1: reset, draw, report 0, draw, report 1
+    run(&mut rc, &mut f, Q, &stream(1, &[(0, reset()), (1, report(0x100))]));
+    // Queue 2 interrupts with its own reset + report + draw
+    run(&mut rc, &mut f, Q + 1, &stream(1, &[(0, reset()), (1, report(0x200))]));
+    // Queue 1 continues: empty submit then report (still non-zero since first draw wasn't reset), then reset + report (zero!)
+    run(&mut rc, &mut f, Q, &stream(1, &[(1, report(0x110))]));
+    run(&mut rc, &mut f, Q, &stream(0, &[(0, reset()), (0, report(0x120))]));
+    // Queue 1 draws again after reset -> non-zero
+    run(&mut rc, &mut f, Q, &stream(1, &[(0, report(0x130)), (1, report(0x140))]));
+
+    assert_eq!(sums(&f, 0), vec![0]);
+    assert_eq!(sums(&f, 1), vec![1]);
+    assert_eq!(sums(&f, 2), vec![0, 2]);
+    assert!(sums(&f, 3).is_empty());
+    assert!(sums(&f, 4).is_empty());
+    assert_eq!(sums(&f, 5), vec![3]);
+    let st = rc.take_stats();
+    assert_eq!(st.zero, 2); // reports at 0x120 and 0x130 had no draw since the second reset
+}

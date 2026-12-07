@@ -41,6 +41,7 @@ pub(super) fn run_prefix(
     inp: PrefixInput<'_>,
     barriers: &mut BarrierState,
     transfer: &mut Transfer,
+    frag_mem_cache: &mut crate::gpu::fragmem::FragMemCache,
     first: &mut CommandBuffer,
     stats: &mut EncodeStats,
 ) -> PrefixOutput {
@@ -167,13 +168,9 @@ pub(super) fn run_prefix(
                     && !crate::diag("watch"),
             );
             let merge_ns = nanos(t_merge, Instant::now());
-            let t_other = Instant::now();
-            let blit_written: FastSet<TexId> = textures
-                .values()
-                .filter(|r| r.desc.format.is_compressed())
-                .map(|r| r.barrier_id)
-                .collect();
+            let t_fm = Instant::now();
             let frag_mem_barrier = crate::gpu::fragmem::pass_frag_mem_barriers(
+                frag_mem_cache,
                 programs,
                 frame,
                 plan,
@@ -181,12 +178,16 @@ pub(super) fn run_prefix(
                 ords,
                 &pass_merge,
             );
+            let fm_ns = nanos(t_fm, Instant::now());
+            let t_gd = Instant::now();
             let gpu_driven = crate::barriers::bufs::collect_gpu_driven(
                 plan,
                 detail,
                 ords,
                 &pass_merge.tails,
             );
+            let gd_ns = nanos(t_gd, Instant::now());
+            let t_kp = Instant::now();
             let mut direct_kpass_tex: FastSet<TexId> = FastSet::default();
             {
                 let mut seen_barrier: FastSet<TexId> = FastSet::default();
@@ -232,7 +233,12 @@ pub(super) fn run_prefix(
                     }
                 }
             }
-            let other_ns = nanos(t_other, Instant::now());
+            let blit_written: FastSet<TexId> = textures
+                .values()
+                .filter(|r| r.desc.format.is_compressed())
+                .map(|r| r.barrier_id)
+                .collect();
+            let kp_ns = nanos(t_kp, Instant::now());
             (
                 (
                     aliases,
@@ -247,7 +253,9 @@ pub(super) fn run_prefix(
                     kpass_ns,
                     depth_ns,
                     merge_ns,
-                    other_ns,
+                    fm_ns,
+                    gd_ns,
+                    kp_ns,
                 ),
                 nanos(t_pl, Instant::now()),
             )
@@ -266,7 +274,9 @@ pub(super) fn run_prefix(
         kpass_ns,
         depth_ns,
         merge_ns,
-        other_ns,
+        fm_ns,
+        gd_ns,
+        kp_ns,
     ) = plan_parts;
     let t_barrier = Instant::now();
     let barrier_plan = barriers.plan_ordered_with_buf(
@@ -290,13 +300,15 @@ pub(super) fn run_prefix(
     stats.barrier_ns = stats.barrier_ns.saturating_add(barrier_ns);
     if hitch {
         eprintln!(
-            "DIAG hitch prefix: upload {:.2} ms, plan {:.2} ms (kpass {:.2}, depth {:.2}, merge {:.2}, other {:.2}), barrier {:.2} ms",
+            "DIAG hitch prefix: upload {:.2} ms, plan {:.2} ms (kpass {:.2}, depth {:.2}, merge {:.2}, fragmem {:.2}, gd {:.2}, kptex {:.2}), barrier {:.2} ms",
             upload_ns as f64 / 1e6,
             plan_ns as f64 / 1e6,
             kpass_ns as f64 / 1e6,
             depth_ns as f64 / 1e6,
             merge_ns as f64 / 1e6,
-            other_ns as f64 / 1e6,
+            fm_ns as f64 / 1e6,
+            gd_ns as f64 / 1e6,
+            kp_ns as f64 / 1e6,
             barrier_ns as f64 / 1e6,
         );
     }

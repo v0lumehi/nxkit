@@ -102,8 +102,8 @@ pub struct GpuBackend {
     /// it, `flush_frame` reads it without the lock of `gpu`.
     pool_hint: Arc<crate::bindless::marks::PoolHint>,
     walker: Arc<Mutex<Walker>>,
-    /// Sequence counter bumped on every `submit`, `submit_range`, and `flush_frame` to cancel stale background prewalks.
-    prewalk_seq: Arc<AtomicU64>,
+    /// Per-queue + global-flush epochs to cancel stale background prewalks without cross-queue interference.
+    prewalk_epoch: Arc<util::PrewalkEpoch>,
     /// The memory writes that the walker has not seen yet. It has a lock of its own, so a write never waits for a walk.
     invalidations: Arc<Invalidations>,
     /// Frees the detail of a frame off the game's render thread.
@@ -227,7 +227,7 @@ impl GpuBackend {
                 pool_ops: poolops::PoolOps::default(),
                 pool_hint,
                 walker: Arc::new(Mutex::new(walker)),
-                prewalk_seq: Arc::new(AtomicU64::new(0)),
+                prewalk_epoch: Arc::new(util::PrewalkEpoch::default()),
                 invalidations,
                 dropper: util::Dropper::default(),
                 snap_pool: Mutex::new(None),

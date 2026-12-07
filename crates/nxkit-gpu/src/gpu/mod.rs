@@ -281,6 +281,8 @@ pub struct Gpu {
     handle_trimmed_epoch: u64,
     /// True once any frame has bound `tex_pool` so [`pool_prepare`] begins maintaining pool marks and releases.
     ever_read_pool: bool,
+    /// Persistent cross-frame shader metadata cache for `frag_mem_barrier`.
+    frag_mem_cache: fragmem::FragMemCache,
     /// Reusable scratch collections for [`Gpu::fit_handles`].
     fit_scratch: handles::fit::FitScratch,
 }
@@ -362,6 +364,7 @@ impl Gpu {
             pool_cache_scale: 0,
             handle_trimmed_epoch: 0,
             ever_read_pool: false,
+            frag_mem_cache: fragmem::FragMemCache::default(),
             fit_scratch: Default::default(),
         })
     }

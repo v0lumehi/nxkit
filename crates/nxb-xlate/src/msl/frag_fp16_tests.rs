@@ -160,3 +160,43 @@ fn pins_coord_selectors_across_bool_comparisons() {
     assert!(out.contains("v600 = v10 * 0.25f;"), "{out}");
     assert!(out.contains("v601 = v600 + 0.001f;"), "{out}");
 }
+
+#[test]
+fn pins_loop_free_divisions_and_1hop_consumers_to_fp32() {
+    let mut s = String::from(
+        "#include <metal_stdlib>\nusing namespace metal;\n\
+         struct main0_in { float4 position [[position]]; };\n\
+         struct main0_out { float4 out0 [[color(0)]]; };\n\
+         void dm_body_main0(thread main0_out& out, main0_in in) {\n",
+    );
+    for i in 0..270 {
+        let _ = writeln!(s, "    float v{i};");
+    }
+    for i in 0..270 {
+        let _ = writeln!(s, "    v{i} = {i}.0f;");
+    }
+    s.push_str(
+        "    v260 = abs(v10);\n\
+         v261 = abs(v11);\n\
+         v262 = max(v260, v261);\n\
+         v263 = min(v260, v261);\n\
+         v264 = (1.0f / v262);\n\
+         v265 = (v263 * v264);\n\
+         v266 = (v20 * 0.5f);\n\
+         v268 = log2(v12);\n\
+         v269 = exp2(v268 * 2.0f);\n\
+         out.out0 = float4(v265, v267, v269, 1.0f);\n\
+         }\nfragment main0_out main0_f(main0_in in [[stage_in]]) { main0_out o; return o; }\n",
+    );
+    let out = try_lower_frag_fp16(&s).expect("loop-free shader with unrelated ALU should lower");
+    assert!(out.contains("half v20;"), "{out}");
+    assert!(out.contains("half v266;"), "{out}");
+    assert!(out.contains("float v262;"), "{out}");
+    assert!(out.contains("float v263;"), "{out}");
+    assert!(out.contains("float v264;"), "{out}");
+    assert!(out.contains("float v265;"), "{out}");
+    assert!(out.contains("v12 = 12.0f;"), "{out}");
+    assert!(out.contains("v268 = 268.0f;"), "{out}");
+    assert!(out.contains("v264 = (1.0f / v262);"), "{out}");
+    assert!(out.contains("v268 = log2(v12);"), "{out}");
+}

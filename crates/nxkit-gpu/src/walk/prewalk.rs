@@ -251,6 +251,7 @@ impl Walker {
                 records_before,
             );
             if aborted {
+                self.pw_stats.aborts += 1;
                 break;
             }
             out_pieces.push_back(PrePiece {
@@ -289,9 +290,13 @@ impl Walker {
         started: Instant,
     ) -> bool {
         let Some(pw) = self.prewalked.remove(&queue) else {
+            self.pw_stats.misses += 1;
+            self.pw_stats.miss_empty += 1;
             return false;
         };
         if pw.handles != handles {
+            self.pw_stats.misses += 1;
+            self.pw_stats.miss_key += 1;
             return false;
         }
         self.apply_prewalked_entry(mem, queue, pw, handles.len() as u32, started)
@@ -307,12 +312,15 @@ impl Walker {
         stop: Option<&[u64]>,
         started: Instant,
     ) -> bool {
-        let matches = self
-            .prewalked_pieces
-            .get(&queue)
-            .and_then(|q| q.front())
-            .is_some_and(|p| p.handle == handle && p.start == start && p.stop.as_deref() == stop);
+        let Some(front) = self.prewalked_pieces.get(&queue).and_then(|q| q.front()) else {
+            self.pw_stats.misses += 1;
+            self.pw_stats.miss_empty += 1;
+            return false;
+        };
+        let matches = front.handle == handle && front.start == start && front.stop.as_deref() == stop;
         if !matches {
+            self.pw_stats.misses += 1;
+            self.pw_stats.miss_key += 1;
             self.prewalked_pieces.remove(&queue);
             return false;
         }
@@ -360,6 +368,8 @@ impl Walker {
             || self.feedback.active()
             || !state_matches
         {
+            self.pw_stats.misses += 1;
+            self.pw_stats.miss_state += 1;
             return false;
         }
         let mut overlapping = FastSet::default();
@@ -424,6 +434,8 @@ impl Walker {
         c.draws += draws_added;
         c.dispatches += dispatches_added;
         let ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.pw_stats.hits += 1;
+        self.pw_stats.apply_ns = self.pw_stats.apply_ns.saturating_add(ns);
         c.ns += ns;
         if self.prof.on() {
             self.prof.report(

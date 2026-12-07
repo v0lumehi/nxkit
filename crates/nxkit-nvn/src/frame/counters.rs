@@ -20,8 +20,59 @@
 //! turns all of this off: every counter that the GPU counts is unknown again.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// Fast non-cryptographic hasher for integer/place counter tables.
+#[derive(Default)]
+pub(crate) struct FxHasher(u64);
+
+impl FxHasher {
+    #[inline]
+    fn mix(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut i = 0;
+        while i + 8 <= bytes.len() {
+            let chunk = u64::from_ne_bytes(bytes[i..i + 8].try_into().unwrap());
+            self.mix(chunk);
+            i += 8;
+        }
+        while i < bytes.len() {
+            self.mix(u64::from(bytes[i]));
+            i += 1;
+        }
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.mix(i);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.mix(u64::from(i));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.mix(i as u64);
+    }
+}
+
+/// Fast deterministic `HashMap` keyed by [`FxHasher`].
+pub(crate) type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
 
 use crate::frame::{Cmd, Frame};
 
@@ -172,14 +223,31 @@ pub struct Landed {
 
 #[derive(Debug, Default)]
 struct LandedMaps {
-    by_addr: HashMap<u64, (u64, u64)>,
-    by_place: HashMap<Place, (u64, u64)>,
+    by_addr: FxMap<u64, (u64, u64)>,
+    by_place: FxMap<Place, (u64, u64)>,
     newest: u64,
 }
 
+/// Held mutex guard over [`Landed`] maps for batched lookups within one `apply` call.
+pub(crate) struct LandedGuard<'a>(MutexGuard<'a, LandedMaps>);
+
+impl LandedGuard<'_> {
+    /// The value and sequence number of the last report that landed at `addr`.
+    #[inline]
+    pub(crate) fn get(&self, addr: u64) -> Option<(u64, u64)> {
+        self.0.by_addr.get(&addr).copied()
+    }
+
+    /// The value and sequence number of the last report that landed at `place`.
+    #[inline]
+    pub(crate) fn at_place(&self, place: Place) -> Option<(u64, u64)> {
+        self.0.by_place.get(&place).copied()
+    }
+}
+
 /// Puts `(value, seq)` at `key` unless a newer report is there. A full map keeps the newer half.
-fn put<K: std::hash::Hash + Eq>(
-    m: &mut HashMap<K, (u64, u64)>,
+fn put<K: std::hash::Hash + Eq, S: std::hash::BuildHasher>(
+    m: &mut HashMap<K, (u64, u64), S>,
     key: K,
     value: u64,
     seq: u64,
@@ -207,6 +275,11 @@ impl Landed {
         let newest = m.newest;
         put(&mut m.by_addr, addr, value, seq, newest);
         put(&mut m.by_place, place, value, seq, newest);
+    }
+
+    /// Acquires the landed maps lock once for batched queries.
+    pub(crate) fn lock(&self) -> LandedGuard<'_> {
+        LandedGuard(self.maps.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The value and sequence number of the last report that landed at `addr`.
@@ -265,15 +338,21 @@ struct QueueSlots {
     /// The first command of the open range.
     from: u32,
     /// For each counter type, the index in `slots` of the first slot after its last reset.
-    resets: HashMap<u32, usize>,
+    resets: FxMap<u32, usize>,
     /// The reports of the queue in the frame.
     reports: u32,
+    /// Range in `frame.counters.sums` where `slots[0..synced_slots]` already lives when contiguous.
+    sums_start: u32,
+    sums_end: u32,
+    synced_slots: usize,
+    /// Index in `slots` of the latest slot that contains at least one draw.
+    last_drawn_idx: Option<usize>,
 }
 
 /// The counted slots of the queues that use a GPU counter.
 #[derive(Debug, Default)]
 pub struct Counters {
-    queues: HashMap<usize, QueueSlots>,
+    queues: FxMap<usize, QueueSlots>,
     seq: u64,
     landed: Arc<Landed>,
 }
@@ -340,22 +419,31 @@ impl Counters {
         let place = (queue, q.reports);
         q.reports += 1;
         let reset = q.resets.get(&kind).copied();
-        let first = reset.unwrap_or(0);
-        let c = &mut frame.counters;
-        let start = c.sums.len() as u32;
-        let sums = q.slots.get(first..).unwrap_or(&[]);
+        let first = reset.unwrap_or(0).min(q.slots.len());
         // Without a reset in the frame the counter is what the GPU counted before, which the host does not know now.
-        let zero = reset.is_some()
-            && sums
-                .iter()
-                .all(|s| !c.drawn.get(*s as usize).copied().unwrap_or(true));
-        c.sums.extend(sums);
+        let zero = reset.is_some() && q.last_drawn_idx.is_none_or(|idx| idx < first);
+        let c = &mut frame.counters;
+        let sums_range = if q.slots.is_empty() {
+            let start = c.sums.len() as u32;
+            start..start
+        } else if q.synced_slots > 0 && c.sums.len() as u32 == q.sums_end {
+            c.sums.extend_from_slice(&q.slots[q.synced_slots..]);
+            q.synced_slots = q.slots.len();
+            q.sums_end = c.sums.len() as u32;
+            (q.sums_start + first as u32)..q.sums_end
+        } else {
+            q.sums_start = c.sums.len() as u32;
+            c.sums.extend_from_slice(&q.slots);
+            q.synced_slots = q.slots.len();
+            q.sums_end = c.sums.len() as u32;
+            (q.sums_start + first as u32)..q.sums_end
+        };
         c.writes.push(CounterWrite {
             addr,
             kind,
             seq,
             place,
-            sums: start..c.sums.len() as u32,
+            sums: sums_range,
         });
         if c.landed.is_none() {
             c.landed = Some(self.landed.clone());
@@ -370,6 +458,10 @@ impl Counters {
             q.open = None;
             q.resets.clear();
             q.reports = 0;
+            q.sums_start = 0;
+            q.sums_end = 0;
+            q.synced_slots = 0;
+            q.last_drawn_idx = None;
         }
     }
 
@@ -409,6 +501,9 @@ fn close(q: &mut QueueSlots, at: u32, frame: &mut Frame) {
             .get(q.from as usize..at as usize)
             .is_some_and(|r| r.iter().any(|c| matches!(c, Cmd::Draw { .. })));
         c.drawn[slot as usize] |= draws;
+        if draws {
+            q.last_drawn_idx = Some(q.slots.len() - 1);
+        }
         c.range(q.from..at, slot);
     }
     q.from = q.from.max(at);

@@ -230,9 +230,11 @@ impl SubmitWorker {
         &self,
         owned: impl FnOnce() -> Option<Job>,
         scoped: impl FnOnce() -> Option<Box<dyn FnOnce() + Send + 'a>>,
+        walk_ns: Option<&std::sync::atomic::AtomicU64>,
         decode: impl FnOnce() -> Option<E>,
     ) -> Option<E> {
         let qos = nxkit_hos::sys::current_qos();
+        let t_walk = walk_ns.map(|_| std::time::Instant::now());
         if let Some(run) = owned()
             && let Ok(pending) = self.start(Box::new(move || {
                 if let Some(q) = qos {
@@ -245,10 +247,16 @@ impl SubmitWorker {
             if let Err(p) = crate::nvn::frametime::sub(3, || pending.join()) {
                 std::panic::resume_unwind(p);
             }
+            if let (Some(slot), Some(t)) = (walk_ns, t_walk) {
+                slot.fetch_add(
+                    t.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
             return failed;
         }
         let deferred = scoped();
-        std::thread::scope(|s| {
+        let out = std::thread::scope(|s| {
             let walk = deferred.map(|run| {
                 s.spawn(move || {
                     if let Some(q) = qos {
@@ -264,7 +272,14 @@ impl SubmitWorker {
                 std::panic::resume_unwind(p);
             }
             failed
-        })
+        });
+        if let (Some(slot), Some(t)) = (walk_ns, t_walk) {
+            slot.fetch_add(
+                t.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        out
     }
 }
 

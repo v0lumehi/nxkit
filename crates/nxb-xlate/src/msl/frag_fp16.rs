@@ -97,6 +97,7 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
     let mut seeds_fwd: HashSet<&str> = HashSet::new();
     let mut seeds_copy: HashSet<&str> = HashSet::new();
     let mut epilogue_pin: HashSet<&str> = HashSet::new();
+    let mut div_lhs: Vec<&str> = Vec::new();
     let mut true_bitcast_pin: HashSet<&str> = HashSet::new();
     let mut int_from_f: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut int_copy_adj: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -129,6 +130,9 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
         if s.starts_with("out.") {
             collect_v_idents(s, &mut epilogue_pin);
         }
+        if s.contains("isnan(") || s.contains("isinf(") || s.contains("0x7f800000u") {
+            collect_v_idents(s, &mut seeds_bwd);
+        }
 
         let Some((_, lhs_v, rhs)) = parse_v_assign(s) else {
             continue;
@@ -150,6 +154,17 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
 
         if last_loop_close.is_some_and(|lc| i >= lc) && is_float_var(lhs_v) {
             epilogue_pin.insert(lhs_v);
+        } else if last_loop_close.is_none()
+            && (rhs.contains(" / ")
+                || rhs.contains("rsqrt(")
+                || rhs.contains("log2(")
+                || rhs.contains("exp2("))
+        {
+            if is_float_var(lhs_v) {
+                epilogue_pin.insert(lhs_v);
+                div_lhs.push(lhs_v);
+            }
+            collect_v_idents(rhs, &mut seeds_bwd);
         }
         if has_rounding_call(rhs) {
             epilogue_pin.insert(lhs_v);
@@ -219,6 +234,19 @@ pub fn try_lower_frag_fp16(msl: &str) -> Option<String> {
                 }
             }
         });
+    }
+
+    for dv in div_lhs {
+        if let Some(consumers) = adj_fwd.get(dv) {
+            for &c in consumers {
+                epilogue_pin.insert(c);
+                if let Some(ops) = adj_rev.get(c) {
+                    for &op in ops {
+                        seeds_bwd.insert(op);
+                    }
+                }
+            }
+        }
     }
 
     let bwd = propagate_directed(seeds_bwd, &adj_rev);

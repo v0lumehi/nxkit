@@ -69,6 +69,39 @@ pub(super) fn hitch_on() -> bool {
     *HITCH.get_or_init(|| nxkit_nvn::diag::on("hitch"))
 }
 
+/// Per-pump phase breakdown accumulated under `NXKIT_DIAG=hitch` for `rt-release`.
+#[derive(Default)]
+pub(super) struct PumpProf {
+    pub(super) decode_ns: AtomicU64,
+    pub(super) walk_ns: AtomicU64,
+    pub(super) append_ns: AtomicU64,
+    pub(super) submits: AtomicU32,
+    pub(super) pieces_first: AtomicU32,
+    pub(super) pieces_rest: AtomicU32,
+}
+
+impl PumpProf {
+    pub(super) fn reset(&self) {
+        self.decode_ns.store(0, Ordering::Relaxed);
+        self.walk_ns.store(0, Ordering::Relaxed);
+        self.append_ns.store(0, Ordering::Relaxed);
+        self.submits.store(0, Ordering::Relaxed);
+        self.pieces_first.store(0, Ordering::Relaxed);
+        self.pieces_rest.store(0, Ordering::Relaxed);
+    }
+
+    pub(super) fn take_tuple(&self) -> (u64, u64, u64, u32, u32, u32) {
+        (
+            self.decode_ns.swap(0, Ordering::Relaxed),
+            self.walk_ns.swap(0, Ordering::Relaxed),
+            self.append_ns.swap(0, Ordering::Relaxed),
+            self.submits.swap(0, Ordering::Relaxed),
+            self.pieces_first.swap(0, Ordering::Relaxed),
+            self.pieces_rest.swap(0, Ordering::Relaxed),
+        )
+    }
+}
+
 /// Guest memory for the front end: the range that the host named with `nxkit_abi::guest::set_range`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct GuestMemory;
@@ -242,6 +275,7 @@ pub(crate) struct Gpu {
     pub(crate) textures: Registry<TexId>,
     /// The guest address of an initialised `NVNprogram` to its stages. The program group maintains it.
     pub(crate) programs: Registry<ProgramRecord>,
+    pump_prof: PumpProf,
     #[cfg(test)]
     cb_ids: Registry<usize>,
     #[cfg(test)]
@@ -287,6 +321,7 @@ impl Gpu {
             vpools,
             textures: Registry::new(),
             programs: Registry::new(),
+            pump_prof: PumpProf::default(),
             #[cfg(test)]
             cb_ids: Registry::new(),
             #[cfg(test)]
@@ -486,12 +521,19 @@ impl Gpu {
         self.flushed.store(fence.0, Ordering::Release);
         self.predecode_gen.fetch_add(1, Ordering::Release);
         if hitch {
+            let (dec_ns, walk_ns, app_ns, sub, p0, pn) = self.pump_prof.take_tuple();
+            let ms = |ns: u64| ns as f64 / 1e6;
             let (lock_ns, pump_ns) = timings_ns.unwrap_or((0, 0));
-            let l_ms = lock_ns as f64 / 1e6;
-            let p_ms = pump_ns as f64 / 1e6;
-            let e_ms = end_frame_ns.unwrap_or(0) as f64 / 1e6;
-            let f_ms = flush_owned_ns.unwrap_or(0) as f64 / 1e6;
-            eprintln!("DIAG hitch rt-release: lock {l_ms:.2} ms, pump {p_ms:.2} ms, end_frame {e_ms:.2} ms, flush_owned {f_ms:.2} ms");
+            let l_ms = ms(lock_ns);
+            let p_ms = ms(pump_ns);
+            let e_ms = ms(end_frame_ns.unwrap_or(0));
+            let f_ms = ms(flush_owned_ns.unwrap_or(0));
+            eprintln!(
+                "DIAG hitch rt-release: lock {l_ms:.2} ms, pump {p_ms:.2} ms (dec {:.2}, walk {:.2}, app {:.2}, sub {sub}, p0 {p0}, pN {pn}), end_frame {e_ms:.2} ms, flush_owned {f_ms:.2} ms",
+                ms(dec_ns),
+                ms(walk_ns),
+                ms(app_ns),
+            );
         }
         sent?;
         Ok(fence)
@@ -551,17 +593,30 @@ impl Gpu {
         origin_lower_left: bool,
     ) -> AbiResult<()> {
         self.queue_flush.submitted();
+        let hitch = hitch_on();
+        if hitch {
+            self.pump_prof.submits.fetch_add(1, Ordering::Relaxed);
+        }
+        let walk_prof = hitch.then(|| &self.pump_prof.walk_ns);
         let failed = self.submit_worker.run(
             || {
                 self.backend
                     .submit_owned(queue, handles.to_vec(), origin_lower_left)
             },
             || self.backend.submit(queue, handles, origin_lower_left),
+            walk_prof,
             || {
                 super::frametime::sub(2, || {
-                    handles
+                    let t = hitch.then(std::time::Instant::now);
+                    let r = handles
                         .iter()
-                        .find_map(|h| front.submit_on(queue as usize, *h).err())
+                        .find_map(|h| front.submit_on(queue as usize, *h).err());
+                    if let Some(t) = t {
+                        self.pump_prof
+                            .decode_ns
+                            .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
+                    r
                 })
             },
         );

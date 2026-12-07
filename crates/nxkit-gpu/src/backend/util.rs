@@ -1,6 +1,42 @@
 //! Free helpers of the backend: the fence-ordered take, the frame check, the drop thread and the diagnostic switches.
 
 use super::*;
+use crate::fastmap::FastMap;
+
+/// Epoch tracking for speculative prewalks: per-queue submit counters paired with a global flush counter so a
+/// submit on queue B does not cancel a queued prewalk on queue A, while any flush invalidates all queues.
+#[derive(Default)]
+pub(super) struct PrewalkEpoch {
+    flush: AtomicU64,
+    queues: Mutex<FastMap<u64, u64>>,
+}
+
+impl PrewalkEpoch {
+    /// Increments the global flush counter, invalidating every queued prewalk on every queue.
+    pub(super) fn bump_flush(&self) {
+        self.flush.fetch_add(1, Ordering::Release);
+    }
+
+    /// Increments the epoch of `queue`, invalidating stale queued prewalks only on `queue`.
+    pub(super) fn bump_queue(&self, queue: u64) {
+        let mut q = locked(&self.queues);
+        let slot = q.entry(queue).or_insert(0);
+        *slot = slot.wrapping_add(1);
+    }
+
+    /// Captures `(flush, queue_epoch)` when enqueueing a prewalk for `queue`.
+    pub(super) fn snapshot(&self, queue: u64) -> (u64, u64) {
+        let f = self.flush.load(Ordering::Acquire);
+        let qe = locked(&self.queues).get(&queue).copied().unwrap_or(0);
+        (f, qe)
+    }
+
+    /// True if neither `flush` nor `queue`'s submit epoch has changed since `snap`.
+    pub(super) fn matches(&self, queue: u64, snap: (u64, u64)) -> bool {
+        self.flush.load(Ordering::Acquire) == snap.0
+            && locked(&self.queues).get(&queue).copied().unwrap_or(0) == snap.1
+    }
+}
 
 /// Takes the entries of the frames up to fence `upto` out of `held`.
 pub(super) fn take_due<T>(held: &Mutex<Vec<(u64, T)>>, upto: u64) -> Vec<(u64, T)> {

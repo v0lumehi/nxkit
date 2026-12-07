@@ -58,11 +58,21 @@ impl FrameDetail {
         self.has_flag(DRAW_FLAG_GEOMETRY, |d| d.program.geometry.is_some())
     }
 
+    #[inline]
+    fn note_frag_key(&mut self, d: &DrawDetail) {
+        if let Some(k) = d.program.fragment.as_ref().filter(|k| !k.is_empty())
+            && self.frag_keys.last().is_none_or(|prev| !Arc::ptr_eq(prev, k))
+        {
+            self.frag_keys.push(Arc::clone(k));
+        }
+    }
+
     pub(crate) fn push_draw(&mut self, d: Arc<DrawDetail>) {
         let f = draw_flags_of_one(&d);
         if self.draws.is_empty() || self.draw_flags & DRAW_FLAG_KNOWN != 0 {
             self.draw_flags |= f;
         }
+        self.note_frag_key(&d);
         self.note_draw_textures(&d);
         self.draws.push(d);
     }
@@ -70,6 +80,9 @@ impl FrameDetail {
     pub(crate) fn extend_draws_with_flags(&mut self, draws: &[Arc<DrawDetail>], flags: u8) {
         if self.draws.is_empty() || self.draw_flags & DRAW_FLAG_KNOWN != 0 {
             self.draw_flags |= flags | DRAW_FLAG_KNOWN;
+        }
+        for d in draws {
+            self.note_frag_key(d);
         }
         // The texture handles of the draws of a template are not in the lists.
         self.tex_handles_broken();

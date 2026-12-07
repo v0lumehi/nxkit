@@ -156,61 +156,9 @@ impl Gpu {
             );
         }
         let r = crate::nvn::frametime::sub(6, || self.pump(&mut front, &mut gate));
-        enum PreTarget {
-            Whole {
-                handles: Vec<CommandHandle>,
-                origin: bool,
-            },
-            Pieces {
-                pieces: Vec<(CommandHandle, Vec<u64>, Option<Vec<u64>>)>,
-                pre_handles: Vec<CommandHandle>,
-                origin: bool,
-            },
-        }
-        let pre = if r.is_ok() && gate.on {
-            let held_q: Vec<&Held> = gate.held.iter().filter(|h| h.queue == queue).collect();
-            if held_q.len() == 1
-                && let Op::Submit { handles, origin } = &held_q[0].op
-            {
-                Some(PreTarget::Whole {
-                    handles: handles.clone(),
-                    origin: *origin,
-                })
-            } else if !held_q.is_empty()
-                && held_q.iter().all(|h| matches!(h.op, Op::Piece { .. }))
-            {
-                let mut origin = false;
-                let mut pieces = Vec::with_capacity(held_q.len());
-                let mut pre_handles = Vec::new();
-                for (i, h) in held_q.iter().enumerate() {
-                    if let Op::Piece {
-                        handle,
-                        start,
-                        stop,
-                        origin: orig,
-                        ..
-                    } = &h.op
-                    {
-                        if i == 0 {
-                            origin = *orig;
-                        }
-                        if *start == [handle.0] {
-                            pre_handles.push(*handle);
-                        }
-                        pieces.push((*handle, start.clone(), stop.clone()));
-                    }
-                }
-                Some(PreTarget::Pieces {
-                    pieces,
-                    pre_handles,
-                    origin,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let pre = (r.is_ok() && gate.on)
+            .then(|| pick_pretarget(&gate, queue))
+            .flatten();
         drop(gate);
         if let Some(target) = pre {
             let qos = nxkit_hos::sys::current_qos();
@@ -385,6 +333,9 @@ impl Gpu {
             let t0 = hitch.then(std::time::Instant::now);
             let mut front = self.lock();
             let lock_ns = t0.map(|t| t.elapsed().as_nanos() as u64);
+            if hitch {
+                self.pump_prof.reset();
+            }
             let t_pump = hitch.then(std::time::Instant::now);
             let from = front.frame().cmds.len();
             let mut gate = self.gate();
@@ -506,11 +457,16 @@ impl Gpu {
     /// Runs the oldest op of each queue whose waits are satisfied, again and again, oldest first.
     fn pump(&self, front: &mut Front, gate: &mut Gate) -> AbiResult<()> {
         let mut first = Ok(());
+        let mut seen_queues = Vec::new();
+        let mut heads = Vec::new();
         'scan: loop {
-            for i in gate.heads() {
-                let marks = self.marks_of(front, &mut gate.held[i]);
+            gate.heads_into(&mut seen_queues, &mut heads);
+            for &i in &heads {
                 let queue = gate.held[i].queue;
-                if let Some(b) = gate.blocker(queue, &marks, &Guest) {
+                Self::ensure_marks(front, &mut gate.held[i]);
+                let blocker =
+                    gate.blocker(queue, gate.held[i].marks.as_deref().unwrap_or(&[]), &Guest);
+                if let Some(b) = blocker {
                     if !gate.held[i].counted {
                         gate.held[i].counted = true;
                         if gateseq::active() {
@@ -576,22 +532,26 @@ impl Gpu {
         first
     }
 
+    /// Ensures `h.marks` is populated without cloning.
+    fn ensure_marks(front: &mut Front, h: &mut Held) {
+        if h.marks.is_none() {
+            let mut m = Vec::new();
+            if let Op::Submit { handles, .. } = &h.op
+                && let Err(e) = front.queue_marks(h.queue as usize, handles, &mut m)
+            {
+                log_once(
+                    "nvnQueueSubmitCommands-marks",
+                    format_args!("nvnQueueSubmitCommands: the waits of a submit cannot be read: {e}"),
+                );
+            }
+            h.marks = Some(m);
+        }
+    }
+
     /// The waits and signals of a held op, read once.
     fn marks_of(&self, front: &mut Front, h: &mut Held) -> Vec<MarkOp> {
-        if let Some(m) = &h.marks {
-            return m.clone();
-        }
-        let mut m = Vec::new();
-        if let Op::Submit { handles, .. } = &h.op
-            && let Err(e) = front.queue_marks(h.queue as usize, handles, &mut m)
-        {
-            log_once(
-                "nvnQueueSubmitCommands-marks",
-                format_args!("nvnQueueSubmitCommands: the waits of a submit cannot be read: {e}"),
-            );
-        }
-        h.marks = Some(m.clone());
-        m
+        Self::ensure_marks(front, h);
+        h.marks.as_deref().unwrap_or(&[]).to_vec()
     }
 
     /// Runs a held op: a submit goes to the frame, and its fences and signals count from now.
@@ -685,6 +645,131 @@ impl Gpu {
                 s.fences,
                 s.cpu_signals
             );
+        }
+    }
+}
+
+enum PreTarget {
+    Whole {
+        handles: Vec<CommandHandle>,
+        origin: bool,
+    },
+    Pieces {
+        pieces: Vec<(CommandHandle, Vec<u64>, Option<Vec<u64>>)>,
+        pre_handles: Vec<CommandHandle>,
+        origin: bool,
+    },
+}
+
+/// Selects the next held work on `queue` to speculatively prewalk/predecode, skipping leading sync ops and stopping
+/// at any boundary after the first submit or contiguous run of pieces.
+fn pick_pretarget(gate: &Gate, queue: u64) -> Option<PreTarget> {
+    let mut iter = gate
+        .held
+        .iter()
+        .filter(|h| h.queue == queue)
+        .skip_while(|h| matches!(h.op, Op::Fence { .. } | Op::Wait { .. }))
+        .peekable();
+    match &iter.peek()?.op {
+        Op::Submit { handles, origin } => Some(PreTarget::Whole {
+            handles: handles.clone(),
+            origin: *origin,
+        }),
+        Op::Piece { .. } => {
+            let mut origin = false;
+            let mut pieces = Vec::new();
+            let mut pre_handles = Vec::new();
+            for (i, h) in iter.enumerate() {
+                let Op::Piece {
+                    handle,
+                    start,
+                    stop,
+                    origin: orig,
+                    ..
+                } = &h.op
+                else {
+                    break;
+                };
+                if i == 0 {
+                    origin = *orig;
+                }
+                if *start == [handle.0] {
+                    pre_handles.push(*handle);
+                }
+                pieces.push((*handle, start.clone(), stop.clone()));
+            }
+            Some(PreTarget::Pieces {
+                pieces,
+                pre_handles,
+                origin,
+            })
+        }
+        Op::Fence { .. } | Op::Wait { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn piece_op(handle: u64, start: Vec<u64>, stop: Option<Vec<u64>>) -> Op {
+        Op::Piece {
+            handle: CommandHandle(handle),
+            start,
+            stop,
+            origin: true,
+            cuts: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn pick_pretarget_skips_leading_syncs_and_ignores_trailing_ops() {
+        let mut gate = Gate::new(true);
+        gate.push(1, Op::Wait { sync: 1 });
+        gate.push(
+            1,
+            Op::Submit {
+                handles: vec![CommandHandle(0x100)],
+                origin: false,
+            },
+        );
+        gate.push(
+            1,
+            Op::Submit {
+                handles: vec![CommandHandle(0x200)],
+                origin: true,
+            },
+        );
+        match pick_pretarget(&gate, 1) {
+            Some(PreTarget::Whole { handles, origin }) => {
+                assert_eq!(handles, vec![CommandHandle(0x100)]);
+                assert!(!origin);
+            }
+            _ => panic!("expected Whole target"),
+        }
+
+        let mut gate2 = Gate::new(true);
+        gate2.push(2, Op::Fence { sync: 7 });
+        gate2.push(2, piece_op(0x300, vec![0x300], Some(vec![0x340])));
+        gate2.push(2, piece_op(0x300, vec![0x340], None));
+        gate2.push(
+            2,
+            Op::Submit {
+                handles: vec![CommandHandle(0x400)],
+                origin: false,
+            },
+        );
+        match pick_pretarget(&gate2, 2) {
+            Some(PreTarget::Pieces {
+                pieces,
+                pre_handles,
+                origin,
+            }) => {
+                assert_eq!(pieces.len(), 2);
+                assert_eq!(pre_handles, vec![CommandHandle(0x300)]);
+                assert!(origin);
+            }
+            _ => panic!("expected Pieces target"),
         }
     }
 }

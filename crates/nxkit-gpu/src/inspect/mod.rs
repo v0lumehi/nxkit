@@ -224,7 +224,8 @@ pub(crate) fn before(
 }
 
 /// Starts a frame. True when the frame is captured: the caller waits for the GPU at its end and calls [`finish`].
-pub(crate) fn begin(frame: u64) -> bool {
+/// When `Want::Frame` is pending without a `Cmd::Present`, leaves the capture armed for the next present flush.
+pub(crate) fn begin(frame: u64, has_present: bool) -> bool {
     if FLAGS.load(Ordering::Relaxed) & (PENDING | RUNNING) == 0 {
         return false;
     }
@@ -236,6 +237,13 @@ pub(crate) fn begin(frame: u64) -> bool {
         ));
     }
     set(RUNNING | HOOKS, false);
+    if st
+        .job
+        .as_ref()
+        .is_some_and(|j| j.want == Want::Frame && !has_present)
+    {
+        return false;
+    }
     let Some(job) = st.job.take() else {
         set(PENDING, false);
         return false;

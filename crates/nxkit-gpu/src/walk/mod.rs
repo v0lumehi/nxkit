@@ -175,6 +175,19 @@ pub(crate) struct WalkCounters {
 /// A uniform buffer range: its GPU address and size.
 type SnapKey = (u64, u32);
 
+/// Speculative prewalk outcomes since the last frame flush, reported under `NXKIT_DIAG=hitch`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PreWalkStats {
+    pub(super) hits: u32,
+    pub(super) misses: u32,
+    pub(super) miss_empty: u32,
+    pub(super) miss_key: u32,
+    pub(super) miss_state: u32,
+    pub(super) aborts: u32,
+    pub(super) invalidations: u32,
+    pub(super) apply_ns: u64,
+}
+
 /// Reads recordings into the detail of the frame that is being built.
 pub(crate) struct Walker {
     counters: WalkCounters,
@@ -235,6 +248,7 @@ pub(crate) struct Walker {
     prewalked: FastMap<u64, prewalk::PreWalked>,
     /// Cached speculative piece walks per held queue, consumed by [`Walker::submit_range`] in order.
     prewalked_pieces: FastMap<u64, std::collections::VecDeque<prewalk::PrePiece>>,
+    pw_stats: PreWalkStats,
     has_snapshots: std::cell::Cell<bool>,
 }
 
@@ -276,8 +290,14 @@ impl Walker {
             prewalk_ubos: std::cell::RefCell::new(Vec::new()),
             prewalked: FastMap::default(),
             prewalked_pieces: FastMap::default(),
+            pw_stats: PreWalkStats::default(),
             has_snapshots: std::cell::Cell::new(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_prewalked(&self, queue: u64) -> bool {
+        self.prewalked.contains_key(&queue)
     }
 
     pub(crate) fn program_set(&mut self, program: u64, keys: &[StageKey]) {
@@ -429,6 +449,20 @@ impl Walker {
         self.frame_snaps.get_mut().clear();
         self.prewalked.clear();
         self.prewalked_pieces.clear();
+        let s = std::mem::take(&mut self.pw_stats);
+        if crate::diag("hitch") && (s.hits + s.misses + s.aborts + s.invalidations) > 0 {
+            eprintln!(
+                "DIAG hitch prewalk: hits {} misses {} (empty {}, key {}, state {}) aborts {} inval {} apply {:.2} ms",
+                s.hits,
+                s.misses,
+                s.miss_empty,
+                s.miss_key,
+                s.miss_state,
+                s.aborts,
+                s.invalidations,
+                s.apply_ns as f64 / 1e6,
+            );
+        }
         let mut out = std::mem::take(&mut self.out);
         out.has_snapshots = self.has_snapshots.replace(false);
         out.mark_known_if_empty();

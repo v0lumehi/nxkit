@@ -50,6 +50,7 @@ impl Gpu {
         {
             self.programs.set_swaps(swaps);
             self.reads_decl.clear();
+            self.frag_mem_cache.clear();
             self.icbs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -63,12 +64,12 @@ impl Gpu {
         let diag_frame = crate::diag::begin_frame();
         crate::patch::frame_begin(plan.passes.len(), detail.draws.len());
         let lum = crate::lum::begin();
-        let capture = crate::inspect::begin(diag_frame);
+        let has_present = frame.cmds.iter().any(|c| matches!(c, Cmd::Present(_)));
+        let capture = crate::inspect::begin(diag_frame, has_present);
         let dump_bytes = (capture && crate::inspect::wants_dump())
             .then(|| self.capture_dump(frame, plan, detail, view, pools, scale));
         let tracing = crate::inspect::trace_begin(&self.ctx);
         let scan = crate::nanscan::begin(&self.ctx);
-        let has_present = frame.cmds.iter().any(|c| matches!(c, Cmd::Present(_)));
         let flicker_slot =
             crate::inspect::flicker_begin_slot(diag_frame, detail.draws.len() as u32, has_present);
         let t0 = Instant::now();
@@ -350,6 +351,7 @@ impl Gpu {
                 prefix_inp,
                 &mut self.barriers,
                 &mut self.transfer,
+                &mut self.frag_mem_cache,
                 first,
                 &mut stats,
             );
@@ -373,6 +375,7 @@ impl Gpu {
                             prefix_inp,
                             &mut self.barriers,
                             &mut self.transfer,
+                            &mut self.frag_mem_cache,
                             first,
                             &mut stats,
                         )

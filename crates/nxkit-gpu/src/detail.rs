@@ -515,6 +515,8 @@ pub struct FrameDetail {
     pub(crate) has_snapshots: bool,
     /// Bitmask of `DRAW_FLAG_*` summary properties for `draws`.
     pub(crate) draw_flags: u8,
+    /// Fragment program keys used by `draws` (with consecutive pointer-identical keys coalesced).
+    pub(crate) frag_keys: Vec<Arc<str>>,
     /// The texture handles of `draws` and `dispatches` from the walker (`detail/texlist.rs`).
     pub(crate) tex_handles: texlist::TexHandles,
 }
@@ -535,6 +537,15 @@ impl FrameDetail {
             } else {
                 0
             };
+        }
+        if !other.frag_keys.is_empty() {
+            let skip = usize::from(
+                self.frag_keys
+                    .last()
+                    .zip(other.frag_keys.first())
+                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b)),
+            );
+            self.frag_keys.extend(other.frag_keys.drain(skip..));
         }
         self.draws.append(&mut other.draws);
         self.clears.append(&mut other.clears);

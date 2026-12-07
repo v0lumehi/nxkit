@@ -525,6 +525,7 @@ pub(super) fn read_detail(r: &mut Reader<'_>) -> Result<FrameDetail, String> {
         runs,
         has_snapshots,
         draw_flags,
+        frag_keys: Vec::new(),
         tex_handles: Default::default(),
     })
 }

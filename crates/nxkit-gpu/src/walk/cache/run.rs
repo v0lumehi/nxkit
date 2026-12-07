@@ -46,11 +46,15 @@ impl Walker {
         self.invalidations.drain(&mut ranges);
         crate::walk::prewalk::sort_and_merge(&mut ranges);
         if !ranges.is_empty() && !self.prewalked.is_empty() {
+            let before = self.prewalked.len();
             self.prewalked.retain(|_, pw| !pw.overlaps_any(&ranges));
+            self.pw_stats.invalidations += (before - self.prewalked.len()) as u32;
         }
         if !ranges.is_empty() && !self.prewalked_pieces.is_empty() {
+            let before = self.prewalked_pieces.len();
             self.prewalked_pieces
                 .retain(|_, pieces| !pieces.iter().any(|p| p.pw.overlaps_any(&ranges)));
+            self.pw_stats.invalidations += (before - self.prewalked_pieces.len()) as u32;
         }
         for (start, end) in ranges.drain(..) {
             self.cache.invalidate(start, end);

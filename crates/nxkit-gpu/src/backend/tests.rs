@@ -245,6 +245,44 @@ fn stale_owned_prewalk_is_skipped_after_submit_bumps_sequence() {
 }
 
 #[test]
+fn other_queue_submit_preserves_prewalk_while_flush_cancels_it() {
+    let Some((_guest, backend)) = backend(1 << 20) else {
+        return;
+    };
+    backend.device_modes(true, false);
+    let q1_prewalk = backend.prewalk_owned(1, Vec::new(), false).unwrap();
+    // Submitting on queue 2 must not cancel queue 1's queued prewalk.
+    if let Some(d) = backend.submit(2, &[], true) {
+        d();
+    }
+    q1_prewalk();
+    {
+        let walker = locked(&*backend.walker);
+        assert!(walker.has_prewalked(1));
+    }
+    // Flushing the frame cancels queued prewalks on all queues.
+    let q2_prewalk = backend.prewalk_owned(2, Vec::new(), true).unwrap();
+    let mut table = nxkit_nvn::resource::ResourceTable::default();
+    let descriptors = nxkit_nvn::descriptors::Descriptors::new();
+    backend
+        .flush_frame_owned(
+            Frame::default(),
+            PassPlan::default(),
+            FlushReason::Present,
+            Fence(1),
+            FlushCx {
+                table: &mut table,
+                descriptors: &descriptors,
+                vpools: None,
+            },
+        )
+        .unwrap();
+    q2_prewalk();
+    let walker = locked(&*backend.walker);
+    assert!(!walker.has_prewalked(2));
+}
+
+#[test]
 fn the_depth_mode_of_the_device_reaches_the_pipelines() {
     let Some((_guest, backend)) = backend(1 << 20) else {
         return;

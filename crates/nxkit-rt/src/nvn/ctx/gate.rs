@@ -160,16 +160,23 @@ impl Gate {
         });
     }
 
-    /// The index of the oldest held op of each queue, in hold order.
-    pub(crate) fn heads(&self) -> Vec<usize> {
-        let mut seen = Vec::new();
-        let mut out = Vec::new();
+    /// The index of the oldest held op of each queue, in hold order, reusing `seen` and `out`.
+    pub(crate) fn heads_into(&self, seen: &mut Vec<u64>, out: &mut Vec<usize>) {
+        seen.clear();
+        out.clear();
         for (i, h) in self.held.iter().enumerate() {
             if !seen.contains(&h.queue) {
                 seen.push(h.queue);
                 out.push(i);
             }
         }
+    }
+
+    /// The index of the oldest held op of each queue, in hold order.
+    pub(crate) fn heads(&self) -> Vec<usize> {
+        let mut seen = Vec::new();
+        let mut out = Vec::new();
+        self.heads_into(&mut seen, &mut out);
         out
     }
 
@@ -192,20 +199,26 @@ impl Gate {
 
     /// The first wait of `marks`, the work of `queue`, that is not satisfied. The signals before it in `marks` count.
     pub(crate) fn blocker(&self, queue: u64, marks: &[MarkOp], mem: &impl Words) -> Option<MarkOp> {
-        let mut local: HashMap<u64, u32> = HashMap::new();
+        let mut local: Vec<(u64, u32)> = Vec::new();
         for m in marks {
             match *m {
                 MarkOp::SignalEvent { event, mode, value } => {
                     if let Some((word, v)) = self.counter(event, mem) {
-                        let old = local.get(&word).copied().unwrap_or(v);
-                        local.insert(word, event_signalled(mode, old, value));
+                        if let Some((_, old)) = local.iter_mut().find(|(w, _)| *w == word) {
+                            *old = event_signalled(mode, *old, value);
+                        } else {
+                            local.push((word, event_signalled(mode, v, value)));
+                        }
                     }
                 }
                 MarkOp::WaitEvent { event, mode, value } => {
                     let Some((word, v)) = self.counter(event, mem) else {
                         continue;
                     };
-                    let current = local.get(&word).copied().unwrap_or(v);
+                    let current = local
+                        .iter()
+                        .find(|(w, _)| *w == word)
+                        .map_or(v, |&(_, x)| x);
                     if !event_wait_done(mode, current, value) {
                         return Some(*m);
                     }

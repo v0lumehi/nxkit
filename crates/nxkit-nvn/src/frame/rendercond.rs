@@ -201,7 +201,7 @@ pub type Evaluation = (u32, u64, Option<u64>, Option<u64>, Option<bool>);
 pub struct RenderConds {
     /// False while a queue renders nothing. A queue that is not here renders.
     off: HashMap<usize, bool>,
-    reports: HashMap<u64, Report>,
+    reports: crate::counters::FxMap<u64, Report>,
     flush: u64,
     stats: CondStats,
     /// The slots and reports of the GPU counters.
@@ -256,6 +256,8 @@ impl RenderConds {
             self.counters.end(queue, frame.cmds.len() as u32, frame);
             return;
         }
+        let landed = std::sync::Arc::clone(self.counters.landed());
+        let mut landed_guard: Option<crate::counters::LandedGuard<'_>> = None;
         let mut from = base;
         for m in marks {
             let at = base + m.at;
@@ -266,7 +268,14 @@ impl RenderConds {
                     (v, None, None)
                 }
                 MarkOp::RenderIf { mode, addr } => {
-                    let i = self.evaluate_with(mode, addr, &read, bits);
+                    let i = self.evaluate_with_landed(
+                        mode,
+                        addr,
+                        &read,
+                        bits,
+                        &landed,
+                        &mut landed_guard,
+                    );
                     let gc = if i.decision.render
                         && i.decision.forced == 0
                         && i.source == force::Source::Unknown
@@ -307,6 +316,7 @@ impl RenderConds {
             (on, from) = (next, at);
             (gpu_cond, gpu_from) = (next_gpu, at);
         }
+        drop(landed_guard);
         let end = frame.cmds.len() as u32;
         if !on {
             frame.disable(from..end);
@@ -415,6 +425,7 @@ impl RenderConds {
     }
 
     /// [`RenderConds::evaluate_with`] with the switches `bits`, so that a test does not depend on the global ones.
+    #[cfg(test)]
     fn evaluate_with(
         &mut self,
         mode: u32,
@@ -422,9 +433,23 @@ impl RenderConds {
         read: &impl Fn(u64) -> Option<u64>,
         bits: u8,
     ) -> gate::Info {
+        let landed = std::sync::Arc::clone(self.counters.landed());
+        let mut guard = None;
+        self.evaluate_with_landed(mode, addr, read, bits, &landed, &mut guard)
+    }
+
+    fn evaluate_with_landed<'a>(
+        &mut self,
+        mode: u32,
+        addr: u64,
+        read: &impl Fn(u64) -> Option<u64>,
+        bits: u8,
+        landed: &'a Landed,
+        landed_guard: &mut Option<crate::counters::LandedGuard<'a>>,
+    ) -> gate::Info {
         let (ra, rb) = (
-            self.counter(addr, read),
-            self.counter(addr.wrapping_add(16), read),
+            self.counter(addr, read, landed, landed_guard),
+            self.counter(addr.wrapping_add(16), read, landed, landed_guard),
         );
         let (a, b) = (ra.value(), rb.value());
         let r = match (mode, a, b) {
@@ -467,15 +492,21 @@ impl RenderConds {
         }
     }
 
-    fn counter(&self, addr: u64, read: &impl Fn(u64) -> Option<u64>) -> Read {
+    fn counter<'a>(
+        &self,
+        addr: u64,
+        read: &impl Fn(u64) -> Option<u64>,
+        landed: &'a Landed,
+        landed_guard: &mut Option<crate::counters::LandedGuard<'a>>,
+    ) -> Read {
         match self.reports.get(&addr) {
             Some(Report::Known { value, flush }) if self.flush - flush < KEEP_FLUSHES => {
                 Read::Known(*value)
             }
             Some(Report::Gpu { seq, place }) => {
-                let landed = self.counters.landed();
-                let at_place = || landed.at_place(*place);
-                gpu_read(*seq, landed.get(addr), at_place, stale_mode())
+                let guard = landed_guard.get_or_insert_with(|| landed.lock());
+                let at_place = || guard.at_place(*place);
+                gpu_read(*seq, guard.get(addr), at_place, stale_mode())
             }
             Some(Report::Unknown) => Read::Unknown,
             _ => read(addr).map_or(Read::Unknown, Read::Memory),

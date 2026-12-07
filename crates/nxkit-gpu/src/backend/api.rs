@@ -87,7 +87,7 @@ impl Backend for GpuBackend {
         handles: &'a [CommandHandle],
         origin_lower_left: bool,
     ) -> Option<Deferred<'a>> {
-        self.prewalk_seq.fetch_add(1, Ordering::Release);
+        self.prewalk_epoch.bump_queue(queue);
         self.walk_later(queue, origin_lower_left, move |w, mem| {
             w.submit(mem, queue, handles)
         })
@@ -99,7 +99,7 @@ impl Backend for GpuBackend {
         handles: Vec<CommandHandle>,
         origin_lower_left: bool,
     ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
-        self.prewalk_seq.fetch_add(1, Ordering::Release);
+        self.prewalk_epoch.bump_queue(queue);
         let device = self.device_lower_left.load(Ordering::Acquire);
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
@@ -129,16 +129,16 @@ impl Backend for GpuBackend {
         origin_lower_left: bool,
     ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
         let device = self.device_lower_left.load(Ordering::Acquire);
-        let seq = self.prewalk_seq.load(Ordering::Acquire);
+        let epoch = self.prewalk_epoch.snapshot(queue);
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
-        let prewalk_seq = Arc::clone(&self.prewalk_seq);
+        let prewalk_epoch = Arc::clone(&self.prewalk_epoch);
         Some(Box::new(move || {
-            if prewalk_seq.load(Ordering::Acquire) != seq {
+            if !prewalk_epoch.matches(queue, epoch) {
                 return;
             }
             let mut w = locked(&*walker);
-            if prewalk_seq.load(Ordering::Acquire) != seq {
+            if !prewalk_epoch.matches(queue, epoch) {
                 return;
             }
             w.device_origin(device);
@@ -159,7 +159,7 @@ impl Backend for GpuBackend {
         stop: Option<Vec<u64>>,
         origin_lower_left: bool,
     ) -> Option<Deferred<'_>> {
-        self.prewalk_seq.fetch_add(1, Ordering::Release);
+        self.prewalk_epoch.bump_queue(queue);
         self.walk_later(queue, origin_lower_left, move |w, mem| {
             w.submit_range(mem, queue, handle.0, &start, stop)
         })
@@ -173,7 +173,7 @@ impl Backend for GpuBackend {
         stop: Option<Vec<u64>>,
         origin_lower_left: bool,
     ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
-        self.prewalk_seq.fetch_add(1, Ordering::Release);
+        self.prewalk_epoch.bump_queue(queue);
         let device = self.device_lower_left.load(Ordering::Acquire);
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
@@ -196,16 +196,16 @@ impl Backend for GpuBackend {
         origin_lower_left: bool,
     ) -> Option<Box<dyn FnOnce() + Send + 'static>> {
         let device = self.device_lower_left.load(Ordering::Acquire);
-        let seq = self.prewalk_seq.load(Ordering::Acquire);
+        let epoch = self.prewalk_epoch.snapshot(queue);
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
-        let prewalk_seq = Arc::clone(&self.prewalk_seq);
+        let prewalk_epoch = Arc::clone(&self.prewalk_epoch);
         Some(Box::new(move || {
-            if prewalk_seq.load(Ordering::Acquire) != seq {
+            if !prewalk_epoch.matches(queue, epoch) {
                 return;
             }
             let mut w = locked(&*walker);
-            if prewalk_seq.load(Ordering::Acquire) != seq {
+            if !prewalk_epoch.matches(queue, epoch) {
                 return;
             }
             w.device_origin(device);
@@ -237,7 +237,7 @@ impl Backend for GpuBackend {
         fence: Fence,
         cx: FlushCx<'_>,
     ) -> BackendResult<()> {
-        self.prewalk_seq.fetch_add(1, Ordering::Release);
+        self.prewalk_epoch.bump_flush();
         let mut detail = {
             let mut walker = locked(&*self.walker);
             let counters = walker.take_counters();

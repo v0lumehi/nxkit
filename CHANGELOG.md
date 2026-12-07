@@ -4,6 +4,14 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+## 0.18.1 - 2026-12-07
+
+### Fixed
+
+- `nxkit-gpu`, `nxkit-host`: allow NVN memory pools inside writable module `.data`/`.bss` in the default `pools` mode while keeping 2 MiB slab promotion and compaction at `>= tls.start` and rejecting overlaps with executable module segments (fixes Kirby and the Forgotten Land #126, #148 and Kirby Star Allies #140).
+- `nxkit-svc-video`: export `movie::SetAllocator` (`_ZN5movie12SetAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_`) (fixes Hogwarts Legacy Switch 2 #141).
+- `nxb-split`, `nxb-build`, `nxb-rewrite`: guard near-EOF `BNSH`/`CTL` scans and `.bss` relocation target reads in raw shader extraction, bounds-check `BHD5` bucket tables with path/version context, prefix module shader scan errors with the module name (#143), include header/magic bytes on out-of-bounds Capcom `SDF` stage entries (#144), and include preceding A64 instructions on unrecognized jump-table dispatch errors (#147).
+
 ## 0.18.0 - 2026-12-07
 
 ### Added

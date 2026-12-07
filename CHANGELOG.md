@@ -4,6 +4,24 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+## 0.18.0 - 2026-12-07
+
+### Added
+
+- `nxkit-gpu`, `nxkit-host`, `nxkit-metal`: enable dedicated encoder-thread execution (`enc_thread`) and MetalFX present upscaling (`upscale`) globally by default, with `NXKIT_ENC_THREAD=0` and `NXKIT_PRESENT_UPSCALE=off` available as opt-out controls.
+
+### Changed
+
+- `nxb-xlate`, `nxb-shader`: lower compute float-add CAS loops to Metal 3.0 `atomic_float` with `simd_sum`, narrow eligible fragment shaders and `_bf` fetch variants via `half_tex` and bounded `frag_fp16`, parallelize `comp_fill` zero-fill dispatches, and enable stage-aware `no-invariance` options for task and compute shaders.
+- `nxkit-gpu`, `nxkit-nvn`, `nxkit-rt`: reduce CPU frame preparation and submission latency across prewalk/predecode, `Box<State>` `O(1)` prewalk application, `fragmem` fast-path scanning, `format_views` caching, `clearfold`/`passmerge` caching, single-lock `copyback`, 1-wave chunking, `Pool::aux` 2-way prefix overlap, and compact `SetRenderTargets` command encoding.
+- `nxkit-gpu`, `nxkit-host`, `nxkit-nvn`, `nxtitle`: remove obsolete `NXKIT_WALK_CACHE`, `NXKIT_PIPELINE_BASES`, `NXKIT_GUEST_WIRE`, `NXKIT_PULL`, `NXKIT_RENDERCOND=3d`, `NXKIT_VERIFY_CACHE`, `NXKIT_ARCHIVE_SHARDS`, `NXKIT_STREAM_COMMIT`, `NXKIT_GUEST_KEEP`, and `NXKIT_PIPELINE_ASYNC` switches along with 9 dead `Settings` fields (`present_snap`, `pso_mtl4`, `tex_flush_upload`, `tex_dirty_upload`, `tex_dyn_slots`, `render_cond`, `vconv_range`, `draw_barriers_game`, `upscaler_keys`), while keeping backwards-compatible parsing for older `game.json` manifests.
+
+### Fixed
+
+- `nxkit-gpu`, `nxkit-rt`: preserve rendered pixels across lossless view-flag texture upgrades and hold the `nvnTextureReadTexels` lock across `settle` to fix sky rendering in Pokémon Pokopia.
+- `nxkit-gpu`: use pass-valid dependency stages in split and transform-feedback barriers to eliminate vertex/geometry corruption in Xenoblade Chronicles 3.
+- `msl-parse`, `msl-sema`, `nxb-xlate`: keep `air-front` compatible with `dm_no_border` in `dm_bs`, `gmem_cache` lookup pointer arguments, and two-step `device atomic_uint*` casts.
+
 ## 0.17.1 - 2026-12-05
 
 ### Fixed

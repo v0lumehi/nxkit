@@ -104,6 +104,8 @@ pub struct GpuBackend {
     walker: Arc<Mutex<Walker>>,
     /// Per-queue + global-flush epochs to cancel stale background prewalks without cross-queue interference.
     prewalk_epoch: Arc<util::PrewalkEpoch>,
+    /// Lock-free readiness flags for queues with valid speculative prewalks waiting to be applied inline.
+    prewalk_ready: Arc<util::PrewalkReady>,
     /// The memory writes that the walker has not seen yet. It has a lock of its own, so a write never waits for a walk.
     invalidations: Arc<Invalidations>,
     /// Frees the detail of a frame off the game's render thread.
@@ -228,6 +230,7 @@ impl GpuBackend {
                 pool_hint,
                 walker: Arc::new(Mutex::new(walker)),
                 prewalk_epoch: Arc::new(util::PrewalkEpoch::default()),
+                prewalk_ready: Arc::new(util::PrewalkReady::default()),
                 invalidations,
                 dropper: util::Dropper::default(),
                 snap_pool: Mutex::new(None),

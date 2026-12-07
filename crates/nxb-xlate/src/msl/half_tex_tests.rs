@@ -85,3 +85,22 @@ kernel void main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0 [[buffer(0
 ";
     assert!(try_narrow_half_textures(msl).is_none());
 }
+
+#[test]
+fn preserves_float_for_fetch_variant_fb_ternary_while_narrowing_plain_textures() {
+    let msl = format!(
+        "{SAMPLE_HEADER}
+static void dm_body_main0(constant spvDescriptorSetBuffer0& spvDescriptorSet0, float4 fb0)
+{{
+    half v1, v2;
+    float2 t0 = float2(0.5f, 0.5f);
+    v1 = half((FX_0 == 0 ? fb0 : spvDescriptorSet0.fp_t_tcb_8.sample(spvDescriptorSet0.fp_t_tcb_8Smplr, t0)).x);
+    v2 = half(spvDescriptorSet0.fp_t_tcb_10.sample(spvDescriptorSet0.fp_t_tcb_10Smplr, t0).x);
+}}
+"
+    );
+
+    let out = try_narrow_half_textures(&msl).expect("should narrow non-fetched fp_t_tcb_10");
+    assert!(out.contains("texture2d<float> fp_t_tcb_8 [[id(0)]];"));
+    assert!(out.contains("texture2d<half> fp_t_tcb_10 [[id(2)]];"));
+}

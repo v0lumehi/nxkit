@@ -143,9 +143,8 @@ impl Builder<'_> {
                     words.word(3),
                 ]);
                 self.blockers |= super::BLOCK_TARGETS;
-                self.stream
-                    .cmds
-                    .push(Cmd::SetRenderTargets(self.st.targets));
+                let rt_idx = self.stream.push_rt_set(self.st.targets);
+                self.stream.cmds.push(Cmd::SetRenderTargets(rt_idx));
             }
             ExtCode::Draw => self.apply_draw(),
             ExtCode::Dispatch => self.apply_dispatch(),

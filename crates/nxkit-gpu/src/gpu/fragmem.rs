@@ -11,7 +11,6 @@ use nxkit_nvn::passes::{PassKind, PassPlan};
 use crate::detail::{CopyKind, DrawArgs, FrameDetail, Stage};
 use crate::fastmap::FastMap;
 use crate::ordinal::Ordinal;
-use crate::passmerge::PassMerge;
 use crate::programs::{BindKind, Programs, StageProgram};
 
 #[derive(Clone, Copy)]
@@ -242,7 +241,31 @@ fn draw_touches_write(
 }
 
 /// Computes `out[pass_index]` = true when `pass_index` must include `Stages::FRAGMENT` in `after`
+/// because an earlier render pass wrote fragment memory (`sbuf`, `gmem_log`, or `geometry`) that may overlap,
+/// without requiring `PassMerge` (safe because every `writes_memory` pass is a scheduling anchor).
+pub(super) fn pass_frag_mem_raw(
+    cache: &mut FragMemCache,
+    programs: &Programs,
+    frame: &Frame,
+    plan: &PassPlan,
+    detail: &FrameDetail,
+    ords: &[Ordinal],
+) -> Vec<bool> {
+    pass_frag_mem_inner(cache, programs, frame, plan, detail, ords, None)
+}
+
+/// Propagates `frag_mem_barrier` flags from merged tail passes onto their head pass.
+pub(super) fn fold_merged_tails(out: &mut [bool], tails: &FastMap<usize, Vec<usize>>) {
+    for (&pi, t) in tails {
+        if !out[pi] && t.iter().any(|&ti| out.get(ti).copied().unwrap_or(false)) {
+            out[pi] = true;
+        }
+    }
+}
+
+/// Computes `out[pass_index]` = true when `pass_index` must include `Stages::FRAGMENT` in `after`
 /// because an earlier render pass wrote fragment memory (`sbuf`, `gmem_log`, or `geometry`) that may overlap.
+#[cfg(test)]
 pub(super) fn pass_frag_mem_barriers(
     cache: &mut FragMemCache,
     programs: &Programs,
@@ -250,7 +273,22 @@ pub(super) fn pass_frag_mem_barriers(
     plan: &PassPlan,
     detail: &FrameDetail,
     ords: &[Ordinal],
-    pass_merge: &PassMerge,
+    pass_merge: &crate::passmerge::PassMerge,
+) -> Vec<bool> {
+    let order = (pass_merge.order.len() == plan.passes.len()).then_some(pass_merge.order.as_slice());
+    let mut out = pass_frag_mem_inner(cache, programs, frame, plan, detail, ords, order);
+    fold_merged_tails(&mut out, &pass_merge.tails);
+    out
+}
+
+fn pass_frag_mem_inner(
+    cache: &mut FragMemCache,
+    programs: &Programs,
+    frame: &Frame,
+    plan: &PassPlan,
+    detail: &FrameDetail,
+    ords: &[Ordinal],
+    order: Option<&[usize]>,
 ) -> Vec<bool> {
     let n = plan.passes.len();
     let out = vec![false; n];
@@ -277,8 +315,8 @@ pub(super) fn pass_frag_mem_barriers(
         }
     }
     let mut exec_of = vec![0usize; n];
-    if pass_merge.order.len() == n {
-        for (pos, &pi) in pass_merge.order.iter().enumerate() {
+    if let Some(ord) = order {
+        for (pos, &pi) in ord.iter().enumerate() {
             exec_of[pi] = pos;
         }
     } else {
@@ -297,11 +335,7 @@ pub(super) fn pass_frag_mem_barriers(
     // later passes (`ep' > ep`) unconditionally need a barrier and earlier passes (`ep' <= ep`)
     // never depend on writes at `ep' >= ep`, so scanning further draws is dead work.
     for ep in 0..n {
-        let pi = if pass_merge.order.len() == n {
-            pass_merge.order[ep]
-        } else {
-            ep
-        };
+        let pi = order.map_or(ep, |ord| ord[ep]);
         let p = &plan.passes[pi];
         if p.kind != PassKind::Render {
             continue;
@@ -393,7 +427,6 @@ pub(super) fn pass_frag_mem_barriers(
         plan,
         detail,
         ords,
-        pass_merge,
         &exec_of,
         &writes,
         conservative_from,
@@ -408,7 +441,6 @@ fn evaluate_passes(
     plan: &PassPlan,
     detail: &FrameDetail,
     ords: &[Ordinal],
-    pass_merge: &PassMerge,
     exec_of: &[usize],
     writes: &[FragWrite],
     conservative_from: Option<usize>,
@@ -449,6 +481,7 @@ fn evaluate_passes(
                 }
                 let mut prev = [(0usize, false); 4];
                 let mut prev_dptr = 0usize;
+                let mut last_combo = ((usize::MAX, 0usize, 0usize, 0usize), false);
                 for d in draws {
                     let dptr = std::sync::Arc::as_ptr(d) as usize;
                     if dptr == prev_dptr {
@@ -459,23 +492,40 @@ fn evaluate_passes(
                         hit = true;
                         break;
                     }
-                    let stages = [
-                        (Some(&d.program.vertex).filter(|k| !k.is_empty()), true),
-                        (d.program.fragment.as_ref().filter(|k| !k.is_empty()), false),
-                        (d.program.task.as_ref().filter(|k| !k.is_empty()), false),
-                        (d.program.mesh.as_ref().filter(|k| !k.is_empty()), false),
-                    ];
-                    if stages.into_iter().enumerate().any(|(si, (key, vertex))| {
-                        let Some(k) = key else { return false };
-                        let ptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
-                        if prev[si].0 == ptr {
-                            return prev[si].1;
-                        }
-                        let gmem =
-                            stage_meta(stage_cache, programs, k, ptr, vertex).has_gmem_or_geom;
-                        prev[si] = (ptr, gmem);
-                        gmem
-                    }) {
+                    let key_ptr = |k: Option<&std::sync::Arc<str>>| {
+                        k.filter(|k| !k.is_empty())
+                            .map_or(0, |k| std::sync::Arc::as_ptr(k).cast::<u8>() as usize)
+                    };
+                    let combo = (
+                        key_ptr(Some(&d.program.vertex).filter(|k| !k.is_empty())),
+                        key_ptr(d.program.fragment.as_ref()),
+                        key_ptr(d.program.task.as_ref()),
+                        key_ptr(d.program.mesh.as_ref()),
+                    );
+                    let gmem = if combo == last_combo.0 {
+                        last_combo.1
+                    } else {
+                        let stages = [
+                            (Some(&d.program.vertex).filter(|k| !k.is_empty()), true),
+                            (d.program.fragment.as_ref().filter(|k| !k.is_empty()), false),
+                            (d.program.task.as_ref().filter(|k| !k.is_empty()), false),
+                            (d.program.mesh.as_ref().filter(|k| !k.is_empty()), false),
+                        ];
+                        let any = stages.into_iter().enumerate().any(|(si, (key, vertex))| {
+                            let Some(k) = key else { return false };
+                            let ptr = std::sync::Arc::as_ptr(k).cast::<u8>() as usize;
+                            if prev[si].0 == ptr {
+                                return prev[si].1;
+                            }
+                            let g = stage_meta(stage_cache, programs, k, ptr, vertex)
+                                .has_gmem_or_geom;
+                            prev[si] = (ptr, g);
+                            g
+                        });
+                        last_combo = (combo, any);
+                        any
+                    };
+                    if gmem {
                         hit = true;
                         break;
                     }
@@ -537,11 +587,6 @@ fn evaluate_passes(
         out[pi] = hit;
     }
 
-    for (&pi, t) in &pass_merge.tails {
-        if !out[pi] && t.iter().any(|&ti| out.get(ti).copied().unwrap_or(false)) {
-            out[pi] = true;
-        }
-    }
     out
 }
 
@@ -550,6 +595,7 @@ mod tests {
     use super::*;
     use crate::detail::{DrawDetail, ProgramRef, UboDetail};
     use crate::ordinal::ordinals;
+    use crate::passmerge::PassMerge;
     use nxkit_metal::Context;
     use nxkit_nvn::frame::{CmdStream, DrawState};
     use nxkit_nvn::passes::{Boundary, Pass, PassKind};
@@ -663,23 +709,13 @@ mod tests {
         };
         let progs = Programs::new(&ctx, std::path::PathBuf::from("/nonexistent"));
         let mut cache = FragMemCache::default();
-        let merge = PassMerge::default();
         let r = evaluate_passes(
-            &progs, &frame, &plan, &detail, &ords, &merge, &exec_of, &writes, None, &mut cache,
+            &progs, &frame, &plan, &detail, &ords, &exec_of, &writes, None, &mut cache,
         );
         assert_eq!(r, vec![false, false, true]);
         detail.copies[0].src_addr = 0x9000;
         let mut r2 = evaluate_passes(
-            &progs,
-            &frame,
-            &plan,
-            &detail,
-            &ords,
-            &merge,
-            &exec_of,
-            &writes,
-            Some(0),
-            &mut cache,
+            &progs, &frame, &plan, &detail, &ords, &exec_of, &writes, Some(0), &mut cache,
         );
         assert_eq!(r2, vec![false, true, true]);
         let mut arrays = empty_draw();
@@ -697,14 +733,14 @@ mod tests {
             end: 0x5100,
         }];
         r2 = evaluate_passes(
-            &progs, &frame, &plan, &detail, &ords, &merge, &exec_of, &writes0, None, &mut cache,
+            &progs, &frame, &plan, &detail, &ords, &exec_of, &writes0, None, &mut cache,
         );
         assert!(!r2[1]);
         let mut mesh_ind = empty_draw();
         mesh_ind.args = DrawArgs::MeshTasksIndirect { indirect: 0x5040 };
         detail.draws[0] = Arc::new(mesh_ind);
         let r3 = evaluate_passes(
-            &progs, &frame, &plan, &detail, &ords, &merge, &exec_of, &writes0, None, &mut cache,
+            &progs, &frame, &plan, &detail, &ords, &exec_of, &writes0, None, &mut cache,
         );
         assert!(r3[1]);
     }
@@ -871,5 +907,86 @@ mod tests {
             pass_frag_mem_barriers(&mut cache, &progs, &frame, &plan, &detail, &ords, &merge),
             vec![false, true]
         );
+    }
+
+    #[test]
+    fn raw_plus_fold_merged_tails_matches_pass_frag_mem_barriers() {
+        let Ok(ctx) = Context::system_default() else {
+            return;
+        };
+        let progs = Programs::new(&ctx, std::path::PathBuf::from("/nonexistent"));
+        let mut cache = FragMemCache::default();
+        let k_write = Arc::<str>::from("anchor_writer");
+        cache.by_key[0].insert(
+            k_write.to_string(),
+            StageMeta {
+                writes_memory: true,
+                rw_sbuf_mask: 1,
+                ..Default::default()
+            },
+        );
+
+        let mut rec = CmdStream::new();
+        let empty = rec.push_list(&[]);
+        rec.cmds.push(Cmd::Draw {
+            state: DrawState::default(),
+            reads: empty,
+        });
+        rec.cmds.push(Cmd::BufferCopy);
+        rec.cmds.push(Cmd::Draw {
+            state: DrawState::default(),
+            reads: empty,
+        });
+        let mut frame = Frame::default();
+        frame.append(&rec);
+        let plan = PassPlan::from_parts(
+            vec![
+                Pass::from_parts(PassKind::Render, Boundary::Start, 0..1, 0..0, 0..0, 0..0),
+                Pass::from_parts(PassKind::Copy, Boundary::Foreign, 1..2, 0..0, 0..0, 0..0),
+                Pass::from_parts(PassKind::Render, Boundary::Foreign, 2..3, 0..0, 0..0, 0..0),
+            ],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+        );
+        let ords = ordinals(&frame);
+
+        let mut tails = FastMap::default();
+        tails.insert(2usize, vec![1usize]);
+        let merge = PassMerge {
+            order: vec![0, 2],
+            tails,
+            hoisted: 0,
+            merged: 1,
+        };
+
+        let mut d_write = empty_draw();
+        d_write.program.fragment = Some(Arc::clone(&k_write));
+        d_write.sbufs.push(UboDetail {
+            stage: Stage::Fragment,
+            slot: 0,
+            address: 0x9000,
+            size: 0x100,
+            snapshot: None,
+        });
+        let d_tail = empty_draw();
+        let mut detail = FrameDetail::default();
+        detail.push_draw(Arc::new(d_write));
+        detail.push_draw(Arc::new(d_tail));
+        detail.copies.push(crate::detail::CopyDetail {
+            kind: CopyKind::BufferToBuffer,
+            src_addr: 0x9020,
+            dst_addr: 0xb000,
+            bytes: 32,
+            ..Default::default()
+        });
+
+        let via_barriers =
+            pass_frag_mem_barriers(&mut cache, &progs, &frame, &plan, &detail, &ords, &merge);
+        let mut via_raw = pass_frag_mem_raw(&mut cache, &progs, &frame, &plan, &detail, &ords);
+        fold_merged_tails(&mut via_raw, &merge.tails);
+        assert_eq!(via_raw, vec![false, true, true]);
+        assert_eq!(via_raw, via_barriers);
     }
 }

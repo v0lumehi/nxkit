@@ -252,11 +252,11 @@ pub(crate) fn frame(sh: &Shared<'_>) {
             };
             let rt = last_rt.get(i as usize).copied().flatten().and_then(|k| {
                 match f.cmds.get(k as usize) {
-                    Some(Cmd::SetRenderTargets(rt)) => Some(rt),
+                    Some(Cmd::SetRenderTargets(idx)) => Some(f.rt_set(*idx)),
                     _ => None,
                 }
             });
-            let (tex, slot) = target_of(cmd, rt);
+            let (tex, slot) = target_of(cmd, rt.as_ref());
             let d = describe(sh, i, cmd, slot);
             let target = target_text(sh, tex);
             let decision = info.decision_name();

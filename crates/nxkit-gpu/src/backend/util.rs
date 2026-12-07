@@ -38,6 +38,63 @@ impl PrewalkEpoch {
     }
 }
 
+/// Lock-free readiness flags indicating which NVN queues currently hold buffered speculative prewalks.
+#[derive(Default)]
+pub(super) struct PrewalkReady {
+    slots: [AtomicU64; 4],
+}
+
+impl PrewalkReady {
+    /// Marks `queue` as having ready prewalk state, ignoring `0` or overflow beyond 4 active queues.
+    pub(super) fn mark(&self, queue: u64) {
+        if queue == 0 {
+            return;
+        }
+        for slot in &self.slots {
+            if slot.load(Ordering::Acquire) == queue {
+                return;
+            }
+        }
+        for slot in &self.slots {
+            if slot.load(Ordering::Relaxed) == 0
+                && slot
+                    .compare_exchange(0, queue, Ordering::Release, Ordering::Relaxed)
+                    .is_ok()
+            {
+                return;
+            }
+        }
+    }
+
+    /// Clears readiness for `queue`.
+    pub(super) fn clear(&self, queue: u64) {
+        if queue == 0 {
+            return;
+        }
+        for slot in &self.slots {
+            if slot.load(Ordering::Acquire) == queue {
+                let _ = slot.compare_exchange(queue, 0, Ordering::Release, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Clears readiness for all queues (e.g. on flush or program table invalidation).
+    pub(super) fn clear_all(&self) {
+        for slot in &self.slots {
+            slot.store(0, Ordering::Release);
+        }
+    }
+
+    /// True if `queue` currently holds speculative prewalk results ready for inline application.
+    pub(super) fn contains(&self, queue: u64) -> bool {
+        queue != 0
+            && self
+                .slots
+                .iter()
+                .any(|slot| slot.load(Ordering::Acquire) == queue)
+    }
+}
+
 /// Takes the entries of the frames up to fence `upto` out of `held`.
 pub(super) fn take_due<T>(held: &Mutex<Vec<(u64, T)>>, upto: u64) -> Vec<(u64, T)> {
     let mut c = locked(held);
@@ -122,5 +179,45 @@ impl GpuBackend {
             walker.queue_origin(queue, origin_lower_left);
             walk(&mut walker, &mut GuestView(self.guest.clone()));
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prewalk_ready_tracks_marks_clears_and_overflow_safely() {
+        let ready = PrewalkReady::default();
+        assert!(!ready.contains(0));
+        assert!(!ready.contains(0x10));
+
+        ready.mark(0);
+        assert!(!ready.contains(0));
+
+        for q in [0x10, 0x20, 0x30, 0x40] {
+            ready.mark(q);
+            assert!(ready.contains(q));
+        }
+        // Idempotent repeat mark keeps all 4 slots intact.
+        ready.mark(0x20);
+        assert!(ready.contains(0x20));
+
+        // 5th distinct queue overflows cleanly into false (safe fallback to worker).
+        ready.mark(0x50);
+        assert!(!ready.contains(0x50));
+
+        ready.clear(0x20);
+        assert!(!ready.contains(0x20));
+        assert!(ready.contains(0x10));
+
+        // Freed slot can now hold 0x50.
+        ready.mark(0x50);
+        assert!(ready.contains(0x50));
+
+        ready.clear_all();
+        for q in [0x10, 0x20, 0x30, 0x40, 0x50] {
+            assert!(!ready.contains(q));
+        }
     }
 }

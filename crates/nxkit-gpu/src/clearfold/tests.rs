@@ -111,7 +111,8 @@ fn folds_standalone_full_clear_into_later_load_pass_and_drops_dead_clear() {
     // Pass A: standalone full clear of t0 (cmds 0..2).
     let mut rt0 = RtSet::default();
     rt0.color[0] = Some(t0);
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    let rti0 = rec.push_rt_set(rt0);
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::ClearColor {
         slot: 0,
         full: true,
@@ -119,7 +120,8 @@ fn folds_standalone_full_clear_into_later_load_pass_and_drops_dead_clear() {
     // Pass B: unrelated draw on t1 (keeps t0 untouched).
     let mut rt1 = RtSet::default();
     rt1.color[0] = Some(t1);
-    rec.cmds.push(Cmd::SetRenderTargets(rt1));
+    let rti1 = rec.push_rt_set(rt1);
+    rec.cmds.push(Cmd::SetRenderTargets(rti1));
     let empty = rec.push_list(&[]);
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
@@ -129,7 +131,7 @@ fn folds_standalone_full_clear_into_later_load_pass_and_drops_dead_clear() {
         reads: empty,
     });
     // Pass C: loads t0 (blended draw on t0).
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
             color_write: 1,
@@ -141,7 +143,8 @@ fn folds_standalone_full_clear_into_later_load_pass_and_drops_dead_clear() {
     // Pass D: standalone full clear of t2, immediately overwritten by full clear + draw in Pass E (-> StoreAction::DontCare).
     let mut rt2 = RtSet::default();
     rt2.color[0] = Some(t2);
-    rec.cmds.push(Cmd::SetRenderTargets(rt2));
+    let rti2 = rec.push_rt_set(rt2);
+    rec.cmds.push(Cmd::SetRenderTargets(rti2));
     rec.cmds.push(Cmd::ClearColor {
         slot: 0,
         full: true,
@@ -215,14 +218,16 @@ fn does_not_fold_when_sampled_or_partial_or_reads_pool() {
     let mut rec = CmdStream::new();
     let mut rt0 = RtSet::default();
     rt0.color[0] = Some(t0);
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    let rti0 = rec.push_rt_set(rt0);
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::ClearColor {
         slot: 0,
         full: true,
     });
     let mut rt1 = RtSet::default();
     rt1.color[0] = Some(t1);
-    rec.cmds.push(Cmd::SetRenderTargets(rt1));
+    let rti1 = rec.push_rt_set(rt1);
+    rec.cmds.push(Cmd::SetRenderTargets(rti1));
     let reads_t0 = rec.push_list(&[t0]);
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
@@ -232,7 +237,7 @@ fn does_not_fold_when_sampled_or_partial_or_reads_pool() {
         reads: reads_t0,
     });
     let empty = rec.push_list(&[]);
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
             color_write: 1,
@@ -272,12 +277,14 @@ fn does_not_fold_when_sampled_or_partial_or_reads_pool() {
 
     // Partial clear or disabled (`enabled = false`) must not fold.
     let mut rec2 = CmdStream::new();
-    rec2.cmds.push(Cmd::SetRenderTargets(rt0));
+    let r2i0 = rec2.push_rt_set(rt0);
+    rec2.cmds.push(Cmd::SetRenderTargets(r2i0));
     rec2.cmds.push(Cmd::ClearColor {
         slot: 0,
         full: false,
     });
-    rec2.cmds.push(Cmd::SetRenderTargets(rt1));
+    let r2i1 = rec2.push_rt_set(rt1);
+    rec2.cmds.push(Cmd::SetRenderTargets(r2i1));
     let e2 = rec2.push_list(&[]);
     rec2.cmds.push(Cmd::Draw {
         state: DrawState {
@@ -336,7 +343,8 @@ fn folds_multi_attachment_clear_into_distinct_target_passes() {
     let mut rt_both = RtSet::default();
     rt_both.color[0] = Some(c0);
     rt_both.depth = Some(d0);
-    rec.cmds.push(Cmd::SetRenderTargets(rt_both));
+    let rti_both = rec.push_rt_set(rt_both);
+    rec.cmds.push(Cmd::SetRenderTargets(rti_both));
     rec.cmds.push(Cmd::ClearColor {
         slot: 0,
         full: true,
@@ -348,7 +356,8 @@ fn folds_multi_attachment_clear_into_distinct_target_passes() {
     let empty = rec.push_list(&[]);
     let mut rt_c = RtSet::default();
     rt_c.color[0] = Some(c0);
-    rec.cmds.push(Cmd::SetRenderTargets(rt_c));
+    let rti_c = rec.push_rt_set(rt_c);
+    rec.cmds.push(Cmd::SetRenderTargets(rti_c));
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
             color_write: 1,
@@ -361,7 +370,8 @@ fn folds_multi_attachment_clear_into_distinct_target_passes() {
         depth: Some(d0),
         ..Default::default()
     };
-    rec.cmds.push(Cmd::SetRenderTargets(rt_d));
+    let rti_d = rec.push_rt_set(rt_d);
+    rec.cmds.push(Cmd::SetRenderTargets(rti_d));
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
             depth_test: true,
@@ -422,7 +432,8 @@ fn tex_pool_pass_blocks_only_when_target_is_published_in_between() {
     let mut rt0 = RtSet::default();
     rt0.color[0] = Some(t0);
     // Pass 0: standalone full clear of t0.
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    let rti0 = rec.push_rt_set(rt0);
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::ClearColor {
         slot: 0,
         full: true,
@@ -430,7 +441,8 @@ fn tex_pool_pass_blocks_only_when_target_is_published_in_between() {
     // Pass 1: unrelated pass on t1 (may bind tex_pool).
     let mut rt1 = RtSet::default();
     rt1.color[0] = Some(t1);
-    rec.cmds.push(Cmd::SetRenderTargets(rt1));
+    let rti1 = rec.push_rt_set(rt1);
+    rec.cmds.push(Cmd::SetRenderTargets(rti1));
     let empty = rec.push_list(&[]);
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
@@ -440,7 +452,7 @@ fn tex_pool_pass_blocks_only_when_target_is_published_in_between() {
         reads: empty,
     });
     // Pass 2: loads t0.
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
             color_write: 1,
@@ -450,7 +462,7 @@ fn tex_pool_pass_blocks_only_when_target_is_published_in_between() {
         reads: empty,
     });
     // Pass 3: another unrelated pass on t1 after pass 2.
-    rec.cmds.push(Cmd::SetRenderTargets(rt1));
+    rec.cmds.push(Cmd::SetRenderTargets(rti1));
     rec.cmds.push(Cmd::Draw {
         state: DrawState {
             color_write: 1,

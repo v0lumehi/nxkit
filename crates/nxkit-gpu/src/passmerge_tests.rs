@@ -102,7 +102,8 @@ fn merge_window_skips_unrelated_and_preserves_chained_hoist() {
     for tid in [0, 1, 2, 1, 3, 1, 4] {
         let mut rt = nxkit_nvn::frame::RtSet::default();
         rt.color[0] = Some(TexId(tid));
-        rec.cmds.push(Cmd::SetRenderTargets(rt));
+        let rti = rec.push_rt_set(rt);
+        rec.cmds.push(Cmd::SetRenderTargets(rti));
         rec.cmds.push(Cmd::Draw {
             state: ds,
             reads: Default::default(),
@@ -287,7 +288,8 @@ fn dag_hoists_four_interleaved_shadows_and_merges_four_projections() {
     for s in 0..4u32 {
         let mut rt_s = nxkit_nvn::frame::RtSet::default();
         rt_s.color[0] = Some(TexId(s));
-        rec.cmds.push(Cmd::SetRenderTargets(rt_s));
+        let rti_s = rec.push_rt_set(rt_s);
+        rec.cmds.push(Cmd::SetRenderTargets(rti_s));
         rec.cmds.push(Cmd::Draw {
             state: ds,
             reads: Default::default(),
@@ -295,7 +297,8 @@ fn dag_hoists_four_interleaved_shadows_and_merges_four_projections() {
 
         let mut rt_p = nxkit_nvn::frame::RtSet::default();
         rt_p.color[0] = Some(TexId(4));
-        rec.cmds.push(Cmd::SetRenderTargets(rt_p));
+        let rti_p = rec.push_rt_set(rt_p);
+        rec.cmds.push(Cmd::SetRenderTargets(rti_p));
         let reads = rec.push_list(&[TexId(s)]);
         rec.cmds.push(Cmd::Draw { state: ds, reads });
     }
@@ -390,7 +393,8 @@ fn dag_separates_producer_consumer_pair_with_independent_pass() {
     // Pass 0 writes TexId(0); Pass 1 reads TexId(0) & writes TexId(1); Pass 2 independently writes TexId(2).
     let mut rt0 = nxkit_nvn::frame::RtSet::default();
     rt0.color[0] = Some(TexId(0));
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    let rti0 = rec.push_rt_set(rt0);
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::Draw {
         state: ds,
         reads: Default::default(),
@@ -398,7 +402,8 @@ fn dag_separates_producer_consumer_pair_with_independent_pass() {
 
     let mut rt1 = nxkit_nvn::frame::RtSet::default();
     rt1.color[0] = Some(TexId(1));
-    rec.cmds.push(Cmd::SetRenderTargets(rt1));
+    let rti1 = rec.push_rt_set(rt1);
+    rec.cmds.push(Cmd::SetRenderTargets(rti1));
     let r0 = rec.push_list(&[TexId(0)]);
     rec.cmds.push(Cmd::Draw {
         state: ds,
@@ -407,7 +412,8 @@ fn dag_separates_producer_consumer_pair_with_independent_pass() {
 
     let mut rt2 = nxkit_nvn::frame::RtSet::default();
     rt2.color[0] = Some(TexId(2));
-    rec.cmds.push(Cmd::SetRenderTargets(rt2));
+    let rti2 = rec.push_rt_set(rt2);
+    rec.cmds.push(Cmd::SetRenderTargets(rti2));
     rec.cmds.push(Cmd::Draw {
         state: ds,
         reads: Default::default(),
@@ -496,7 +502,8 @@ fn ro_depth_head_merges_depthless_tail_unless_it_samples_depth_or_tests_depth() 
     let mut rt0 = nxkit_nvn::frame::RtSet::default();
     rt0.color[0] = Some(TexId(0));
     rt0.depth = Some(TexId(1));
-    rec.cmds.push(Cmd::SetRenderTargets(rt0));
+    let rti0 = rec.push_rt_set(rt0);
+    rec.cmds.push(Cmd::SetRenderTargets(rti0));
     rec.cmds.push(Cmd::Draw {
         state: ds0,
         reads: Default::default(),
@@ -504,7 +511,8 @@ fn ro_depth_head_merges_depthless_tail_unless_it_samples_depth_or_tests_depth() 
     // Pass 1: Color(0)=0 only, no depth ops -> must merge into Pass 0
     let mut rt1 = nxkit_nvn::frame::RtSet::default();
     rt1.color[0] = Some(TexId(0));
-    rec.cmds.push(Cmd::SetRenderTargets(rt1));
+    let rti1 = rec.push_rt_set(rt1);
+    rec.cmds.push(Cmd::SetRenderTargets(rti1));
     rec.cmds.push(Cmd::Draw {
         state: ds,
         reads: Default::default(),
@@ -637,7 +645,8 @@ fn tupscale_pinned_pass_stays_anchored_while_neighbors_merge() {
     for tid in [0u32, 1, 0, 2, 0, 3, 0] {
         let mut rt = nxkit_nvn::frame::RtSet::default();
         rt.color[0] = Some(TexId(tid));
-        rec.cmds.push(Cmd::SetRenderTargets(rt));
+        let rti = rec.push_rt_set(rt);
+        rec.cmds.push(Cmd::SetRenderTargets(rti));
         rec.cmds.push(Cmd::Draw {
             state: ds,
             reads: Default::default(),

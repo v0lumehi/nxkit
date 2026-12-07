@@ -138,47 +138,65 @@ impl Gpu {
             let mut decoded = None;
             let start_owned = p.start.to_vec();
             let stop_owned = p.stop.map(<[u64]>::to_vec);
-            let start_scoped = start_owned.clone();
-            let stop_scoped = stop_owned.clone();
             let walk_prof = hitch.then(|| &self.pump_prof.walk_ns);
-            let err = self.submit_worker.run(
-                || {
-                    self.backend.submit_range_owned(
-                        queue,
-                        p.handle,
-                        start_owned,
-                        stop_owned,
-                        p.origin,
-                    )
-                },
-                || {
-                    self.backend.submit_range(
-                        queue,
-                        p.handle,
-                        start_scoped,
-                        stop_scoped,
-                        p.origin,
-                    )
-                },
-                walk_prof,
-                || match crate::nvn::frametime::sub(2, || {
-                    let t = hitch.then(std::time::Instant::now);
-                    let r = front.decode_pieces(queue as usize, p.handle, p.cuts);
-                    if let Some(t) = t {
-                        self.pump_prof.decode_ns.fetch_add(
-                            t.elapsed().as_nanos() as u64,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                    }
-                    r
-                }) {
-                    Ok(parts) => {
-                        decoded = Some(parts);
-                        None
-                    }
-                    Err(e) => Some(e),
-                },
-            );
+            let mut decode = || match crate::nvn::frametime::sub(2, || {
+                let t = hitch.then(std::time::Instant::now);
+                let r = front.decode_pieces(queue as usize, p.handle, p.cuts);
+                if let Some(t) = t {
+                    self.pump_prof.decode_ns.fetch_add(
+                        t.elapsed().as_nanos() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+                r
+            }) {
+                Ok(parts) => {
+                    decoded = Some(parts);
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            let err = if self.backend.has_prewalk(queue) {
+                let t_walk = walk_prof.map(|_| std::time::Instant::now());
+                if let Some(walk) =
+                    self.backend
+                        .submit_range(queue, p.handle, start_owned, stop_owned, p.origin)
+                {
+                    crate::nvn::frametime::sub(3, walk);
+                }
+                if let (Some(slot), Some(t)) = (walk_prof, t_walk) {
+                    slot.fetch_add(
+                        t.elapsed().as_nanos() as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+                decode()
+            } else {
+                let start_scoped = start_owned.clone();
+                let stop_scoped = stop_owned.clone();
+                self.submit_worker.run(
+                    || {
+                        self.backend.submit_range_owned(
+                            queue,
+                            p.handle,
+                            start_owned,
+                            stop_owned,
+                            p.origin,
+                        )
+                    },
+                    || {
+                        self.backend.submit_range(
+                            queue,
+                            p.handle,
+                            start_scoped,
+                            stop_scoped,
+                            p.origin,
+                        )
+                    },
+                    walk_prof,
+                    decode,
+                )
+            };
             if let Some(e) = err {
                 return Err(e.into());
             }

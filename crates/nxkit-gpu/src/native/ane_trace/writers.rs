@@ -26,7 +26,8 @@ impl Snap {
         };
         for c in &cx.frame.cmds {
             match *c {
-                Cmd::SetRenderTargets(RtSet { color, depth, .. }) => {
+                Cmd::SetRenderTargets(idx) => {
+                    let RtSet { color, depth, .. } = cx.frame.rt_set(idx);
                     color
                         .iter()
                         .flatten()
@@ -153,7 +154,8 @@ pub(super) fn writers(s: &Snap, t: &Target) -> Lines {
     let (mut nd, mut ni, mut nc) = (0usize, 0usize, 0usize);
     for (i, c) in s.frame.cmds.iter().enumerate() {
         match *c {
-            Cmd::SetRenderTargets(set) => {
+            Cmd::SetRenderTargets(idx) => {
+                let set = s.frame.rt_set(idx);
                 let slots = set
                     .color
                     .iter()

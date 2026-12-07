@@ -350,6 +350,13 @@ impl Walker {
         }
     }
 
+    /// True when `queue` currently holds at least one non-empty speculative prewalk entry.
+    pub(crate) fn has_prewalk(&self, queue: u64) -> bool {
+        self.prewalked_ops.get(&queue).is_some_and(|q| !q.is_empty())
+            || self.prewalked.contains_key(&queue)
+            || self.prewalked_pieces.get(&queue).is_some_and(|q| !q.is_empty())
+    }
+
     #[cfg(test)]
     pub(crate) fn has_prewalked(&self, queue: u64) -> bool {
         self.prewalked.contains_key(&queue)

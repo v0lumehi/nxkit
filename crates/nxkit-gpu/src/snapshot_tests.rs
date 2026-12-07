@@ -485,7 +485,8 @@ fn capture_into_uses_pass_plan_reads_and_writes_when_plan_is_nonempty() {
     frame.lists.push(t2);
     let mut rt = RtSet::default();
     rt.color[0] = Some(t1);
-    frame.cmds.push(Cmd::SetRenderTargets(rt));
+    let rt_idx = frame.push_rt_set(rt);
+    frame.cmds.push(Cmd::SetRenderTargets(rt_idx));
     frame.cmds.push(Cmd::Draw {
         state: DrawState {
             color_write: 1,

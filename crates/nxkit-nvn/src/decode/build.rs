@@ -280,7 +280,8 @@ impl Builder<'_> {
                 self.save_targets();
                 self.st.targets = set;
                 self.blockers |= BLOCK_TARGETS;
-                self.stream.cmds.push(Cmd::SetRenderTargets(set));
+                let rt_idx = self.stream.push_rt_set(set);
+                self.stream.cmds.push(Cmd::SetRenderTargets(rt_idx));
             }
             Record::SetScissor { full } => {
                 self.save_scissor();

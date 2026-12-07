@@ -1,9 +1,25 @@
 //! Persistent worker threads owned by the NVN context for running background prewalk and submit walks.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
+
+/// Applies `qos` to the current thread only when it differs from the last QoS applied on this worker thread.
+pub(super) fn apply_qos(qos: Option<nxkit_hos::Qos>) {
+    let Some(q) = qos else {
+        return;
+    };
+    thread_local! {
+        static LAST_QOS: Cell<Option<nxkit_hos::Qos>> = const { Cell::new(None) };
+    }
+    LAST_QOS.with(|cell| {
+        if cell.get() != Some(q) && nxkit_hos::sys::set_current_qos(q) {
+            cell.set(Some(q));
+        }
+    });
+}
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 type PanicPayload = Box<dyn Any + Send + 'static>;
@@ -237,9 +253,7 @@ impl SubmitWorker {
         let t_walk = walk_ns.map(|_| std::time::Instant::now());
         if let Some(run) = owned()
             && let Ok(pending) = self.start(Box::new(move || {
-                if let Some(q) = qos {
-                    nxkit_hos::sys::set_current_qos(q);
-                }
+                apply_qos(qos);
                 run();
             }))
         {
@@ -259,9 +273,7 @@ impl SubmitWorker {
         let out = std::thread::scope(|s| {
             let walk = deferred.map(|run| {
                 s.spawn(move || {
-                    if let Some(q) = qos {
-                        nxkit_hos::sys::set_current_qos(q);
-                    }
+                    apply_qos(qos);
                     run();
                 })
             });

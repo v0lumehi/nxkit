@@ -168,52 +168,43 @@ pub(super) fn run_prefix(
             (kpass_plan, nanos(t_kpass, Instant::now()))
         },
     );
-    let t_merge = Instant::now();
-    let pass_merge = crate::passmerge::plan(
-        frame,
-        plan,
-        detail,
-        ords,
-        textures,
-        programs,
-        passmerge_writes,
-        reads_scratch,
-        pass_images,
-        clear_fold,
-        &has_query,
-        tupscale_pinned,
-        &kpass_plan.is_kpass,
-        &depth_ro,
-        nxkit_nvn::passes::merge_on()
-            && !crate::nanscan::active()
-            && !crate::diag("watch"),
-    );
-    let merge_ns = nanos(t_merge, Instant::now());
-    // Phase B (parallel): fragment memory barriers || gpu-driven buffer scan + direct kpass textures.
-    let ((frag_mem_barrier, fm_ns), (gpu_driven, direct_kpass_tex, gd_ns, kp_ns)) =
+    // Phase B (parallel): pass_merge || fragment memory barriers + direct kpass textures.
+    let ((pass_merge, merge_ns), (mut frag_mem_barrier, direct_kpass_tex, fm_ns, kp_ns)) =
         nxkit_metal::thread::Pool::aux().join(
             || {
+                let t_merge = Instant::now();
+                let pass_merge = crate::passmerge::plan(
+                    frame,
+                    plan,
+                    detail,
+                    ords,
+                    textures,
+                    programs,
+                    passmerge_writes,
+                    reads_scratch,
+                    pass_images,
+                    clear_fold,
+                    &has_query,
+                    tupscale_pinned,
+                    &kpass_plan.is_kpass,
+                    &depth_ro,
+                    nxkit_nvn::passes::merge_on()
+                        && !crate::nanscan::active()
+                        && !crate::diag("watch"),
+                );
+                (pass_merge, nanos(t_merge, Instant::now()))
+            },
+            || {
                 let t_fm = Instant::now();
-                let frag_mem_barrier = crate::gpu::fragmem::pass_frag_mem_barriers(
+                let frag_mem_barrier = crate::gpu::fragmem::pass_frag_mem_raw(
                     frag_mem_cache,
                     programs,
                     frame,
                     plan,
                     detail,
                     ords,
-                    &pass_merge,
                 );
-                (frag_mem_barrier, nanos(t_fm, Instant::now()))
-            },
-            || {
-                let t_gd = Instant::now();
-                let gpu_driven = crate::barriers::bufs::collect_gpu_driven(
-                    plan,
-                    detail,
-                    ords,
-                    &pass_merge.tails,
-                );
-                let gd_ns = nanos(t_gd, Instant::now());
+                let fm_ns = nanos(t_fm, Instant::now());
                 let t_kp = Instant::now();
                 let mut direct_kpass_tex: FastSet<TexId> = FastSet::default();
                 let mut seen_barrier: FastSet<TexId> = FastSet::default();
@@ -259,10 +250,15 @@ pub(super) fn run_prefix(
                     }
                 }
                 let kp_ns = nanos(t_kp, Instant::now());
-                (gpu_driven, direct_kpass_tex, gd_ns, kp_ns)
+                (frag_mem_barrier, direct_kpass_tex, fm_ns, kp_ns)
             },
         );
-    let plan_ns = depth_ns + kpass_ns + merge_ns + fm_ns + gd_ns + kp_ns;
+    crate::gpu::fragmem::fold_merged_tails(&mut frag_mem_barrier, &pass_merge.tails);
+    let t_gd = Instant::now();
+    let gpu_driven =
+        crate::barriers::bufs::collect_gpu_driven(plan, detail, ords, &pass_merge.tails);
+    let gd_ns = nanos(t_gd, Instant::now());
+    let plan_ns = depth_ns.max(kpass_ns) + merge_ns.max(fm_ns + kp_ns) + gd_ns;
     let t_barrier = Instant::now();
     let barrier_plan = barriers.plan_ordered_with_buf(
         frame,

@@ -31,9 +31,10 @@ fn clear_keeps_from_u8(v: u8) -> Result<ClearKeeps, String> {
     })
 }
 
-fn write_cmd(w: &mut Writer, c: &Cmd) {
+fn write_cmd(w: &mut Writer, c: &Cmd, rt_sets: &[RtSet]) {
     match *c {
-        Cmd::SetRenderTargets(rt) => {
+        Cmd::SetRenderTargets(idx) => {
+            let rt = &rt_sets[idx as usize];
             w.u8(0);
             for slot in &rt.color {
                 w.opt(slot.as_ref(), |w, id| w.u32(id.0));
@@ -102,7 +103,7 @@ fn write_cmd(w: &mut Writer, c: &Cmd) {
     }
 }
 
-fn read_cmd(r: &mut Reader<'_>) -> Result<Cmd, String> {
+fn read_cmd(r: &mut Reader<'_>, rt_sets: &mut Vec<RtSet>) -> Result<Cmd, String> {
     match r.u8()? {
         0 => {
             let mut color = [None; 8];
@@ -114,11 +115,13 @@ fn read_cmd(r: &mut Reader<'_>) -> Result<Cmd, String> {
             for v in &mut views {
                 *v = TargetView::from_raw(r.u32()?);
             }
-            Ok(Cmd::SetRenderTargets(RtSet {
+            let idx = rt_sets.len() as u32;
+            rt_sets.push(RtSet {
                 color,
                 depth,
                 views,
-            }))
+            });
+            Ok(Cmd::SetRenderTargets(idx))
         }
         1 => Ok(Cmd::ClearColor {
             slot: r.u8()?,
@@ -173,7 +176,7 @@ fn read_cmd(r: &mut Reader<'_>) -> Result<Cmd, String> {
 }
 
 pub(super) fn write_frame(w: &mut Writer, f: &Frame) {
-    w.vec(&f.cmds, write_cmd);
+    w.vec(&f.cmds, |w, c| write_cmd(w, c, &f.rt_sets));
     w.vec(&f.lists, |w, id| w.u32(id.0));
     w.vec(&f.disabled, |w, r| {
         w.u32(r.start);
@@ -216,7 +219,8 @@ pub(super) fn write_frame(w: &mut Writer, f: &Frame) {
 }
 
 pub(super) fn read_frame(r: &mut Reader<'_>) -> Result<Frame, String> {
-    let cmds = r.vec(read_cmd)?;
+    let mut rt_sets = Vec::new();
+    let cmds = r.vec(|r| read_cmd(r, &mut rt_sets))?;
     let lists = r.vec(|r| Ok(TexId(r.u32()?)))?;
     let disabled = r.vec(|r| Ok(r.u32()?..r.u32()?))?;
     let ranges = r.vec(|r| Ok((r.u32()?..r.u32()?, r.u32()?)))?;
@@ -250,6 +254,7 @@ pub(super) fn read_frame(r: &mut Reader<'_>) -> Result<Frame, String> {
     Ok(Frame {
         cmds,
         lists,
+        rt_sets,
         disabled,
         counters: FrameCounters {
             ranges,

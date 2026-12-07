@@ -51,6 +51,8 @@ struct Scan<'a> {
     /// The state and the reads of the draw just before, while no other command came between. A draw that repeats
     /// them changes nothing in the plan.
     last_draw: Option<(DrawState, Span)>,
+    /// The last read list processed inside the currently open render pass.
+    last_reads: Option<Span>,
     /// `pending`, `barrier` and `foreign` as they were when the open render pass began, to put them back when the pass
     /// turns out empty.
     before_open: (Boundary, Option<u32>, Option<PassKind>),
@@ -94,6 +96,7 @@ impl Analyser {
             foreign: None,
             barrier: None,
             last_draw: None,
+            last_reads: None,
             before_open: (Boundary::Start, None, None),
         };
         for (i, cmd) in frame.cmds.iter().enumerate() {
@@ -135,7 +138,8 @@ impl Scan<'_> {
             self.last_draw = None;
         }
         match cmd {
-            Cmd::SetRenderTargets(set) => {
+            Cmd::SetRenderTargets(idx) => {
+                let set = self.frame.rt_set(idx);
                 if set != self.rt {
                     self.close_render(i);
                     self.rt = set;
@@ -268,6 +272,7 @@ impl Scan<'_> {
         self.barrier = None;
         self.open = true;
         self.foreign = None;
+        self.last_reads = None;
         // a barrier with no bits is the neutral state while a pass runs
         self.pending = Boundary::Barrier(0);
         Ok(())
@@ -366,22 +371,25 @@ impl Scan<'_> {
                 a.discard_end = false;
             }
         }
-        // A texture goes into the reads of the pass once. The stamp of the open pass replaces a search of its reads.
-        let stamp = *self.stamp;
-        for &t in self.frame.list(reads) {
-            let i = t.0 as usize;
-            if self.seen.len() <= i {
-                self.seen.resize(i + 1, 0);
-            }
-            if self.seen[i] != stamp {
-                self.seen[i] = stamp;
-                self.plan.reads.push(t);
-            }
-            if let Some(a) = self.plan.attachments[range.clone()]
-                .iter_mut()
-                .find(|a| a.tex == t)
-            {
-                a.sampled = true;
+        if self.last_reads != Some(reads) {
+            self.last_reads = Some(reads);
+            // A texture goes into the reads of the pass once. The stamp of the open pass replaces a search of its reads,
+            // and attachment self-sampling only needs to be marked on the first sight of `t` in this open pass.
+            let stamp = *self.stamp;
+            for &t in self.frame.list(reads) {
+                let i = t.0 as usize;
+                if self.seen.len() <= i {
+                    self.seen.resize(i + 1, 0);
+                }
+                if self.seen[i] != stamp {
+                    self.seen[i] = stamp;
+                    self.plan.reads.push(t);
+                    for a in &mut self.plan.attachments[range.clone()] {
+                        if a.tex == t {
+                            a.sampled = true;
+                        }
+                    }
+                }
             }
         }
         Ok(())
@@ -392,6 +400,7 @@ impl Scan<'_> {
             return;
         }
         self.open = false;
+        self.last_reads = None;
         if crate::passes::merge_on() && self.is_empty(end) {
             self.drop_empty();
             return;

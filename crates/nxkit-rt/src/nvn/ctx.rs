@@ -598,28 +598,40 @@ impl Gpu {
             self.pump_prof.submits.fetch_add(1, Ordering::Relaxed);
         }
         let walk_prof = hitch.then(|| &self.pump_prof.walk_ns);
-        let failed = self.submit_worker.run(
-            || {
-                self.backend
-                    .submit_owned(queue, handles.to_vec(), origin_lower_left)
-            },
-            || self.backend.submit(queue, handles, origin_lower_left),
-            walk_prof,
-            || {
-                super::frametime::sub(2, || {
-                    let t = hitch.then(std::time::Instant::now);
-                    let r = handles
-                        .iter()
-                        .find_map(|h| front.submit_on(queue as usize, *h).err());
-                    if let Some(t) = t {
-                        self.pump_prof
-                            .decode_ns
-                            .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    }
-                    r
-                })
-            },
-        );
+        let mut decode = || {
+            super::frametime::sub(2, || {
+                let t = hitch.then(std::time::Instant::now);
+                let r = handles
+                    .iter()
+                    .find_map(|h| front.submit_on(queue as usize, *h).err());
+                if let Some(t) = t {
+                    self.pump_prof
+                        .decode_ns
+                        .fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+                r
+            })
+        };
+        let failed = if self.backend.has_prewalk(queue) {
+            let t_walk = walk_prof.map(|_| std::time::Instant::now());
+            if let Some(walk) = self.backend.submit(queue, handles, origin_lower_left) {
+                super::frametime::sub(3, walk);
+            }
+            if let (Some(slot), Some(t)) = (walk_prof, t_walk) {
+                slot.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            }
+            decode()
+        } else {
+            self.submit_worker.run(
+                || {
+                    self.backend
+                        .submit_owned(queue, handles.to_vec(), origin_lower_left)
+                },
+                || self.backend.submit(queue, handles, origin_lower_left),
+                walk_prof,
+                decode,
+            )
+        };
         failed.map_or(Ok(()), |e| Err(e.into()))
     }
 

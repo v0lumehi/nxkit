@@ -396,13 +396,15 @@ fn changing_only_a_render_view_starts_a_new_pass() {
     let mut targets = RtSet::default();
     targets.color[0] = Some(c);
     let mut stream = CmdStream::new();
-    stream.cmds.push(Cmd::SetRenderTargets(targets));
+    let rt0 = stream.push_rt_set(targets);
+    stream.cmds.push(Cmd::SetRenderTargets(rt0));
     stream.cmds.push(Cmd::Draw {
         state: paint(),
         reads: Span::default(),
     });
     targets.views[0] = TargetView::from_words([2, 1 << 16, 1, 0]);
-    stream.cmds.push(Cmd::SetRenderTargets(targets));
+    let rt1 = stream.push_rt_set(targets);
+    stream.cmds.push(Cmd::SetRenderTargets(rt1));
     stream.cmds.push(Cmd::Draw {
         state: paint(),
         reads: Span::default(),

@@ -70,6 +70,7 @@ fn contains_descriptor_ident(line: &str, name: &str) -> bool {
 
 fn is_unsafe_tex_use(line: &str) -> bool {
     !line.contains(".sample(")
+        || line.contains(" ? fb")
         || line.contains(".read(")
         || line.contains(".gather(")
         || line.contains(".sample_compare(")

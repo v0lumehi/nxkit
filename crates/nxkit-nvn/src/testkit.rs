@@ -38,7 +38,8 @@ impl Recorder {
         for (slot, t) in color.iter().take(MAX_COLOR).enumerate() {
             set.color[slot] = Some(*t);
         }
-        self.stream.cmds.push(Cmd::SetRenderTargets(set));
+        let rt_idx = self.stream.push_rt_set(set);
+        self.stream.cmds.push(Cmd::SetRenderTargets(rt_idx));
     }
 
     pub(crate) fn set_scissor_full(&mut self, full: bool) {

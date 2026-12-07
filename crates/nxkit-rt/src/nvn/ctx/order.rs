@@ -177,9 +177,7 @@ impl Gpu {
                         queue,
                         Box::new(move || {
                             const MAX_RETRIES: u32 = 16;
-                            if let Some(q_qos) = qos {
-                                nxkit_hos::sys::set_current_qos(q_qos);
-                            }
+                            super::worker::apply_qos(qos);
                             for _ in 0..MAX_RETRIES {
                                 if gen_arc.load(Ordering::Acquire) != my_gen {
                                     break;
@@ -223,9 +221,7 @@ impl Gpu {
                         self.prewalk_worker.spawn_bg_for(
                             queue,
                             Box::new(move || {
-                                if let Some(q) = qos {
-                                    nxkit_hos::sys::set_current_qos(q);
-                                }
+                                super::worker::apply_qos(qos);
                                 bg();
                             }),
                         );
@@ -245,9 +241,7 @@ impl Gpu {
                                     self.prewalk_worker.spawn_bg_for(
                                         queue,
                                         Box::new(move || {
-                                            if let Some(q) = qos {
-                                                nxkit_hos::sys::set_current_qos(q);
-                                            }
+                                            super::worker::apply_qos(qos);
                                             bg();
                                         }),
                                     );
@@ -286,9 +280,7 @@ impl Gpu {
                                     self.prewalk_worker.spawn_bg_for(
                                         queue,
                                         Box::new(move || {
-                                            if let Some(q) = qos {
-                                                nxkit_hos::sys::set_current_qos(q);
-                                            }
+                                            super::worker::apply_qos(qos);
                                             bg();
                                         }),
                                     );

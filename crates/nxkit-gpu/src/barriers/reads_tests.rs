@@ -192,7 +192,8 @@ fn render_pass_splits_pre_frag_and_frag_reads_and_ignores_sticky_unbound() {
     let mut rec = nxkit_nvn::frame::CmdStream::new();
     let mut rt = nxkit_nvn::frame::RtSet::default();
     rt.color[0] = Some(TexId(3));
-    rec.cmds.push(Cmd::SetRenderTargets(rt));
+    let rt_idx = rec.push_rt_set(rt);
+    rec.cmds.push(Cmd::SetRenderTargets(rt_idx));
     let reads = rec.push_list(&[TexId(0), TexId(1), TexId(2)]);
     rec.cmds.push(Cmd::Draw {
         state: nxkit_nvn::frame::DrawState {

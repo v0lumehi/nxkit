@@ -121,8 +121,8 @@ pub struct DrawState {
 /// One recorded command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cmd {
-    /// `nvnCommandBufferSetRenderTargets`.
-    SetRenderTargets(RtSet),
+    /// `nvnCommandBufferSetRenderTargets`. Value is an index into [`CmdStream::rt_sets`] / [`Frame::rt_sets`].
+    SetRenderTargets(u32),
     /// A clear of one colour slot. `full` is true when no scissor cuts the target.
     ClearColor {
         /// The colour slot.
@@ -186,16 +186,18 @@ pub enum Cmd {
     CpuRead(TexId),
 }
 
-/// The record of one command buffer. The texture lists of its commands are in `lists`.
+/// The record of one command buffer. The texture lists of its commands are in `lists`, and the render target sets in `rt_sets`.
 #[derive(Debug, Default)]
 pub struct CmdStream {
     /// The commands in order.
     pub cmds: Vec<Cmd>,
     /// The shared texture lists.
     pub lists: Vec<TexId>,
+    /// The render target sets referenced by [`Cmd::SetRenderTargets`].
+    pub rt_sets: Vec<RtSet>,
     /// The render conditions, reports, waits and signals between the commands, in order (see [`crate::marks`]).
     pub marks: Vec<Mark>,
-    /// The indices of the commands that hold a [`Span`], valid when `sealed` equals `cmds.len()` ([`CmdStream::seal`]).
+    /// The indices of the commands that hold a [`Span`] or [`Cmd::SetRenderTargets`], valid when `sealed` equals `cmds.len()` ([`CmdStream::seal`]).
     span_at: Vec<u32>,
     /// The number of commands that `span_at` covers.
     sealed: usize,
@@ -211,13 +213,15 @@ impl CmdStream {
     pub fn clear(&mut self) {
         self.cmds.clear();
         self.lists.clear();
+        self.rt_sets.clear();
         self.marks.clear();
         self.span_at.clear();
         self.sealed = 0;
     }
 
-    /// Notes which commands hold a span, so that appending this stream to another copies the commands in one block and
-    /// patches only those. A stream that is changed afterwards is appended command by command until it is sealed again.
+    /// Notes which commands hold a span or render-target index, so that appending this stream to another copies the
+    /// commands in one block and patches only those. A stream that is changed afterwards is appended command by command
+    /// until it is sealed again.
     pub fn seal(&mut self) {
         self.span_at.clear();
         let at = self
@@ -230,35 +234,50 @@ impl CmdStream {
         self.sealed = self.cmds.len();
     }
 
-    /// Appends another stream. Its spans move behind the lists of this stream.
+    /// Appends another stream. Its spans and render-target sets move behind those of this stream.
     pub fn splice(&mut self, other: &CmdStream) {
         let base = self.cmds.len() as u32;
         self.marks.extend(other.marks.iter().map(|m| Mark {
             at: m.at + base,
             op: m.op,
         }));
-        append(&mut self.cmds, &mut self.lists, other);
+        append(&mut self.cmds, &mut self.lists, &mut self.rt_sets, other);
     }
 
-    /// The commands `cmds` and the marks `marks` of this stream as a sealed stream of their own, with its `lists`
-    /// compacted to only the spans referenced by `cmds` and the marks counted from the first of those commands. A submit
-    /// that the queue gate splits at its waits goes to the frame in such pieces.
+    /// The commands `cmds` and the marks `marks` of this stream as a sealed stream of their own, with its `lists` and
+    /// `rt_sets` compacted to only the entries referenced by `cmds` and the marks counted from the first of those commands.
+    /// A submit that the queue gate splits at its waits goes to the frame in such pieces.
     pub fn piece(&self, cmds: Range<usize>, marks: Range<usize>) -> CmdStream {
         let base = cmds.start as u32;
         let slice = &self.cmds[cmds];
         let mut out_cmds = Vec::with_capacity(slice.len());
         let mut out_lists = Vec::new();
-        let mut span_at = Vec::new();
+        let mut out_rt_sets = Vec::new();
+        let mut span_at = Vec::with_capacity(slice.len() / 2);
+        let mut last_span: Option<(Span, Span)> = None;
         let mut copy_span = |s: Span| -> Span {
             if s.len == 0 {
                 return Span::default();
             }
+            if let Some((src, dst)) = last_span
+                && src == s
+            {
+                return dst;
+            }
             let start = out_lists.len() as u32;
             out_lists.extend_from_slice(&self.lists[s.start as usize..(s.start + s.len) as usize]);
-            Span { start, len: s.len }
+            let dst = Span { start, len: s.len };
+            last_span = Some((s, dst));
+            dst
         };
         for (idx, c) in slice.iter().enumerate() {
             let mapped = match *c {
+                Cmd::SetRenderTargets(rt_idx) => {
+                    span_at.push(idx as u32);
+                    let new_idx = out_rt_sets.len() as u32;
+                    out_rt_sets.push(self.rt_sets[rt_idx as usize]);
+                    Cmd::SetRenderTargets(new_idx)
+                }
                 Cmd::Draw { state, reads } => {
                     span_at.push(idx as u32);
                     Cmd::Draw {
@@ -281,6 +300,7 @@ impl CmdStream {
         CmdStream {
             cmds: out_cmds,
             lists: out_lists,
+            rt_sets: out_rt_sets,
             marks: self.marks[marks]
                 .iter()
                 .map(|m| Mark {
@@ -301,6 +321,19 @@ impl CmdStream {
             start,
             len: items.len() as u32,
         }
+    }
+
+    /// Stores a render-target set and returns its index for [`Cmd::SetRenderTargets`].
+    pub fn push_rt_set(&mut self, rt: RtSet) -> u32 {
+        let idx = self.rt_sets.len() as u32;
+        self.rt_sets.push(rt);
+        idx
+    }
+
+    /// Reads the render-target set at `idx`.
+    #[inline]
+    pub fn rt_set(&self, idx: u32) -> RtSet {
+        self.rt_sets[idx as usize]
     }
 }
 
@@ -340,6 +373,8 @@ pub struct Frame {
     pub cmds: Vec<Cmd>,
     /// The shared texture lists.
     pub lists: Vec<TexId>,
+    /// The render target sets referenced by [`Cmd::SetRenderTargets`].
+    pub rt_sets: Vec<RtSet>,
     /// The ranges of commands that run while a render condition is false, in order and apart. Only the commands that
     /// [`conditional`] names are left out. The others in a range run.
     pub disabled: Vec<Range<u32>>,
@@ -380,6 +415,7 @@ impl Frame {
     pub fn clear(&mut self) {
         self.cmds.clear();
         self.lists.clear();
+        self.rt_sets.clear();
         self.disabled.clear();
         self.counters.clear();
         self.gates.clear();
@@ -433,46 +469,65 @@ impl Frame {
             && self.cmds.get(i as usize).is_some_and(conditional)
     }
 
-    /// Appends a command buffer. Its spans move to the shared list. The stream stays valid, so the game can submit it again.
+    /// Appends a command buffer. Its spans and render-target sets move behind those already there. The stream stays valid, so the game can submit it again.
     pub fn append(&mut self, s: &CmdStream) {
-        append(&mut self.cmds, &mut self.lists, s);
+        append(&mut self.cmds, &mut self.lists, &mut self.rt_sets, s);
     }
 
     /// The textures of a span.
     pub fn list(&self, s: Span) -> &[TexId] {
         &self.lists[s.start as usize..(s.start + s.len) as usize]
     }
+
+    /// Stores a render-target set and returns its index for [`Cmd::SetRenderTargets`].
+    pub fn push_rt_set(&mut self, rt: RtSet) -> u32 {
+        let idx = self.rt_sets.len() as u32;
+        self.rt_sets.push(rt);
+        idx
+    }
+
+    /// Reads the render-target set at `idx`.
+    #[inline]
+    pub fn rt_set(&self, idx: u32) -> RtSet {
+        self.rt_sets[idx as usize]
+    }
 }
 
 fn has_span(c: &Cmd) -> bool {
-    matches!(c, Cmd::Draw { .. } | Cmd::Dispatch { .. })
+    matches!(
+        c,
+        Cmd::Draw { .. } | Cmd::Dispatch { .. } | Cmd::SetRenderTargets(_)
+    )
 }
 
-/// Appends the commands and lists of `s`, with the spans moved behind the lists already there. A sealed stream is
-/// copied in one block and only its span commands are patched, and not even those when the lists were empty.
-fn append(cmds: &mut Vec<Cmd>, lists: &mut Vec<TexId>, s: &CmdStream) {
+/// Appends the commands, lists and render-target sets of `s`, with the offsets moved behind those already there.
+/// A sealed stream is copied in one block and only its offset-bearing commands are patched.
+fn append(cmds: &mut Vec<Cmd>, lists: &mut Vec<TexId>, rt_sets: &mut Vec<RtSet>, s: &CmdStream) {
     let base = lists.len() as u32;
+    let rt_base = rt_sets.len() as u32;
     lists.extend_from_slice(&s.lists);
+    rt_sets.extend_from_slice(&s.rt_sets);
     if s.sealed != s.cmds.len() {
-        cmds.extend(s.cmds.iter().map(|c| rebase(*c, base)));
+        cmds.extend(s.cmds.iter().map(|c| rebase(*c, base, rt_base)));
         return;
     }
     let at = cmds.len();
     cmds.extend_from_slice(&s.cmds);
-    if base != 0 {
+    if base != 0 || rt_base != 0 {
         for &i in &s.span_at {
             let c = &mut cmds[at + i as usize];
-            *c = rebase(*c, base);
+            *c = rebase(*c, base, rt_base);
         }
     }
 }
 
-fn rebase(c: Cmd, base: u32) -> Cmd {
+fn rebase(c: Cmd, base: u32, rt_base: u32) -> Cmd {
     let mv = |s: Span| Span {
         start: s.start + base,
         len: s.len,
     };
     match c {
+        Cmd::SetRenderTargets(idx) => Cmd::SetRenderTargets(idx + rt_base),
         Cmd::Draw { state, reads } => Cmd::Draw {
             state,
             reads: mv(reads),
@@ -585,7 +640,7 @@ mod tests {
     #[test]
     fn a_command_is_small() {
         assert_eq!(std::mem::size_of::<TargetView>(), 4);
-        assert!(std::mem::size_of::<Cmd>() <= 128);
+        assert!(std::mem::size_of::<Cmd>() <= 24);
     }
 
     #[test]
@@ -606,6 +661,13 @@ mod tests {
         let l1 = s.push_list(&[t(20)]);
         let l2 = s.push_list(&[t(30), t(31), t(32)]);
         let l3 = s.push_list(&[t(40)]);
+        let mut rt0 = RtSet::default();
+        rt0.color[0] = Some(t(50));
+        let mut rt1 = RtSet::default();
+        rt1.color[0] = Some(t(51));
+        let rti0 = s.push_rt_set(rt0);
+        let rti1 = s.push_rt_set(rt1);
+        s.cmds.push(Cmd::SetRenderTargets(rti0));
         s.cmds.push(Cmd::Draw {
             state: DrawState::default(),
             reads: l0,
@@ -614,6 +676,7 @@ mod tests {
             reads: l1,
             writes: l2,
         });
+        s.cmds.push(Cmd::SetRenderTargets(rti1));
         s.cmds.push(Cmd::Draw {
             state: DrawState::default(),
             reads: Span::default(),
@@ -623,14 +686,16 @@ mod tests {
             reads: l3,
         });
         s.marks.push(Mark {
-            at: 2,
+            at: 3,
             op: crate::marks::MarkOp::RenderEnable(false),
         });
 
-        let p0 = s.piece(0..2, 0..0);
-        let p1 = s.piece(2..4, 0..1);
+        let p0 = s.piece(0..3, 0..0);
+        let p1 = s.piece(3..6, 0..1);
         assert_eq!(p0.lists, vec![t(10), t(11), t(20), t(30), t(31), t(32)]);
         assert_eq!(p1.lists, vec![t(40)]);
+        assert_eq!(p0.rt_sets, vec![rt0]);
+        assert_eq!(p1.rt_sets, vec![rt1]);
         assert_eq!(p0.sealed, p0.cmds.len());
         assert_eq!(p1.sealed, p1.cmds.len());
         assert_eq!(p1.marks[0].at, 0);
@@ -642,6 +707,9 @@ mod tests {
         assert_eq!(full.cmds.len(), split.cmds.len());
         for (a, b) in full.cmds.iter().zip(split.cmds.iter()) {
             match (*a, *b) {
+                (Cmd::SetRenderTargets(ia), Cmd::SetRenderTargets(ib)) => {
+                    assert_eq!(full.rt_set(ia), split.rt_set(ib));
+                }
                 (Cmd::Draw { reads: ra, .. }, Cmd::Draw { reads: rb, .. }) => {
                     assert_eq!(full.list(ra), split.list(rb));
                 }
@@ -661,5 +729,37 @@ mod tests {
                 _ => assert_eq!(a, b),
             }
         }
+    }
+
+    #[test]
+    fn piece_preserves_shared_consecutive_span() {
+        let mut s = CmdStream::new();
+        let l0 = s.push_list(&[t(10), t(11), t(12)]);
+        let d0 = DrawState::default();
+        let d1 = DrawState {
+            blend: true,
+            ..DrawState::default()
+        };
+        s.cmds.push(Cmd::Draw {
+            state: d0,
+            reads: l0,
+        });
+        s.cmds.push(Cmd::Draw {
+            state: d1,
+            reads: l0,
+        });
+
+        let p = s.piece(0..2, 0..0);
+        assert_eq!(p.lists, vec![t(10), t(11), t(12)]);
+        let (Cmd::Draw { reads: r0, .. }, Cmd::Draw { reads: r1, .. }) =
+            (p.cmds[0], p.cmds[1])
+        else {
+            unreachable!();
+        };
+        assert_eq!(r0, r1);
+
+        let mut f = Frame::new();
+        f.append(&p);
+        assert_eq!(f.list(r0), [t(10), t(11), t(12)]);
     }
 }

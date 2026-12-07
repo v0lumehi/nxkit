@@ -173,7 +173,8 @@ mod tests {
         let mut rt = RtSet::default();
         rt.color[0] = Some(color);
         rt.depth = Some(depth);
-        rec.cmds.push(Cmd::SetRenderTargets(rt));
+        let rti0 = rec.push_rt_set(rt);
+        rec.cmds.push(Cmd::SetRenderTargets(rti0));
         // Pass 0: clears depth + draws with depth_write.
         rec.cmds.push(Cmd::ClearDepthStencil {
             full: true,
@@ -195,7 +196,8 @@ mod tests {
         });
         let mut rt1 = rt;
         rt1.color[0] = Some(color);
-        rec.cmds.push(Cmd::SetRenderTargets(rt1));
+        let rti1 = rec.push_rt_set(rt1);
+        rec.cmds.push(Cmd::SetRenderTargets(rti1));
         rec.cmds.push(Cmd::Draw {
             state: DrawState {
                 color_write: 1,
@@ -210,7 +212,7 @@ mod tests {
             src: Some(color),
             dst: None,
         });
-        rec.cmds.push(Cmd::SetRenderTargets(rt1));
+        rec.cmds.push(Cmd::SetRenderTargets(rti1));
         rec.cmds.push(Cmd::Draw {
             state: DrawState {
                 color_write: 1,
@@ -226,7 +228,7 @@ mod tests {
             src: Some(color),
             dst: None,
         });
-        rec.cmds.push(Cmd::SetRenderTargets(rt1));
+        rec.cmds.push(Cmd::SetRenderTargets(rti1));
         rec.cmds.push(Cmd::Draw {
             state: DrawState {
                 color_write: 1,

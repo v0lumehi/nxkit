@@ -88,8 +88,12 @@ impl Backend for GpuBackend {
         origin_lower_left: bool,
     ) -> Option<Deferred<'a>> {
         self.prewalk_epoch.bump_queue(queue);
+        let ready = &self.prewalk_ready;
         self.walk_later(queue, origin_lower_left, move |w, mem| {
-            w.submit(mem, queue, handles)
+            w.submit(mem, queue, handles);
+            if !w.has_prewalk(queue) {
+                ready.clear(queue);
+            }
         })
     }
 
@@ -103,11 +107,15 @@ impl Backend for GpuBackend {
         let device = self.device_lower_left.load(Ordering::Acquire);
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
+        let ready = Arc::clone(&self.prewalk_ready);
         Some(Box::new(move || {
             let mut w = locked(&*walker);
             w.device_origin(device);
             w.queue_origin(queue, origin_lower_left);
             w.submit(&mut GuestView(guest), queue, &handles);
+            if !w.has_prewalk(queue) {
+                ready.clear(queue);
+            }
         }))
     }
 
@@ -117,8 +125,14 @@ impl Backend for GpuBackend {
         handles: &'a [CommandHandle],
         origin_lower_left: bool,
     ) -> Option<Deferred<'a>> {
+        let ready = &self.prewalk_ready;
         self.walk_later(queue, origin_lower_left, move |w, mem| {
-            w.prewalk(mem, queue, handles, origin_lower_left)
+            w.prewalk(mem, queue, handles, origin_lower_left);
+            if w.has_prewalk(queue) {
+                ready.mark(queue);
+            } else {
+                ready.clear(queue);
+            }
         })
     }
 
@@ -133,6 +147,7 @@ impl Backend for GpuBackend {
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
         let prewalk_epoch = Arc::clone(&self.prewalk_epoch);
+        let ready = Arc::clone(&self.prewalk_ready);
         Some(Box::new(move || {
             if !prewalk_epoch.matches(queue, epoch) {
                 return;
@@ -144,6 +159,11 @@ impl Backend for GpuBackend {
             w.device_origin(device);
             w.queue_origin(queue, origin_lower_left);
             w.prewalk(&mut GuestView(guest), queue, &handles, origin_lower_left);
+            if w.has_prewalk(queue) {
+                ready.mark(queue);
+            } else {
+                ready.clear(queue);
+            }
         }))
     }
 
@@ -160,8 +180,12 @@ impl Backend for GpuBackend {
         origin_lower_left: bool,
     ) -> Option<Deferred<'_>> {
         self.prewalk_epoch.bump_queue(queue);
+        let ready = &self.prewalk_ready;
         self.walk_later(queue, origin_lower_left, move |w, mem| {
-            w.submit_range(mem, queue, handle.0, &start, stop)
+            w.submit_range(mem, queue, handle.0, &start, stop);
+            if !w.has_prewalk(queue) {
+                ready.clear(queue);
+            }
         })
     }
 
@@ -177,11 +201,15 @@ impl Backend for GpuBackend {
         let device = self.device_lower_left.load(Ordering::Acquire);
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
+        let ready = Arc::clone(&self.prewalk_ready);
         Some(Box::new(move || {
             let mut w = locked(&*walker);
             w.device_origin(device);
             w.queue_origin(queue, origin_lower_left);
             w.submit_range(&mut GuestView(guest), queue, handle.0, &start, stop);
+            if !w.has_prewalk(queue) {
+                ready.clear(queue);
+            }
         }))
     }
 
@@ -200,6 +228,7 @@ impl Backend for GpuBackend {
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
         let prewalk_epoch = Arc::clone(&self.prewalk_epoch);
+        let ready = Arc::clone(&self.prewalk_ready);
         Some(Box::new(move || {
             if !prewalk_epoch.matches(queue, epoch) {
                 return;
@@ -211,6 +240,11 @@ impl Backend for GpuBackend {
             w.device_origin(device);
             w.queue_origin(queue, origin_lower_left);
             w.prewalk_pieces(&mut GuestView(guest), queue, &pieces, origin_lower_left);
+            if w.has_prewalk(queue) {
+                ready.mark(queue);
+            } else {
+                ready.clear(queue);
+            }
         }))
     }
 
@@ -224,6 +258,7 @@ impl Backend for GpuBackend {
         let walker = Arc::clone(&self.walker);
         let guest = self.guest.clone();
         let prewalk_epoch = Arc::clone(&self.prewalk_epoch);
+        let ready = Arc::clone(&self.prewalk_ready);
         Some(Box::new(move || {
             if !prewalk_epoch.matches(queue, epoch) {
                 return;
@@ -234,7 +269,16 @@ impl Backend for GpuBackend {
             }
             w.device_origin(device);
             w.prewalk_ops(&mut GuestView(guest), queue, &ops);
+            if w.has_prewalk(queue) {
+                ready.mark(queue);
+            } else {
+                ready.clear(queue);
+            }
         }))
+    }
+
+    fn has_prewalk(&self, queue: u64) -> bool {
+        self.prewalk_ready.contains(queue)
     }
 
     fn flush_frame(
@@ -261,6 +305,7 @@ impl Backend for GpuBackend {
         cx: FlushCx<'_>,
     ) -> BackendResult<()> {
         self.prewalk_epoch.bump_flush();
+        self.prewalk_ready.clear_all();
         let mut detail = {
             let mut walker = locked(&*self.walker);
             let counters = walker.take_counters();
@@ -366,10 +411,12 @@ impl Backend for GpuBackend {
     }
 
     fn program_set(&self, program: u64, stages: &[StageKey]) {
+        self.prewalk_ready.clear_all();
         locked(&*self.walker).program_set(program, stages);
     }
 
     fn program_released(&self, program: u64) {
+        self.prewalk_ready.clear_all();
         locked(&*self.walker).program_released(program);
     }
 

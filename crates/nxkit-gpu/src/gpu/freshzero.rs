@@ -405,21 +405,21 @@ mod tests {
                     writes: Span::default(),
                 },
                 // Pass 1 clears t_clear first.
-                Cmd::SetRenderTargets(rt(t_clear)),
+                Cmd::SetRenderTargets(0),
                 Cmd::ClearColor {
                     slot: 0,
                     full: true,
                 },
                 draw_plain,
                 // Pass 2 clears t_read_first, but dispatch already touched it.
-                Cmd::SetRenderTargets(rt(t_read_first)),
+                Cmd::SetRenderTargets(1),
                 Cmd::ClearColor {
                     slot: 0,
                     full: true,
                 },
                 draw_plain,
                 // Pass 3 clears multi-mip t_mips first.
-                Cmd::SetRenderTargets(rt(t_mips)),
+                Cmd::SetRenderTargets(2),
                 Cmd::ClearColor {
                     slot: 0,
                     full: true,
@@ -427,6 +427,7 @@ mod tests {
                 draw_plain,
             ],
             lists: vec![t_read_first],
+            rt_sets: vec![rt(t_clear), rt(t_read_first), rt(t_mips)],
             disabled: Vec::new(),
             counters: Default::default(),
             gates: Vec::new(),

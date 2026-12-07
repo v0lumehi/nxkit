@@ -31,7 +31,8 @@ fn frame(addr: u64) -> Frame {
     let mut s = CmdStream::new();
     let mut rt = RtSet::default();
     rt.color[0] = Some(TexId(0));
-    s.cmds.push(Cmd::SetRenderTargets(rt));
+    let rt_idx = s.push_rt_set(rt);
+    s.cmds.push(Cmd::SetRenderTargets(rt_idx));
     s.cmds.extend([draw(), draw(), draw()]);
     let samples = |addr| MarkOp::ReportCounter {
         addr,

@@ -13,6 +13,7 @@ fn sampling_an_alias_waits_for_the_original_storage_write() {
             writes: Span::default(),
         }],
         lists: vec![TexId(2)],
+        rt_sets: Vec::new(),
         disabled: Vec::new(),
         counters: Default::default(),
         gates: Vec::new(),
@@ -176,7 +177,8 @@ fn a_render_pass_holds_its_vertex_stage_only_when_a_vertex_shader_samples() {
     let mut rec = nxkit_nvn::frame::CmdStream::new();
     let mut rt = nxkit_nvn::frame::RtSet::default();
     rt.color[0] = Some(TexId(2));
-    rec.cmds.push(Cmd::SetRenderTargets(rt));
+    let rt_idx = rec.push_rt_set(rt);
+    rec.cmds.push(Cmd::SetRenderTargets(rt_idx));
     let reads = rec.push_list(&[TexId(0), TexId(1)]);
     rec.cmds.push(Cmd::Draw {
         state: nxkit_nvn::frame::DrawState {
@@ -607,7 +609,8 @@ fn mesh_reads_do_not_stall_on_vertex_pool_fallback() {
     let mut rec = nxkit_nvn::frame::CmdStream::new();
     let mut rt = nxkit_nvn::frame::RtSet::default();
     rt.color[0] = Some(TexId(2));
-    rec.cmds.push(Cmd::SetRenderTargets(rt));
+    let rt_idx = rec.push_rt_set(rt);
+    rec.cmds.push(Cmd::SetRenderTargets(rt_idx));
     let reads = rec.push_list(&[TexId(0), TexId(1)]);
     rec.cmds.push(Cmd::Draw {
         state: nxkit_nvn::frame::DrawState {

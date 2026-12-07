@@ -582,6 +582,7 @@ fn verify<M: GuestMem>(
     };
     let same = f.stream.cmds == cached.stream.cmds
         && f.stream.lists == cached.stream.lists
+        && f.stream.rt_sets == cached.stream.rt_sets
         && f.needs == cached.needs
         && f.delta == cached.delta
         && f.draws == cached.draws

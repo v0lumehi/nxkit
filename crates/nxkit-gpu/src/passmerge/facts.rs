@@ -212,6 +212,11 @@ pub(super) fn collect_facts(
         let mut no_depth_ops = !range.is_empty();
         let mut prev_ptr = 0usize;
         let mut prev_stage: [(usize, bool); 4] = [(0, false); 4];
+        let mut last_combo: ((usize, usize, usize, usize), bool) = ((usize::MAX, 0, 0, 0), false);
+        let key_ptr = |k: Option<&std::sync::Arc<str>>| {
+            k.filter(|k| !k.is_empty())
+                .map_or(0, |k| std::sync::Arc::as_ptr(k).cast::<u8>() as usize)
+        };
         for n in range {
             let Some(d) = detail.draws.get(n as usize) else {
                 no_depth_ops = false;
@@ -231,12 +236,23 @@ pub(super) fn collect_facts(
             if f.writes_memory {
                 continue;
             }
+            let combo = (
+                key_ptr(Some(&d.program.vertex)),
+                key_ptr(d.program.fragment.as_ref()),
+                key_ptr(d.program.task.as_ref()),
+                key_ptr(d.program.mesh.as_ref()),
+            );
+            if combo == last_combo.0 {
+                f.writes_memory = last_combo.1;
+                continue;
+            }
             let stages = [
                 (Some(&d.program.vertex), true),
                 (d.program.fragment.as_ref(), false),
                 (d.program.task.as_ref(), false),
                 (d.program.mesh.as_ref(), false),
             ];
+            let mut any = false;
             for (si, (key, vertex)) in stages.into_iter().enumerate() {
                 let Some(k) = key.filter(|k| !k.is_empty()) else {
                     continue;
@@ -250,10 +266,12 @@ pub(super) fn collect_facts(
                     wm
                 };
                 if wm {
-                    f.writes_memory = true;
+                    any = true;
                     break;
                 }
             }
+            last_combo = (combo, any);
+            f.writes_memory = any;
         }
         let mut has_touched_depth = false;
         for a in atts.iter().filter(|a| !a.is_untouched()) {

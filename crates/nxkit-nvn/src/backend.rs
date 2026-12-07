@@ -407,6 +407,12 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// True when `queue` already has speculative prewalk results ready so applying them inline avoids
+    /// worker-thread wakeup overhead.
+    fn has_prewalk(&self, _queue: u64) -> bool {
+        false
+    }
+
     /// A texture was created in guest memory (`nvnTextureInitialize`).
     fn texture_created(&self, record: &TextureRecord);
 

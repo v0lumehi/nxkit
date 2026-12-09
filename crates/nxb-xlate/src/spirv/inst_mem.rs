@@ -218,14 +218,37 @@ fn io_place(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, trailing: usiz
     let sc = if out { SC_OUTPUT } else { SC_INPUT };
     let elem_agg = scalar_of(iv.agg);
     let elem_ty = agg_type_id(ctx.mb, elem_agg)?;
-    let indexable = indexed || var == IoVariable::ClipDistance || lanes_of(iv.agg) > 1;
+    let indexable = indexed
+        || var == IoVariable::ClipDistance
+        || lanes_of(iv.agg) > 1
+        || iv.per_vertex.is_some();
 
     if end > at && indexable {
         let mut chain = vec![iv.var_id];
         for i in at..end {
-            let idx = ev.get(ctx, AggType::S32, ctx.src(o, i)?)?;
-            chain.push(idx.id);
+            let src = ctx.src(o, i)?;
+            let idx = match iv.per_vertex {
+                // The vertex of a geometry input comes first. Keep it inside the input primitive: an index past the
+                // array is undefined behaviour in Vulkan.
+                Some(n) if i == at => {
+                    let v = ev.get(ctx, AggType::U32, src)?;
+                    let u_ty = agg_type_id(ctx.mb, AggType::U32)?;
+                    let last = ctx.mb.const_u32(n.saturating_sub(1));
+                    ctx.emit_glsl(GLSL_UMIN, u_ty, &[v.id, last])
+                }
+                _ => ev.get(ctx, AggType::S32, src)?.id,
+            };
+            chain.push(idx);
         }
+        let whole_vertex = iv.per_vertex.is_some() && end - at == 1;
+        if whole_vertex && (indexed || var == IoVariable::ClipDistance) {
+            return Err("unported: whole per-vertex array input in SPIR-V".into());
+        }
+        let (elem_agg, elem_ty) = if whole_vertex {
+            (iv.agg, agg_type_id(ctx.mb, iv.agg)?)
+        } else {
+            (elem_agg, elem_ty)
+        };
         let ptr_ty = ctx.mb.ty_ptr(sc, elem_ty);
         let ptr_id = ctx.emit_op(OP_ACCESS_CHAIN, ptr_ty, &chain);
         Ok(Place::Ptr {

@@ -33,8 +33,19 @@ pub struct Structured {
 
 /// Run the front end of one job to the structured program.
 pub fn structure_job(job: &Job, code: &[u8]) -> Result<Structured, String> {
-    let geometry = job.stage == "gs";
-    if geometry && job.geometry_topology.is_none() {
+    structure_job_as(job, code, true)
+}
+
+/// Run the front end of one job to the structured program. With `geometry_as_compute` off, a geometry shader keeps
+/// its own stage (`Translate(asCompute: false)`): per-vertex inputs, `EmitVertex` and `EndPrimitive`, for a back end
+/// with native geometry shaders.
+pub fn structure_job_as(
+    job: &Job,
+    code: &[u8],
+    geometry_as_compute: bool,
+) -> Result<Structured, String> {
+    let geometry = job.stage == "gs" && geometry_as_compute;
+    if job.stage == "gs" && job.geometry_topology.is_none() {
         return Err("geometry job without an input topology".into());
     }
     let r = retry(job, &|j: &Job, acc| {

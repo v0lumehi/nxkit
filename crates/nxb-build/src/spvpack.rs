@@ -2,8 +2,11 @@
 //!
 //! Layout (little-endian, 4/8-byte aligned):
 //! - 64-byte header (`SPVPACK\0`, version 1)
-//! - Sorted 32-byte index table keyed by 8-byte Maxwell `ShaderKey` hash
+//! - Sorted 32-byte index table keyed by 8-byte Maxwell `ShaderKey` hash (stage byte at +8: 0 vertex, 1 fragment,
+//!   2 compute, 3 geometry; the SPIR-V execution model says the same)
 //! - 4-byte-aligned reflection records (32B header + padded entry point + bindings + push constants + stage I/O)
+//!   A binding is 24 bytes: set (u32), binding (u32), kind (u8), writable (u8), separate sampler slot plus one
+//!   (u16, 0 for none), count (u32), slot (i32, -1 for none; a separate texture is 128 + its index), byte size (u32)
 //! - 4-byte-aligned SPIR-V word blobs (`0x07230203` magic)
 
 use nxb_xlate::spirv::{DescriptorKind, Options, Reflection, ScalarType, Stage, Translated};
@@ -56,11 +59,13 @@ fn u16_len(n: usize, what: &str) -> Result<u16, String> {
     u16::try_from(n).map_err(|_| format!("spvpack: {what} count/length {n} exceeds u16"))
 }
 
+/// The stage byte of an index entry: 0 vertex, 1 fragment, 2 compute, 3 geometry.
 fn stage_code(s: Stage) -> u8 {
     match s {
         Stage::Vertex => 0,
         Stage::Fragment => 1,
         Stage::Compute => 2,
+        Stage::Geometry => 3,
     }
 }
 
@@ -187,7 +192,12 @@ fn encode_reflection(entry_point: &str, r: &Reflection) -> Result<Vec<u8>, Strin
         push_u32(&mut out, b.binding);
         out.push(descriptor_kind_code(b.kind));
         out.push(u8::from(b.writable));
-        push_u16(&mut out, 0);
+        // The separate sampler's slot plus one; 0: the binding names none (every pack before the field).
+        let sampler = b
+            .sampler_slot
+            .and_then(|s| u16::try_from(s + 1).ok())
+            .unwrap_or(0);
+        push_u16(&mut out, sampler);
         push_u32(&mut out, b.count);
         push_i32(&mut out, b.nvn_slot.unwrap_or(-1));
         push_u32(&mut out, b.size_bytes);
@@ -332,7 +342,8 @@ mod tests {
                     binding: 2,
                     kind: DescriptorKind::CombinedImageSampler,
                     count: 1,
-                    nvn_slot: Some(3),
+                    nvn_slot: Some(131),
+                    sampler_slot: Some(4),
                     writable: false,
                     size_bytes: 0,
                     name: "tex0".into(),
@@ -383,6 +394,7 @@ mod tests {
                     kind: DescriptorKind::StorageBuffer,
                     count: 1,
                     nvn_slot: None,
+                    sampler_slot: None,
                     writable: true,
                     size_bytes: 256,
                     name: "ssbo".into(),
@@ -435,6 +447,7 @@ mod tests {
         let b0 = e0_refl + 32 + 8;
         assert_eq!(d[b0 + 8], 1); // StorageBuffer
         assert_eq!(d[b0 + 9], 1); // writable
+        assert_eq!(r_u16(d, b0 + 0x0a), 0); // no separate sampler
         assert_eq!(r_i32(d, b0 + 0x10), -1); // nvn_slot None
         assert_eq!(r_u32(d, b0 + 0x14), 256);
 
@@ -448,6 +461,11 @@ mod tests {
         assert_eq!(r_u16(d, e1_refl + 0x16), 0b11); // uses_discard | early_fragment_tests
         assert_eq!(r_u32(d, e1_refl + 0x18), (1 << 2) | (1 << 3)); // FragCoord | FrontFacing
         assert_eq!(r_u32(d, e1_refl + 0x1c), 1 << 4); // FragDepth
+        // "main" is 4 bytes, then 1 binding
+        let b1 = e1_refl + 32 + 4;
+        assert_eq!(d[b1 + 8], 4); // CombinedImageSampler
+        assert_eq!(r_u16(d, b1 + 0x0a), 5); // separate sampler 4, plus one
+        assert_eq!(r_i32(d, b1 + 0x10), 131); // separate texture 3
     }
 
     #[test]
@@ -501,5 +519,23 @@ mod tests {
         assert_eq!(lookup([0x55, 0, 0, 0, 0, 0, 0, 3]), Some(1));
         assert_eq!(lookup([0xaa, 0, 0, 0, 0, 0, 0, 1]), Some(2));
         assert_eq!(lookup([0x77, 0, 0, 0, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn geometry_has_its_own_stage_code() {
+        let codes: Vec<u8> = [
+            Stage::Vertex,
+            Stage::Fragment,
+            Stage::Compute,
+            Stage::Geometry,
+        ]
+        .into_iter()
+        .map(stage_code)
+        .collect();
+        assert_eq!(codes, [0, 1, 2, 3]);
+        let g = shader([7; 8], Stage::Geometry, "main", Reflection::default());
+        let enc = encode(&[g], &Options::default()).unwrap();
+        let index = r_u64(&enc.bytes, 24) as usize;
+        assert_eq!(enc.bytes[index + 8], 3);
     }
 }

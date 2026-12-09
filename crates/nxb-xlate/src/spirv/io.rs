@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct IoVar {
     pub(super) var_id: u32,
     pub(super) agg: AggType,
+    /// The vertices of the input primitive when the variable is a per-vertex array of `agg` (geometry inputs).
+    pub(super) per_vertex: Option<u32>,
 }
 
 #[derive(Default)]
@@ -29,12 +31,13 @@ pub(super) struct IoPlan {
     pub(super) uses_frag_coord: bool,
 }
 
-fn builtin_name(bi: u32) -> &'static str {
+pub(super) fn builtin_name(bi: u32) -> &'static str {
     match bi {
         BI_POSITION => "Position",
         BI_POINT_SIZE => "PointSize",
         BI_CLIP_DISTANCE => "ClipDistance",
         BI_PRIMITIVE_ID => "PrimitiveId",
+        BI_INVOCATION_ID => "InvocationId",
         BI_LAYER => "Layer",
         BI_VIEWPORT_INDEX => "ViewportIndex",
         BI_FRAG_COORD => "FragCoord",
@@ -61,7 +64,7 @@ fn builtin_name(bi: u32) -> &'static str {
     }
 }
 
-fn declare_builtin(
+pub(super) fn declare_builtin(
     mb: &mut ModuleBuilder,
     plan: &mut IoPlan,
     v: IoVariable,
@@ -92,7 +95,11 @@ fn declare_builtin(
     mb.decorate(var_id, DEC_BUILTIN, &[bi]);
     plan.globals.push(var_id);
 
-    let iv = IoVar { var_id, agg };
+    let iv = IoVar {
+        var_id,
+        agg,
+        per_vertex: None,
+    };
     if out {
         plan.builtin_outputs.insert(bname);
         plan.outputs.insert(key, iv);
@@ -156,7 +163,11 @@ fn declare_user_io(
         ty: io_type_of(agg)?,
         name,
     };
-    let iv = IoVar { var_id, agg };
+    let iv = IoVar {
+        var_id,
+        agg,
+        per_vertex: None,
+    };
     if out {
         plan.stage_outputs.push(sio);
         plan.outputs.insert(key, iv);
@@ -186,7 +197,11 @@ fn declare_indexed_io(
     mb.name(var_id, name);
     mb.decorate(var_id, DEC_LOCATION, &[0]);
     plan.globals.push(var_id);
-    let iv = IoVar { var_id, agg };
+    let iv = IoVar {
+        var_id,
+        agg,
+        per_vertex: None,
+    };
     let sio = StageIo {
         location: 0,
         component: 0,
@@ -298,10 +313,10 @@ pub(super) fn build_io(
         let (v, loc) = (io.io_variable, io.location);
         if out {
             match (stage, v) {
-                (Stage::Vertex, IoVariable::UserDefined) if d.oa_indexing => {
+                (Stage::Vertex | Stage::Geometry, IoVariable::UserDefined) if d.oa_indexing => {
                     declare_indexed_io(mb, &mut plan, true, f4)?;
                 }
-                (Stage::Vertex, IoVariable::UserDefined) => {
+                (Stage::Vertex | Stage::Geometry, IoVariable::UserDefined) => {
                     let spec = UserIoSpec {
                         v,
                         loc,
@@ -312,13 +327,13 @@ pub(super) fn build_io(
                     };
                     declare_user_io(mb, &mut plan, spec)?;
                 }
-                (Stage::Vertex, IoVariable::Position) => {
+                (Stage::Vertex | Stage::Geometry, IoVariable::Position) => {
                     declare_builtin(mb, &mut plan, v, true, BI_POSITION, f4, None)?;
                 }
-                (Stage::Vertex, IoVariable::PointSize) => {
+                (Stage::Vertex | Stage::Geometry, IoVariable::PointSize) => {
                     declare_builtin(mb, &mut plan, v, true, BI_POINT_SIZE, AggType::FP32, None)?;
                 }
-                (Stage::Vertex, IoVariable::ClipDistance) => {
+                (Stage::Vertex | Stage::Geometry, IoVariable::ClipDistance) => {
                     mb.cap(CAP_CLIP_DISTANCE);
                     declare_builtin(
                         mb,
@@ -330,11 +345,14 @@ pub(super) fn build_io(
                         Some(8),
                     )?;
                 }
-                (Stage::Vertex, IoVariable::Layer) => {
-                    mb.cap(CAP_SHADER_LAYER);
+                (Stage::Vertex | Stage::Geometry, IoVariable::Layer) => {
+                    // a geometry shader writes Layer with the Geometry capability
+                    if stage == Stage::Vertex {
+                        mb.cap(CAP_SHADER_LAYER);
+                    }
                     declare_builtin(mb, &mut plan, v, true, BI_LAYER, AggType::U32, None)?;
                 }
-                (Stage::Vertex, IoVariable::ViewportIndex) => {
+                (Stage::Vertex | Stage::Geometry, IoVariable::ViewportIndex) => {
                     mb.cap(CAP_MULTI_VIEWPORT);
                     declare_builtin(
                         mb,
@@ -345,6 +363,9 @@ pub(super) fn build_io(
                         AggType::U32,
                         None,
                     )?;
+                }
+                (Stage::Geometry, IoVariable::PrimitiveId) => {
+                    declare_builtin(mb, &mut plan, v, true, BI_PRIMITIVE_ID, AggType::U32, None)?;
                 }
                 (Stage::Fragment, IoVariable::FragmentOutputColor) => {
                     let ty = d.fragment_output_color_type(loc)?;
@@ -372,6 +393,8 @@ pub(super) fn build_io(
                     ));
                 }
             }
+        } else if stage == Stage::Geometry {
+            super::io_geometry::declare_geometry_input(mb, &mut plan, d, v, loc)?;
         } else {
             match (stage, v) {
                 (Stage::Vertex | Stage::Fragment, IoVariable::UserDefined) if d.ia_indexing => {
@@ -523,6 +546,9 @@ pub(super) fn emit_execution_modes(
         Stage::Compute => {
             let [x, y, z] = local_size.unwrap_or([1, 1, 1]);
             mb.execution_mode(entry_id, MODE_LOCAL_SIZE, &[x, y, z]);
+        }
+        Stage::Geometry => {
+            super::io_geometry::emit_geometry_modes(mb, entry_id, &props.definitions)
         }
     }
 }

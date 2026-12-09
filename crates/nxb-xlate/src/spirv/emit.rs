@@ -154,11 +154,22 @@ fn emit_op_node(ctx: &mut EmitCtx<'_>, ev: &mut Driver, o: &OpData) -> R<Option<
         | Inst::FSIBegin
         | Inst::FSIEnd
         | Inst::Comment => emit_control_op(ctx, ev, inst, o),
-        Inst::EmitVertex | Inst::EndPrimitive => {
-            Err("unported: geometry stream output in SPIR-V".into())
-        }
+        Inst::EmitVertex | Inst::EndPrimitive => emit_geometry_op(ctx, inst),
         _ => Err(format!("unported: instruction {:x}", o.inst.0)),
     }
+}
+
+fn emit_geometry_op(ctx: &mut EmitCtx<'_>, inst: Inst) -> R<Option<Val>> {
+    if ctx.stage != Stage::Geometry {
+        return Err("unported: EmitVertex or EndPrimitive outside geometry shader".into());
+    }
+    let op = if inst == Inst::EmitVertex {
+        OP_EMIT_VERTEX
+    } else {
+        OP_END_PRIMITIVE
+    };
+    ctx.emit_void(op, &[]);
+    Ok(None)
 }
 
 fn emit_vertex_epilogue(ctx: &mut EmitCtx<'_>) -> R<()> {
@@ -452,6 +463,7 @@ fn detect_stage(s: &Structured) -> R<(Stage, Option<[u32; 3]>)> {
     match s.job.stage.as_str() {
         "vs" => Ok((Stage::Vertex, None)),
         "ps" => Ok((Stage::Fragment, None)),
+        "gs" => Ok((Stage::Geometry, None)),
         "cs" => {
             let l = &s.props.definitions.compute_local_size;
             let local_size = [
@@ -498,6 +510,9 @@ fn emit_module_inner(s: &Structured, options: &Options) -> R<Translated> {
     };
 
     let mut mb = ModuleBuilder::new();
+    if stage == Stage::Geometry {
+        mb.cap(CAP_GEOMETRY);
+    }
     let res = build_resources(&mut mb, &s.info, &s.props, &s.program)?;
     let io = build_io(
         &mut mb,

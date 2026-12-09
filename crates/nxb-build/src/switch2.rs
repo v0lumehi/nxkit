@@ -9,6 +9,7 @@ use crate::spvpack;
 use crate::standalone::{
     self, Say, analysis, auto_shaders, bundle, extract, files, io, shaders, stage, version,
 };
+pub use crate::switch2_skipped::{Refused, SKIPPED_FILE, format_skipped_json};
 use nxb_pyjson::{Value, dumps, dumps_indent};
 use nxb_shader::job::{JobOptions, job_for};
 use nxb_stages::inputs::ShaderInputs;
@@ -203,6 +204,7 @@ fn load_split_jobs(
 
 struct TranslateStats {
     translated: Vec<Translated>,
+    refused: Vec<Refused>,
     failed: usize,
     skipped: usize,
 }
@@ -216,6 +218,7 @@ fn translate_jobs(
     if jobs.is_empty() {
         return TranslateStats {
             translated: Vec::new(),
+            refused: Vec::new(),
             failed: 0,
             skipped: 0,
         };
@@ -253,33 +256,49 @@ fn translate_jobs(
     );
 
     let mut translated = Vec::new();
+    let mut refused = Vec::new();
     let mut failed = 0;
     let mut skipped = 0;
     for (slot, (job, _)) in slots.into_iter().zip(jobs) {
-        match slot.into_inner().ok().flatten() {
-            Some(Ok(t)) => translated.push(t),
+        let (kind, reason, detail) = match slot.into_inner().ok().flatten() {
+            Some(Ok(t)) => {
+                translated.push(t);
+                continue;
+            }
             Some(Err(e)) => {
-                if e.reason == "not ported" || e.detail.starts_with("unported:") {
+                let kind = if e.reason == "not ported" || e.detail.starts_with("unported:") {
                     skipped += 1;
+                    "skipped"
                 } else {
                     failed += 1;
-                }
-                p.say(&format!(
-                    "nxb: warning: shader {}: {}: {}",
-                    job.key, e.reason, e.detail
-                ));
+                    "failed"
+                };
+                (kind, e.reason, e.detail)
             }
             None => {
                 failed += 1;
-                p.say(&format!(
-                    "nxb: warning: shader {}: worker produced no result",
-                    job.key
-                ));
+                (
+                    "failed",
+                    "no result".to_string(),
+                    "worker produced no result".to_string(),
+                )
             }
-        }
+        };
+        p.say(&format!(
+            "nxb: warning: shader {} ({}): {kind}: {reason}: {detail}",
+            job.key, job.stage
+        ));
+        refused.push(Refused {
+            key: job.key.clone(),
+            stage: job.stage.clone(),
+            kind,
+            reason,
+            detail,
+        });
     }
     TranslateStats {
         translated,
+        refused,
         failed,
         skipped,
     }
@@ -288,6 +307,7 @@ fn translate_jobs(
 fn write_pack_dir(
     out: &Path,
     translated: &[Translated],
+    refused: &[Refused],
     opts: &SpirvOptions,
     meta: &mut PackMeta,
 ) -> Result<usize, String> {
@@ -304,6 +324,11 @@ fn write_pack_dir(
         .map_err(|e| io(&partial.join(PACK_FILE), e))?;
     std::fs::write(partial.join(META_FILE), json.as_bytes())
         .map_err(|e| io(&partial.join(META_FILE), e))?;
+    std::fs::write(
+        partial.join(SKIPPED_FILE),
+        format_skipped_json(refused).as_bytes(),
+    )
+    .map_err(|e| io(&partial.join(SKIPPED_FILE), e))?;
     publish_pack(&partial, out)?;
     Ok(encoded.bytes.len())
 }
@@ -513,16 +538,24 @@ pub(crate) fn run(a: &Args, p: &Say) -> Result<(), String> {
                 remap_ndc_z: spirv_opts.remap_ndc_z,
                 partial: a.partial,
             };
-            let pack_bytes = write_pack_dir(&pack.out, &stats.translated, &spirv_opts, &mut meta)?;
+            let pack_bytes = write_pack_dir(
+                &pack.out,
+                &stats.translated,
+                &stats.refused,
+                &spirv_opts,
+                &mut meta,
+            )?;
             let summary = format!(
-                "{} ({} shaders, {:.1} KB), {} (scale {}, present_interval {:?}, target_fps {})",
+                "{} ({} shaders, {:.1} KB), {} (scale {}, present_interval {:?}, target_fps {}), {} ({} not in the pack)",
                 PACK_FILE,
                 meta.shader_count,
                 pack_bytes as f64 / 1024.0,
                 META_FILE,
                 meta.resolution_scale,
                 meta.present_interval,
-                meta.target_fps
+                meta.target_fps,
+                SKIPPED_FILE,
+                stats.refused.len()
             );
             Ok(((), summary))
         },

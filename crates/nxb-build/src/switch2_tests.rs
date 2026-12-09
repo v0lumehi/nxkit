@@ -92,11 +92,12 @@ fn write_pack_dir_writes_binary_and_json_atomically() {
         remap_ndc_z: false,
         partial: true,
     };
-    let n = write_pack_dir(&out, &[t], &SpirvOptions::default(), &mut meta).unwrap();
+    let n = write_pack_dir(&out, &[t], &[], &SpirvOptions::default(), &mut meta).unwrap();
     assert!(n > 64);
     assert_eq!(meta.shader_count, 1);
     assert!(out.join(PACK_FILE).is_file());
     assert!(out.join(META_FILE).is_file());
+    assert!(out.join(SKIPPED_FILE).is_file());
     let json = nxb_pyjson::parse(&std::fs::read_to_string(out.join(META_FILE)).unwrap()).unwrap();
     assert_eq!(json.get("present_interval"), Some(&Value::Null));
     assert_eq!(json.get("partial"), Some(&Value::Bool(true)));
@@ -211,7 +212,9 @@ fn end_to_end_maxwell_records_translate_to_spvpack() {
         remap_ndc_z: opts.remap_ndc_z,
         partial: false,
     };
-    let bytes_written = write_pack_dir(&out, &stats.translated, &opts, &mut meta).unwrap();
+    let bytes_written =
+        write_pack_dir(&out, &stats.translated, &stats.refused, &opts, &mut meta).unwrap();
+    assert!(stats.refused.is_empty());
     assert_eq!(meta.shader_count, 2);
     let pack = std::fs::read(out.join(PACK_FILE)).unwrap();
     assert_eq!(pack.len(), bytes_written);
@@ -271,4 +274,106 @@ fn switch2_run_dry_run_works_on_nup_without_nxkit_host() {
     ));
     run(&args, &prog).unwrap();
     common::cleanup(&dir);
+}
+
+#[test]
+fn skipped_json_lists_refused_shaders_by_key() {
+    let r = |key: &str, stage: &str, kind: &'static str| Refused {
+        key: key.into(),
+        stage: stage.into(),
+        kind,
+        reason: "not ported".into(),
+        detail: "unported: x".into(),
+    };
+    let text = format_skipped_json(&[r("ff00", "hs", "skipped"), r("0a00", "ps", "failed")]);
+    let v = nxb_pyjson::parse(&text).unwrap();
+    assert_eq!(v.get("schema_version").and_then(Value::as_i64), Some(1));
+    let list = v.get("shaders").and_then(Value::as_list).unwrap();
+    let keys: Vec<&str> = list
+        .iter()
+        .map(|e| e.get("key").and_then(Value::as_str).unwrap())
+        .collect();
+    assert_eq!(keys, ["0a00", "ff00"]);
+    assert_eq!(list[1].get("stage").and_then(Value::as_str), Some("hs"));
+    assert_eq!(list[1].get("kind").and_then(Value::as_str), Some("skipped"));
+    let empty = nxb_pyjson::parse(&format_skipped_json(&[])).unwrap();
+    assert_eq!(
+        empty
+            .get("shaders")
+            .and_then(Value::as_list)
+            .map(|l| l.len()),
+        Some(0)
+    );
+}
+
+/// `spirv-val --target-env vulkan1.2`; `false` when the tool is not installed.
+fn spirv_val(words: &[u32]) -> bool {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("spirv-val")
+        .args(["--target-env", "vulkan1.2", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    else {
+        return false;
+    };
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "spirv-val: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    true
+}
+
+/// The three geometry shaders of Octopath Traveler II (UE4 global shader cache, `gs_global.bin#0/1/2`) that the
+/// Switch 2 loader missed. They need the game's split shader inputs: `NXB_OT2_WORK` names the build work folder
+/// (`<work>/shader/pkg`, `<work>/profile`). Without it the test checks nothing.
+#[test]
+fn octopath2_geometry_shaders_reach_the_pack() {
+    let Some(work) = std::env::var_os("NXB_OT2_WORK").map(PathBuf::from) else {
+        eprintln!("NXB_OT2_WORK not set: Octopath Traveler II geometry shaders not checked");
+        return;
+    };
+    // (key, output vertices)
+    let want = [
+        ("87c4f69314678146", 3),
+        ("439bed623be839b2", 3),
+        ("6dd431891cc80e6c", 18),
+    ];
+    let jobs =
+        load_split_jobs(&work.join("shader/pkg"), &work.join("profile"), None, false).unwrap();
+    let opts = SpirvOptions::default();
+    let mut translated = Vec::new();
+    for (key, vertices) in want {
+        let (job, code) = jobs
+            .iter()
+            .find(|(j, _)| j.key == key)
+            .unwrap_or_else(|| panic!("{key}: not in the split"));
+        assert_eq!(job.stage, "gs");
+        let t = spirv::translate(job, code, &opts)
+            .unwrap_or_else(|e| panic!("{key}: {}: {}", e.reason, e.detail));
+        assert_eq!(t.stage, spirv::Stage::Geometry);
+        // OpExecutionMode %main OutputVertices n: word count 4, opcode 16, mode 26
+        let has_vertices = t
+            .words
+            .windows(4)
+            .any(|w| w[0] == (4 << 16 | 16) && w[2] == 26 && w[3] == vertices);
+        assert!(has_vertices, "{key}: OutputVertices {vertices}");
+        if !spirv_val(&t.words) {
+            eprintln!("spirv-val not found: {key} not validated");
+        }
+        translated.push(t);
+    }
+    let enc = spvpack::encode(&translated, &opts).unwrap();
+    assert_eq!(enc.entry_count, 3);
+    let index = u64::from_le_bytes(enc.bytes[24..32].try_into().unwrap()) as usize;
+    for e in 0..3 {
+        assert_eq!(enc.bytes[index + e * 32 + 8], 3, "geometry stage code");
+    }
 }

@@ -33,15 +33,18 @@ pub enum Stage {
     Fragment,
     /// Compute stage (`OpExecutionModel GLCompute`).
     Compute,
+    /// Geometry stage (`OpExecutionModel Geometry`).
+    Geometry,
 }
 
 impl Stage {
-    /// Short stage tag (`"vs"`, `"ps"`, `"cs"`).
+    /// Short stage tag (`"vs"`, `"ps"`, `"cs"`, `"gs"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Stage::Vertex => "vs",
             Stage::Fragment => "ps",
             Stage::Compute => "cs",
+            Stage::Geometry => "gs",
         }
     }
 
@@ -50,6 +53,7 @@ impl Stage {
             Stage::Vertex => super::consts::EXEC_VERTEX,
             Stage::Fragment => super::consts::EXEC_FRAGMENT,
             Stage::Compute => super::consts::EXEC_GLCOMPUTE,
+            Stage::Geometry => super::consts::EXEC_GEOMETRY,
         }
     }
 }
@@ -84,6 +88,9 @@ pub struct DescriptorBinding {
     pub count: u32,
     /// Original NVN / Maxwell constant buffer bank or slot, if applicable.
     pub nvn_slot: Option<i32>,
+    /// The slot of the separate sampler (`nvnCommandBufferBindSeparateSampler`) that a texture binding
+    /// samples with, when the handle of the texture names one.
+    pub sampler_slot: Option<i32>,
     /// Whether a storage buffer or storage image is written by the shader.
     pub writable: bool,
     /// Byte size for uniform/storage buffers (`0` if runtime-sized).

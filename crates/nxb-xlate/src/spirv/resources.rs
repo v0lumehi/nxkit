@@ -154,6 +154,14 @@ fn tex_slot_from_info(list: &[TexInfo], def: &TextureDef, is_image: bool) -> Opt
     (s >= 0).then_some(s)
 }
 
+fn sampler_slot_from_info(list: &[TexInfo], def: &TextureDef) -> Option<i32> {
+    let info = list.iter().find(|t| {
+        t.binding == i64::from(def.binding) && t.array_length == i64::from(def.array_length)
+    })?;
+    let s = crate::accessor::sampler_slot(info.handle as i32, info.cbuf_slot as i32);
+    (s >= 0).then_some(s)
+}
+
 fn declare_buffer(
     mb: &mut ModuleBuilder,
     res: &mut Resources,
@@ -187,6 +195,7 @@ fn declare_buffer(
         },
         count: 1,
         nvn_slot,
+        sampler_slot: None,
         writable: is_ssbo && writable,
         size_bytes,
         name: def.name.clone(),
@@ -237,12 +246,14 @@ fn declare_texture(
     res.globals.push(var_id);
 
     let nvn_slot = tex_slot_from_info(&program.textures, def, false);
+    let sampler_slot = sampler_slot_from_info(&program.textures, def);
     res.bindings.push(DescriptorBinding {
         set: def.set as u32,
         binding: def.binding as u32,
         kind,
         count,
         nvn_slot,
+        sampler_slot,
         writable: false,
         size_bytes: 0,
         name: def.name.clone(),
@@ -293,6 +304,7 @@ fn declare_image(
         kind: DescriptorKind::StorageImage,
         count,
         nvn_slot,
+        sampler_slot: None,
         writable,
         size_bytes: 0,
         name: def.name.clone(),

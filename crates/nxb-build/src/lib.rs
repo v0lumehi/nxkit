@@ -16,6 +16,7 @@ mod resource_patch;
 pub mod spvpack;
 mod standalone;
 pub mod switch2;
+mod switch2_skipped;
 
 #[cfg(test)]
 #[path = "../../nxb-extract/tests/common/mod.rs"]

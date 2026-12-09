@@ -10,8 +10,9 @@ const IMG_SLOTS: i32 = 8;
 const SEP_TEX_BASE: i32 = 0x168;
 const SEP_TEX_SLOT0: i32 = 128;
 const SAMP_BASE: i32 = 0x568;
+const SAMP_SLOTS: i32 = 128;
 /// Handle words in c2: one every 8 bytes up to the end of the separate sampler table.
-pub const C2_HANDLE_WORDS: i32 = (SAMP_BASE + 8 * 128) / 8;
+pub const C2_HANDLE_WORDS: i32 = (SAMP_BASE + 8 * SAMP_SLOTS) / 8;
 
 /// A set and binding pair (the set is always 0).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +83,30 @@ pub fn slot(handle: i32, cbuf_slot: i32, image: bool) -> i32 {
         }
     }
     -1
+}
+
+/// The slot of the separate sampler (`nvnCommandBufferBindSeparateSampler`) that a handle samples with,
+/// or -1: the handle has no sampler word of its own, or the word is not in the driver's sampler table.
+pub fn sampler_slot(handle: i32, cbuf_slot: i32) -> i32 {
+    let (_, w1, ty) = unpack_offsets(handle);
+    if ty != HandleType::SeparateSamplerHandle {
+        return -1;
+    }
+    // `UnpackSlots`: the sampler word is in the texture word's buffer when the slots name no other one.
+    let buffer = if cbuf_slot < 0 {
+        2
+    } else {
+        match (cbuf_slot >> 16) & 0xffff {
+            0 => cbuf_slot & 0xffff,
+            high => high - 1,
+        }
+    };
+    let b = w1 * 4;
+    if buffer == 2 && b % 8 == 0 && (SAMP_BASE..SAMP_BASE + 8 * SAMP_SLOTS).contains(&b) {
+        (b - SAMP_BASE) / 8
+    } else {
+        -1
+    }
 }
 
 /// `ImageTypesOf`: type by c2 handle of the images a program found.
@@ -416,6 +441,22 @@ mod tests {
         assert_eq!(slot(0x48, -1, true), 0);
         assert_eq!(slot(8, 5, false), -1);
         assert_eq!(slot(0x5a, -1, false), SEP_TEX_SLOT0);
+    }
+
+    #[test]
+    fn sampler_slots() {
+        // Type 1: the texture word at byte 0x168 (separate texture 0), the sampler word at byte 0x568.
+        assert_eq!(sampler_slot(0x1056_805a, -1), 0);
+        assert_eq!(slot(0x1056_805a, -1, false), SEP_TEX_SLOT0);
+        // Separate texture 7 with separate sampler 3, separate texture 0 with separate sampler 1.
+        assert_eq!(sampler_slot(0x1058_0068, -1), 3);
+        assert_eq!(sampler_slot(0x1057_005a, 2), 1);
+        // The slots name the driver table for the sampler word (2 + 1 in the high half).
+        assert_eq!(sampler_slot(0x1057_005a, 6 | (3 << 16)), 1);
+        // A sampler word in another buffer, a combined handle and a word below the sampler table.
+        assert_eq!(sampler_slot(0x1057_005a, 6), -1);
+        assert_eq!(sampler_slot(8, -1), -1);
+        assert_eq!(sampler_slot(0x1000_0000 | (0x5a << 14) | 0x5a, -1), -1);
     }
 
     #[test]

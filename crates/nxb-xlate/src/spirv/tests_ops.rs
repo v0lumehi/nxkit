@@ -507,3 +507,103 @@ fn image_load_validates_with_naga_and_image_atomic_emits_texel_pointer() {
     }
     assert!(has_texel_ptr && has_atomic_add);
 }
+
+/// The opcodes of a SPIR-V module, in order.
+fn opcodes(words: &[u32]) -> Vec<(u16, Vec<u32>)> {
+    let mut out = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let n = (words[i] >> 16) as usize;
+        out.push((
+            (words[i] & 0xffff) as u16,
+            words[i + 1..i + n.max(1)].to_vec(),
+        ));
+        i += n.max(1);
+    }
+    out
+}
+
+#[test]
+fn gather_with_four_offsets_from_registers_is_split_into_four_valid_gathers() {
+    // Super Smash Bros. Ultimate: a TLD4.PTP whose offsets come from a register gave an OpConstantComposite of
+    // OpCompositeConstruct results, which the driver refused (pipeline error -13).
+    let mut b = Builder::new(AttrStage::Fragment, "ps", "546b2a793e03c4a2");
+    b.s.props.definitions.imap_types = vec![[2; 4]];
+    b.s.props.definitions.fragment_output_types = vec![F4];
+    for (binding, ty, name) in [
+        (1, SamplerType::TEXTURE_2D, "fp_t2d"),
+        (2, SamplerType::NONE, "fp_smp"),
+    ] {
+        b.s.props.properties.textures.push(TextureDef {
+            set: 0,
+            binding,
+            array_length: 1,
+            separate: true,
+            name: name.into(),
+            ty,
+            format: 0,
+            flags: 0,
+        });
+    }
+    b.io(StorageKind::Input, IoVariable::UserDefined, 0);
+    b.io(StorageKind::Output, IoVariable::FragmentOutputColor, 0);
+    let u = b.load_io(IoVariable::UserDefined, Some(0), 0, AggType::FP32);
+    let v = b.load_io(IoVariable::UserDefined, Some(0), 1, AggType::FP32);
+    let reg = b.load_io(IoVariable::UserDefined, Some(0), 2, AggType::S32);
+    let k0 = b.k(0);
+    let k1 = b.k(1);
+    let tex = AstTex {
+        ty: SamplerType::TEXTURE_2D,
+        format: 0,
+        flags: (1 << 1) | (1 << 7),
+        set: 0,
+        binding: 1,
+        sampler_set: 0,
+        sampler_binding: 2,
+    };
+    let mut srcs = vec![u, v];
+    srcs.extend([reg, k0, k1, reg, k0, k0, reg, reg]);
+    srcs.push(k0);
+    let g_op = b.s.info.ast.new_tex_op(Inst::TextureSample, tex, 1, srcs);
+    let g = b.def(AggType::FP32, g_op);
+    b.store_io(IoVariable::FragmentOutputColor, Some(0), 0, g);
+
+    let tr = b.translate_with(&Options::default());
+    let ops = opcodes(&tr.words);
+    assert_eq!(
+        ops.iter().filter(|(op, _)| *op == 96).count(),
+        4,
+        "four OpImageGather"
+    );
+    assert!(
+        ops.iter()
+            .any(|(op, a)| *op == 17 && a.first() == Some(&25)),
+        "OpCapability ImageGatherExtended"
+    );
+    // Every id an OpConstantComposite names is defined before it.
+    let mut defined = std::collections::BTreeSet::new();
+    for (op, a) in &ops {
+        if *op == 44 {
+            for id in &a[2..] {
+                assert!(
+                    defined.contains(id),
+                    "OpConstantComposite names %{id} before it is defined"
+                );
+            }
+        }
+        if let Some(res) = result_id(*op, a) {
+            defined.insert(res);
+        }
+    }
+    validate_spv(&tr.words);
+}
+
+/// The result id of an instruction that has a result type and a result (the common shape), or of a type.
+fn result_id(op: u16, a: &[u32]) -> Option<u32> {
+    match op {
+        19..=39 => a.first().copied(),
+        17 | 14 | 15 | 16 | 71 | 72 | 5 | 6 | 3 | 11 => None,
+        _ if a.len() >= 2 => Some(a[1]),
+        _ => None,
+    }
+}

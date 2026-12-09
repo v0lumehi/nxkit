@@ -179,6 +179,7 @@ pub(super) const OP_GROUP_NON_UNIFORM_SHUFFLE_DOWN: u16 = 348;
 pub(super) const CAP_MATRIX: u32 = 0;
 pub(super) const CAP_SHADER: u32 = 1;
 pub(super) const CAP_GEOMETRY: u32 = 2;
+pub(super) const CAP_IMAGE_GATHER_EXTENDED: u32 = 25;
 pub(super) const CAP_CLIP_DISTANCE: u32 = 32;
 pub(super) const CAP_IMAGE_CUBE_ARRAY: u32 = 34;
 pub(super) const CAP_SAMPLE_RATE_SHADING: u32 = 35;

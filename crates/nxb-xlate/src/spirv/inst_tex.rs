@@ -217,17 +217,27 @@ fn emit_sample(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &AstTex)
     }
 
     let mut offset = None;
+    // Four offsets (TLD4.PTP): an OpConstantComposite array when all are constant. SPIR-V takes ConstOffsets
+    // only as a constant, so offsets read from registers are kept apart and the gather is split below.
     let mut offsets_arr = None;
+    let mut offsets_runtime = None;
     if (f & OFFSET) != 0 {
         offset = Some(read_offset(ctx, ev, o, &mut i, dims)?);
     } else if (f & OFFSETS) != 0 {
         let mut off_ids = Vec::with_capacity(4);
+        let mut all_const = true;
         for _ in 0..4 {
-            off_ids.push(read_offset(ctx, ev, o, &mut i, dims)?.0);
+            let (id, is_c) = read_offset(ctx, ev, o, &mut i, dims)?;
+            all_const &= is_c;
+            off_ids.push(id);
         }
-        let elem_ty = agg_type_id(ctx.mb, with_lanes(AggType::S32, dims as u32))?;
-        let arr_ty = ctx.mb.ty_array(elem_ty, 4);
-        offsets_arr = Some(ctx.mb.const_composite(arr_ty, &off_ids));
+        if all_const {
+            let elem_ty = agg_type_id(ctx.mb, with_lanes(AggType::S32, dims as u32))?;
+            let arr_ty = ctx.mb.ty_array(elem_ty, 4);
+            offsets_arr = Some(ctx.mb.const_composite(arr_ty, &off_ids));
+        } else {
+            offsets_runtime = Some(off_ids);
+        }
     }
 
     let mut bias = None;
@@ -288,6 +298,35 @@ fn emit_sample(ctx: &mut EmitCtx<'_>, ev: &mut dyn Eval, o: &OpData, t: &AstTex)
     }
 
     if gather {
+        if offsets_arr.is_some()
+            || offset.is_some_and(|(_, is_c)| !is_c)
+            || offsets_runtime.is_some()
+        {
+            ctx.mb.cap(CAP_IMAGE_GATHER_EXTENDED);
+        }
+        if let Some(offs) = offsets_runtime {
+            // Each texel of a gather with four offsets is texel i0j0 (component w) of a gather at that
+            // offset, so four gathers with one Offset each give the same result.
+            let mut texels = Vec::with_capacity(4);
+            for off in offs {
+                let g = if let Some(d) = dref {
+                    ctx.emit_op(
+                        OP_IMAGE_DREF_GATHER,
+                        f4_ty,
+                        &[si_val, coord_id, d, IMG_OP_OFFSET, off],
+                    )
+                } else {
+                    ctx.emit_op(
+                        OP_IMAGE_GATHER,
+                        f4_ty,
+                        &[si_val, coord_id, comp, IMG_OP_OFFSET, off],
+                    )
+                };
+                texels.push(ctx.emit_op(OP_COMPOSITE_EXTRACT, f1_ty, &[g, 3]));
+            }
+            let raw = ctx.emit_op(OP_COMPOSITE_CONSTRUCT, f4_ty, &texels);
+            return swizzle_result(ctx, raw, AggType::FP32, o.index);
+        }
         let mut mask = 0u32;
         let mut ops = Vec::new();
         if let Some(arr) = offsets_arr {

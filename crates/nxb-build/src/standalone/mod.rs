@@ -231,6 +231,185 @@ fn describe(t: &Game, b: &Build, host: &Path, out: &Path) -> String {
     s
 }
 
+/// The rewrite stage: the title's modules from the ExeFS folder `exefs` and the NROs of the RomFS folder `romfs`, each
+/// with the base it gets in the guest.
+fn rewrite(
+    p: &Say,
+    t: &Game,
+    exefs: &Path,
+    romfs: &Path,
+) -> Result<Vec<(modules::Built, u64)>, String> {
+    let built = modules::rewrite_all(
+        exefs,
+        romfs,
+        &t.st,
+        &format!("{:016X}", t.id),
+        t.rules,
+        &t.family_rules,
+        |l| p.say(l),
+        |done, total, name| {
+            p.set(Update {
+                done: Some(done),
+                total: Some(total),
+                unit: Some("modules"),
+                note: Some(name),
+                ..Default::default()
+            })
+        },
+    )
+    .map_err(|e| {
+        if e.starts_with("unsupported") {
+            crate::exit::fail(4, e)
+        } else {
+            e
+        }
+    })?;
+    let shapes: Vec<layout::Shape> = built.iter().map(|m| m.shape.clone()).collect();
+    Ok(built.into_iter().zip(layout::bases(&shapes)).collect())
+}
+
+/// The manifest stage: `game.json`, the launch options, the rules, `main.npdm` and the module files in the run folder
+/// `run_dir`. Returns the stage's note.
+fn run_files(
+    p: &Say,
+    t: &Game,
+    ver_dir: &Path,
+    run_dir: &Path,
+    mods: &[(modules::Built, u64)],
+    aoc: &[manifest::Aoc],
+) -> Result<String, String> {
+    let exefs = ver_dir.join("ExeFS");
+    if !t.services.contains(&"kernel") {
+        return Err(format!(
+            "the title module of {:016X} does not list the kernel service, which the host needs",
+            t.id
+        ));
+    }
+    let npdm_bytes =
+        std::fs::read(exefs.join("main.npdm")).map_err(|e| io(&exefs.join("main.npdm"), e))?;
+    let main_thread = npdm::main_thread(&npdm_bytes)?;
+    let m = manifest::Manifest {
+        title_id: t.id,
+        name: t.name,
+        version: t.st.version,
+        version_name: plist::shown_version(t),
+        modules: mods,
+        services: t.services.clone(),
+        graphics: t.graphics.id(),
+        // an empty list in the title module: the names the modules hold. A game on another API has none.
+        nvn_functions: match manifest::nvn_list(t.st.nvn_functions.value) {
+            _ if t.graphics != nxtitle::GraphicsApi::Nvn => Vec::new(),
+            l if l.is_empty() => nvn::names(mods),
+            l => l,
+        },
+        patches: true,
+        main_thread,
+        aoc,
+        settings: t.st.settings.value,
+        shared_font_decode: t.shared_font_decode,
+        sf_services: t.sf_services.clone(),
+        limits: t.limits.clone(),
+        render_args: t.render_args,
+        temporal_upscale: t.temporal_upscale,
+        vertex_stream_null_bind: t.vertex_stream_null_bind,
+        generic: None,
+    };
+    let put =
+        |n: &str, d: &[u8]| std::fs::write(run_dir.join(n), d).map_err(|e| io(&run_dir.join(n), e));
+    put("game.json", manifest::game_json(&m).as_bytes())?;
+    let nacp = std::fs::read(ver_dir.join("control.nacp")).ok();
+    let options = launcher::launcher_json_for(
+        t.id,
+        &m.settings,
+        nacp.as_deref(),
+        t.render_args.is_some(),
+        Some(&launcher::Build {
+            generic: false,
+            engine: Some(t.engine),
+            graphics: t.graphics.id(),
+            evidence: vec![],
+        }),
+    );
+    put(nxkit_abi::launch::FILE, options.as_bytes())?;
+    put("patches.toml", t.rules.as_bytes())?;
+    for (family, text) in &t.family_rules {
+        put(&format!("patches.{family}.toml"), text.as_bytes())?;
+    }
+    put("main.npdm", &npdm_bytes)?;
+    link::module_files(run_dir, mods, |done, total| {
+        p.set(Update {
+            done: Some(done),
+            total: Some(total),
+            unit: Some("modules"),
+            note: Some("writing module files"),
+            ..Default::default()
+        })
+    })?;
+    Ok(format!(
+        "{} modules, {} NVN functions, {} services",
+        mods.len(),
+        m.nvn_functions.len(),
+        m.services.len()
+    ))
+}
+
+/// The link stage: `nxgame.dylib` in the run folder `run_dir`, signed ad hoc. Returns the stage's note.
+fn link_dylib(p: &Say, run_dir: &Path, mods: &[(modules::Built, u64)]) -> Result<String, String> {
+    let n = link::write_dylib(run_dir, mods, |done, what| {
+        p.set(Update {
+            done: Some(done),
+            total: Some(3),
+            unit: Some("steps"),
+            note: Some(what),
+            ..Default::default()
+        })
+    })?;
+    Ok(format!("{}, signed ad hoc", mib(n)))
+}
+
+/// Runs the shader split that the extract stage deferred, for a build that makes no app (`--platform switch2`).
+/// The game's own decoder runs in `nxkit-host oodle-serve`, which loads the recompiled game from a run folder: the
+/// rewritten modules, `game.json` and `nxgame.dylib`. That is all the decoder needs, so the folder (`oodle_host` in
+/// the work folder) gets an empty RomFS and no DLC, shaders or bundle, and the program is the `nxkit-host` the app
+/// build copies. An empty RomFS also leaves out the RomFS's NROs: the decoder is in the ExeFS modules. The folder goes
+/// when the split is done; after a failure it stays with the logs in `logs/oodle`.
+#[cfg(target_os = "macos")]
+pub(crate) fn split_with_game_decoder(
+    a: &Args,
+    b: &Build,
+    p: &Say,
+    t: &Game,
+    version: u32,
+    deferred: files::DeferredSplit,
+) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("the path of nxb: {e}"))?;
+    let host = bundle::host(std::env::var("NXB_NXKIT_HOST").ok().as_deref(), &exe)?;
+    let ver_dir = b.work.join("extract").join(format!("v{version}"));
+    let run_dir = b.work.join("oodle_host");
+    let _ = std::fs::remove_dir_all(&run_dir);
+    let romfs = run_dir.join("romfs");
+    std::fs::create_dir_all(&romfs).map_err(|e| io(&romfs, e))?;
+    let step = |s| {
+        p.set(Update {
+            step: Some(s),
+            ..Default::default()
+        })
+    };
+    step("rewriting modules");
+    let mods = rewrite(p, t, &ver_dir.join("ExeFS"), &romfs)?;
+    step("writing game.json");
+    run_files(p, t, &ver_dir, &run_dir, &mods, &[])?;
+    step("linking nxgame.dylib");
+    let linked = link_dylib(p, &run_dir, &mods)?;
+    step("shader split");
+    files::finish_deferred_split(a, b, p, &host, &run_dir, version, Some(deferred))?;
+    let _ = std::fs::remove_dir_all(&run_dir);
+    Ok(format!(
+        "{} modules, nxgame.dylib {linked}, split with the game's decoder",
+        mods.len()
+    ))
+}
+
 /// Builds the app of a title that has a title module. A game without one takes the generic path (`--auto-analyze`).
 pub(crate) fn run(a: &Args, p: &Say) -> Result<(), String> {
     if a.auto_analyze {
@@ -392,127 +571,19 @@ pub(crate) fn run(a: &Args, p: &Say) -> Result<(), String> {
         let note = format!("{files} files, {}, {} DLC", mib(bytes), aoc.len());
         Ok((aoc, note))
     })?;
-    let built = stage(p, "rewrite", "modules", || {
-        let built = modules::rewrite_all(
-            &exefs,
-            &run_dir.join("romfs"),
-            &t.st,
-            &format!("{:016X}", t.id),
-            t.rules,
-            &t.family_rules,
-            |l| p.say(l),
-            |done, total, name| {
-                p.set(Update {
-                    done: Some(done),
-                    total: Some(total),
-                    unit: Some("modules"),
-                    note: Some(name),
-                    ..Default::default()
-                })
-            },
-        )
-        .map_err(|e| {
-            if e.starts_with("unsupported") {
-                crate::exit::fail(4, e)
-            } else {
-                e
-            }
-        })?;
-        let names: Vec<&str> = built.iter().map(|m| m.name.as_str()).collect();
+    let mods = stage(p, "rewrite", "modules", || {
+        let mods = rewrite(p, &t, &exefs, &run_dir.join("romfs"))?;
+        let names: Vec<&str> = mods.iter().map(|(m, _)| m.name.as_str()).collect();
         let note = names.join(", ");
-        Ok((built, note))
+        Ok((mods, note))
     })?;
-    let shapes: Vec<layout::Shape> = built.iter().map(|m| m.shape.clone()).collect();
-    let mods: Vec<(modules::Built, u64)> = built.into_iter().zip(layout::bases(&shapes)).collect();
     stage(p, "manifest", "game.json", || {
-        if !t.services.contains(&"kernel") {
-            return Err(format!(
-                "the title module of {:016X} does not list the kernel service, which the host needs",
-                t.id
-            ));
-        }
-        let npdm_bytes =
-            std::fs::read(exefs.join("main.npdm")).map_err(|e| io(&exefs.join("main.npdm"), e))?;
-        let main_thread = npdm::main_thread(&npdm_bytes)?;
-        let m = manifest::Manifest {
-            title_id: t.id,
-            name: t.name,
-            version,
-            version_name: plist::shown_version(&t),
-            modules: &mods,
-            services: t.services.clone(),
-            graphics: t.graphics.id(),
-            // an empty list in the title module: the names the modules hold. A game on another API has none.
-            nvn_functions: match manifest::nvn_list(t.st.nvn_functions.value) {
-                _ if t.graphics != nxtitle::GraphicsApi::Nvn => Vec::new(),
-                l if l.is_empty() => nvn::names(&mods),
-                l => l,
-            },
-            patches: true,
-            main_thread,
-            aoc: &aoc,
-            settings: t.st.settings.value,
-            shared_font_decode: t.shared_font_decode,
-            sf_services: t.sf_services.clone(),
-            limits: t.limits.clone(),
-            render_args: t.render_args,
-            temporal_upscale: t.temporal_upscale,
-            vertex_stream_null_bind: t.vertex_stream_null_bind,
-            generic: None,
-        };
-        let put = |n: &str, d: &[u8]| {
-            std::fs::write(run_dir.join(n), d).map_err(|e| io(&run_dir.join(n), e))
-        };
-        put("game.json", manifest::game_json(&m).as_bytes())?;
-        let nacp = std::fs::read(ver_dir.join("control.nacp")).ok();
-        let options = launcher::launcher_json_for(
-            t.id,
-            &m.settings,
-            nacp.as_deref(),
-            t.render_args.is_some(),
-            Some(&launcher::Build {
-                generic: false,
-                engine: Some(t.engine),
-                graphics: t.graphics.id(),
-                evidence: vec![],
-            }),
-        );
-        put(nxkit_abi::launch::FILE, options.as_bytes())?;
-        put("patches.toml", t.rules.as_bytes())?;
-        for (family, text) in &t.family_rules {
-            put(&format!("patches.{family}.toml"), text.as_bytes())?;
-        }
-        put("main.npdm", &npdm_bytes)?;
-        link::module_files(&run_dir, &mods, |done, total| {
-            p.set(Update {
-                done: Some(done),
-                total: Some(total),
-                unit: Some("modules"),
-                note: Some("writing module files"),
-                ..Default::default()
-            })
-        })?;
-        Ok((
-            (),
-            format!(
-                "{} modules, {} NVN functions, {} services",
-                mods.len(),
-                m.nvn_functions.len(),
-                m.services.len()
-            ),
-        ))
+        let note = run_files(p, &t, &ver_dir, &run_dir, &mods, &aoc)?;
+        Ok(((), note))
     })?;
     stage(p, "link", "nxgame.dylib", || {
-        let n = link::write_dylib(&run_dir, &mods, |done, what| {
-            p.set(Update {
-                done: Some(done),
-                total: Some(3),
-                unit: Some("steps"),
-                note: Some(what),
-                ..Default::default()
-            })
-        })?;
-        Ok(((), format!("{}, signed ad hoc", mib(n))))
+        let note = link_dylib(p, &run_dir, &mods)?;
+        Ok(((), note))
     })?;
     // a game on Vulkan has no NVN shaders and no pipeline archive
     let vulkan = t.graphics == nxtitle::GraphicsApi::Vulkan;

@@ -406,14 +406,28 @@ fn prepare_title_pack(
         let done = files::extract(a, &b, p, version, t.st.romfs_marker)?;
         Ok((done.deferred, done.summary))
     })?;
+    // Oodle/LZ5 shader sources: the split runs again with the game's own decoder, which needs the recompiled game in
+    // the Mac host. Only the Mac runs that host.
     if let Some(ds) = deferred {
-        return Err(crate::exit::fail(
-            4,
-            format!(
-                "unsupported: the shader split needs the game's own decoder: {}",
-                ds.reason
-            ),
-        ));
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Err(crate::exit::fail(
+                4,
+                format!(
+                    "unsupported: the shader split needs the game's own decoder: {}",
+                    ds.reason
+                ),
+            ));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // the decoder stage, then shaders and pack
+            p.plan_more(3);
+            stage(p, "decoder", "the game's own Oodle decoder", || {
+                let note = standalone::split_with_game_decoder(a, &b, p, t, version, ds)?;
+                Ok(((), note))
+            })?;
+        }
     }
     let jobs = load_split_jobs(
         &work.join("shader/pkg"),

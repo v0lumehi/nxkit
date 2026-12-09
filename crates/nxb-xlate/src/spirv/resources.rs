@@ -134,16 +134,32 @@ fn cbuf_slot_from_name(name: &str) -> Option<i32> {
     tail.parse::<i32>().ok()
 }
 
-fn sbuf_slot_from_info(program: &Program, def: &BufferDef) -> Option<i32> {
+/// The NVN slot of a storage buffer (`nvnCommandBufferBindStorageBuffer`): the row of the stage's storage buffer
+/// table in the driver bank c0 that holds the buffer's address, as the Metal backend finds it. The slot the front end
+/// gives a buffer only counts the buffers in the order the shader first uses them.
+fn sbuf_slot_from_info(program: &Program, def: &BufferDef, stage: &str) -> Option<i32> {
     if let Some(b) = program
         .sbufs
         .iter()
         .find(|b| b.binding == i64::from(def.binding))
     {
-        return i32::try_from(b.slot).ok();
+        return c0_ssbo_slot(stage, b.cb_slot, b.cb_offset).or_else(|| i32::try_from(b.slot).ok());
     }
     let (_, tail) = def.name.split_once("_s")?;
     tail.parse::<i32>().ok()
+}
+
+/// The row of the stage's storage buffer table in c0 at word `cb_offset` of bank `cb_slot`, when the word is there.
+pub(super) fn c0_ssbo_slot(stage: &str, cb_slot: i64, cb_offset: i64) -> Option<i32> {
+    use crate::msl::abi::{C0_ROW, C0_SSBO_SLOTS, c0_ssbo};
+    if cb_slot != 0 {
+        return None;
+    }
+    let d = cb_offset * 4 - i64::from(c0_ssbo(stage)?);
+    let row = i64::from(C0_ROW);
+    ((0..row * i64::from(C0_SSBO_SLOTS)).contains(&d) && d % row == 0)
+        .then(|| i32::try_from(d / row).ok())
+        .flatten()
 }
 
 fn tex_slot_from_info(list: &[TexInfo], def: &TextureDef, is_image: bool) -> Option<i32> {
@@ -373,6 +389,7 @@ pub(super) fn build_resources(
     info: &StructInfo,
     props: &Props,
     program: &Program,
+    stage: &str,
 ) -> Result<Resources, String> {
     let usage = scan_usage(info);
     let mut res = Resources::default();
@@ -402,7 +419,7 @@ pub(super) fn build_resources(
             .find(|b| b.binding == i64::from(d.binding))
             .is_some_and(|b| b.flags & 1 != 0);
         let writable = usage.sb_write.get(&d.binding).copied().unwrap_or(false) || info_write;
-        let slot = sbuf_slot_from_info(program, d);
+        let slot = sbuf_slot_from_info(program, d, stage);
         declare_buffer(mb, &mut res, d, true, writable, slot)?;
     }
 

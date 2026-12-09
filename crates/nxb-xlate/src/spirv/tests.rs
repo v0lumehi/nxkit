@@ -460,3 +460,57 @@ fn helper_function_call_with_in_and_out_arguments_validates() {
     let tr = b.translate_with(&Options::default());
     validate_spv(&tr.words);
 }
+
+/// Unity's GPU skinning shader (Pokémon Brilliant Diamond) uses its storage buffers in another order than their NVN
+/// slots: the pack must name the slot of the c0 row that holds the address (compute table at 0x310, 16 bytes a row),
+/// not the order of first use, or the shader writes its vertices into the buffer the game bound for the bones.
+#[test]
+fn storage_buffer_slot_is_its_c0_row_not_its_order_of_use() {
+    let mut b = Builder::new(AttrStage::Compute, "cs", "2c1e06378edbd813");
+    b.s.props.properties.storage_buffers.push(BufferDef {
+        layout: 1,
+        set: 0,
+        binding: 1,
+        name: "cp_s0".into(),
+        fields: vec![Field {
+            ty: AggType::ARRAY | AggType::U32,
+            array_length: 0,
+            name: "words".into(),
+        }],
+    });
+    // The first buffer the shader uses (front end slot 0) has its address in c0 row 3.
+    b.s.program.sbufs.push(crate::driver::BufferInfo {
+        binding: 1,
+        slot: 0,
+        cb_slot: 0,
+        cb_offset: (0x310 + 3 * 0x10) / 4,
+        flags: 1,
+    });
+    b.io(StorageKind::Input, IoVariable::GlobalId, 0);
+    let gx = b.load_io(IoVariable::GlobalId, None, 0, AggType::U32);
+    let (k1, k0) = (b.k(1), b.k(0));
+    let st = b.op(
+        Inst::Store,
+        StorageKind::StorageBuffer,
+        0,
+        vec![k1, k0, gx, gx],
+    );
+    b.put(st);
+
+    let tr = b.translate_with(&Options::default());
+    let sb = tr
+        .reflection
+        .bindings
+        .iter()
+        .find(|r| r.kind == DescriptorKind::StorageBuffer)
+        .unwrap();
+    assert!(sb.writable);
+    assert_eq!(sb.nvn_slot, Some(3));
+    assert_eq!(resources::c0_ssbo_slot("cs", 0, 0x310 / 4), Some(0));
+    assert_eq!(
+        resources::c0_ssbo_slot("vs", 0, (0x110 + 0xf0) / 4),
+        Some(15)
+    );
+    assert_eq!(resources::c0_ssbo_slot("vs", 0, (0x110 + 0x100) / 4), None);
+    assert_eq!(resources::c0_ssbo_slot("cs", 1, 0x310 / 4), None);
+}

@@ -10,6 +10,10 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 - `nxb-xlate`, `nxb-build`: record the separate sampler slot (`nvnCommandBufferBindSeparateSampler`) of a texture binding in the Switch 2 pack (binding bytes 10-11, slot plus one).
 - `nxb-build`: write `skipped.json` next to the Switch 2 pack with every shader that was refused or failed in translation.
 
+### Fixed
+
+- `nxb-xlate`: name the real NVN slot of a storage buffer in the Switch 2 pack (the row of the stage's c0 storage buffer table that holds its address, as the Metal backend does) instead of the order the shader first uses its buffers in, so Unity's GPU skinning no longer writes its vertices into the bone matrices (Pokémon Brilliant Diamond).
+
 ## 0.18.1 - 2026-12-07
 
 ### Fixed

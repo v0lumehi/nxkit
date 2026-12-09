@@ -513,7 +513,7 @@ fn emit_module_inner(s: &Structured, options: &Options) -> R<Translated> {
     if stage == Stage::Geometry {
         mb.cap(CAP_GEOMETRY);
     }
-    let res = build_resources(&mut mb, &s.info, &s.props, &s.program)?;
+    let res = build_resources(&mut mb, &s.info, &s.props, &s.program, &s.job.stage)?;
     let io = build_io(
         &mut mb,
         &s.info,

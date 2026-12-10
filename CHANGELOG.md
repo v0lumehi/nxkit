@@ -4,6 +4,13 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+### Fixed
+
+- `air-emit`: compile `clamp`, `fma`, `min`, `max`, `abs`, `saturate`, `sqrt`, `rsqrt`, `exp2`, `log2`, `floor`, `ceil`, `trunc`, `rint`, `sin` and `cos` on `half` scalars and vectors to the `air.<op>.f16` intrinsics that Apple's Metal compiler emits, instead of refusing them (Professor Layton and the New World of Steam #157, Tears of the Kingdom Switch 2 Edition #155).
+- `nxkit-host`: when the guest range does not fit near `0x70_0000_0000`, read the VM map of the process and reserve the range in a free hole below the guest address space limit. On macOS 27 the malloc regions of the host fill that window, so large guest ranges stopped with `mach_vm_allocate failed, kern_return 3` (#161, Splatoon Raiders #149).
+- `nxb-split`: read the Switch 2 layout of Capcom `SDF` stage entries (an 8-byte key, the control and code lengths, then an NVN2 control section) next to the Switch 1 layout. The NVN2 control magic selects the layout (Kunitsu-Gami #144).
+- `nxb-split`, `nxb-extract`: the CRA archive planner also takes RomFS files with the `NRO0` magic under any name. The error for a CRA archive without a table names the NROs that were searched and the ones of other versions, and says that a game that decodes its NRO at run time (Mario Tennis Fever #159) has no file that holds the table.
+
 ## 0.18.2 - 2026-12-10
 
 ### Added

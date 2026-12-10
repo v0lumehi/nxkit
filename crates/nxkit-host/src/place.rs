@@ -192,38 +192,84 @@ fn via_dylib(game: &Game) -> Result<std::result::Result<(Mapped, Dylib), String>
     }
 }
 
-fn reserve_fixed_below(
-    from: u64,
+/// The lowest address that the guest range may take when the host searches the map. The 4 GiB below it hold
+/// `__PAGEZERO` of the host and stay free of guest addresses.
+const GAP_FLOOR: u64 = 1 << 32;
+
+/// The bases where `len` bytes fit into a hole of the address space: one per hole between the `mapped` ranges inside
+/// `[floor, end)`, with `base % align == phase % align`, as high in its hole as possible. The highest base comes first.
+/// `mapped` holds `(start, end)` pairs in any order and may overlap.
+fn free_bases(
+    mapped: &[(u64, u64)],
     len: u64,
     align: u64,
     phase: u64,
+    floor: u64,
     end: u64,
-) -> Result<Reservation> {
+) -> Vec<u64> {
     let align = align.max(1);
-    let step = align.max(0x1000_0000);
-    let first = from + (phase % align + align - from % align) % align;
-    let mut cand = first;
-    let mut last = None;
-    while cand.checked_add(len).is_some_and(|e| e <= end) {
-        match sys::reserve_fixed(cand, len) {
-            Ok(res) => return Ok(res),
-            Err(e) => last = Some(e),
+    let want = phase % align;
+    let mut spans: Vec<(u64, u64)> = mapped
+        .iter()
+        .copied()
+        .filter(|&(s, e)| s < e && e > floor && s < end)
+        .collect();
+    spans.sort_unstable();
+    let mut holes = Vec::new();
+    let mut cur = floor;
+    for (s, e) in spans {
+        if s > cur {
+            holes.push((cur, s));
         }
-        let Some(next) = cand.checked_add(step) else {
-            break;
-        };
-        cand = next;
+        cur = cur.max(e);
     }
-    Err(last.unwrap_or_else(|| {
-        HostError::Memory(format!(
-            "no usable fixed address for {len:#x} bytes below {end:#x}"
-        ))
-    }))
+    if cur < end {
+        holes.push((cur, end));
+    }
+    let mut bases: Vec<u64> = holes
+        .into_iter()
+        .filter_map(|(lo, hi)| {
+            let top = hi.checked_sub(len)?;
+            let back = top.checked_sub(want)? % align;
+            let base = top - back;
+            (base >= lo).then_some(base)
+        })
+        .collect();
+    bases.sort_unstable_by(|a, b| b.cmp(a));
+    bases
+}
+
+/// Reserves `len` bytes with `base % align == phase % align` in a hole of the address space below `end`. It reads the
+/// VM map of the process and allocates in each hole that fits with `VM_FLAGS_FIXED`, the highest first. A hole can
+/// close between the read and the allocation when another thread maps memory, so the next hole is tried then.
+fn reserve_in_hole(len: u64, align: u64, phase: u64, end: u64) -> Result<Reservation> {
+    let mapped = sys::vm::mapped_ranges(end);
+    let bases = free_bases(&mapped, len, align, phase, GAP_FLOOR, end);
+    let mut tried = Vec::new();
+    for base in bases {
+        match sys::reserve_fixed(base, len) {
+            Ok(res) => return Ok(res),
+            Err(e) => tried.push(format!("{base:#x}: {e}")),
+        }
+    }
+    if tried.is_empty() {
+        return Err(HostError::Memory(format!(
+            "no hole of the address space between {GAP_FLOOR:#x} and {end:#x} holds {len:#x} bytes ({} ranges mapped)",
+            mapped.len()
+        )));
+    }
+    Err(HostError::Memory(format!(
+        "every hole that holds {len:#x} bytes below {end:#x} was taken: {}",
+        tried.join(", ")
+    )))
 }
 
 /// Reserves the whole guest range below `SPACE_END` and returns the game moved to where the system gave it, with its
-/// layout. The preferred address is tried first, if its range fits. Then the system address and fixed aligned slots
-/// below `SPACE_END` are tried. The slide is a multiple of `REGION_ALIGN`, so the regions keep their alignment.
+/// layout. The preferred address is tried first, if its range fits, then the address that the system gives near
+/// `FALLBACK_BASE`. When neither serves, the host reads the VM map and takes a hole below `SPACE_END` that holds the
+/// range (`reserve_in_hole`). On macOS 27 the malloc regions of the host lie between `FALLBACK_BASE` and `SPACE_END`
+/// (measured 2026-12-10), so a large guest range often finds no room there but a hole lower down. The slide is a
+/// multiple of `REGION_ALIGN`, so the regions keep their alignment.
 pub fn reserve_guest(game: &Game) -> Result<(Reservation, Game, Layout)> {
     let wanted = layout::plan(game, 0)?;
     let (start, len) = (wanted.all.start, wanted.all.len);
@@ -236,7 +282,7 @@ pub fn reserve_guest(game: &Game) -> Result<(Reservation, Game, Layout)> {
         got.checked_add(len).is_some_and(|e| e <= layout::SPACE_END)
             && got.wrapping_sub(start) % layout::REGION_ALIGN == 0
     };
-    // The hints first, then an aligned hint reservation, then fixed probes starting at `FALLBACK_BASE`.
+    // The hints first, then an aligned hint reservation, then a hole of the VM map.
     let res = sys::reserve_where(&hints, len, accept)
         .or_else(|first| {
             sys::reserve_aligned(
@@ -246,16 +292,11 @@ pub fn reserve_guest(game: &Game) -> Result<(Reservation, Game, Layout)> {
                 start,
                 layout::SPACE_END,
             )
-            .or_else(|_| {
-                reserve_fixed_below(
-                    layout::FALLBACK_BASE,
-                    len,
-                    layout::REGION_ALIGN,
-                    start,
-                    layout::SPACE_END,
+            .or_else(|aligned| {
+                reserve_in_hole(len, layout::REGION_ALIGN, start, layout::SPACE_END).map_err(
+                    |hole| HostError::Memory(format!("{first}; aligned: {aligned}; map: {hole}")),
                 )
             })
-            .map_err(|e| HostError::Memory(format!("{first}; aligned: {e}")))
         })
         .map_err(|e| {
             HostError::Memory(format!(
@@ -400,25 +441,82 @@ pub fn place(game: &Game) -> Result<Placed> {
 mod tests {
     use super::*;
 
+    const A: u64 = layout::REGION_ALIGN;
+
     #[test]
-    fn reserve_fixed_below_finds_aligned_range_when_map_hint_would_exceed_limit() {
+    fn free_bases_takes_the_top_of_each_hole_highest_first() {
+        let mapped = [
+            (0x30_0000_0000, 0x31_0000_0000),
+            (0x60_0000_0000, 0x80_0000_0000),
+        ];
+        let bases = free_bases(&mapped, 0x5_0000_0000, A, 0, GAP_FLOOR, 0x80_0000_0000);
+        assert_eq!(bases, vec![0x5b_0000_0000, 0x2b_0000_0000]);
+    }
+
+    #[test]
+    fn free_bases_keeps_the_phase_of_the_alignment() {
+        let phase = 0x100_0000_0000 + 0x4000;
+        let bases = free_bases(&[], 0x1_0000_0000, A, phase, GAP_FLOOR, 0x80_0000_0000);
+        assert_eq!(bases.len(), 1);
+        assert_eq!(bases[0] % A, phase % A);
+        assert!(bases[0] + 0x1_0000_0000 <= 0x80_0000_0000);
+        assert!(bases[0] + 0x1_0000_0000 > 0x80_0000_0000 - A);
+    }
+
+    #[test]
+    fn free_bases_skips_holes_that_are_too_small_after_alignment() {
+        // The hole is exactly `len` long but starts off the phase, so the aligned range does not fit.
+        let len = 4 * A;
+        let mapped = [(0, 0x40_0000_4000), (0x40_0000_4000 + len, 0x80_0000_0000)];
+        assert!(free_bases(&mapped, len, A, 0, GAP_FLOOR, 0x80_0000_0000).is_empty());
+        let wider = [
+            (0, 0x40_0000_4000),
+            (0x40_0000_4000 + len + A, 0x80_0000_0000),
+        ];
+        assert_eq!(
+            free_bases(&wider, len, A, 0, GAP_FLOOR, 0x80_0000_0000),
+            vec![0x40_0020_0000]
+        );
+    }
+
+    #[test]
+    fn free_bases_merges_overlapping_and_unsorted_ranges_and_clips_to_floor_and_end() {
+        // The layout of issue #161 on macOS 27: malloc regions spread over 0x70..0x80, nothing below.
+        let mapped = [
+            (0x7b_0200_0000, 0x7b_0280_0000),
+            (0x76_ee00_0000, 0x76_efc0_0000),
+            (0x76_ef00_0000, 0x76_ef40_0000),
+            (0x70_0000_0000, 0x70_1000_0000),
+            (0x1_0000_0000, 0x2_8000_0000),
+            (0x80_0000_0000, 0x90_0000_0000),
+        ];
+        let len = 0x5_52c0_0000;
+        let bases = free_bases(&mapped, len, A, 0x100_0000_0000, GAP_FLOOR, 0x80_0000_0000);
+        // 0x7b_0280_0000.. is too short, 0x76_efc0_0000..0x7b_0200_0000 is too short, 0x70_1000_0000..0x76_ee00_0000
+        // holds it, and so does 0x2_8000_0000..0x70_0000_0000.
+        assert_eq!(bases, vec![0x76_ee00_0000 - len, 0x70_0000_0000 - len]);
+        for b in bases {
+            assert!(b >= 0x2_8000_0000);
+            assert_eq!(b % A, 0);
+        }
+    }
+
+    #[test]
+    fn free_bases_never_goes_below_the_floor() {
+        let mapped = [(0x1_8000_0000, 0x80_0000_0000)];
+        assert!(free_bases(&mapped, 0x1_0000_0000, A, 0, GAP_FLOOR, 0x80_0000_0000).is_empty());
+    }
+
+    #[test]
+    fn reserve_in_hole_finds_aligned_range_below_the_limit() {
         let (len, phase, limit) = (
             0x1_0000_0000,
             0x100_0000_0000 + layout::PAGE,
             0x7b_0000_0000,
         );
-        let res = reserve_fixed_below(
-            layout::FALLBACK_BASE,
-            len,
-            layout::REGION_ALIGN,
-            phase,
-            limit,
-        )
-        .unwrap();
-        assert_eq!(
-            res.base() % layout::REGION_ALIGN,
-            phase % layout::REGION_ALIGN
-        );
+        let res = reserve_in_hole(len, A, phase, limit).unwrap();
+        assert_eq!(res.base() % A, phase % A);
+        assert!(res.base() >= GAP_FLOOR);
         assert!(res.base() + len <= limit);
         res.unmap(res.base(), res.len()).unwrap();
     }

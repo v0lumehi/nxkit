@@ -289,6 +289,40 @@ pub fn regions(guest_start: u64, guest_end: u64, page: u64) -> Regions {
     out
 }
 
+/// The top-level VM map entries of the process that start below `end`, as `(start, end)` in address order. A submap
+/// (the shared region of dyld) counts as one entry. These are the ranges where `mach_vm_allocate` with
+/// `VM_FLAGS_FIXED` fails. Cheap: the walk does not visit the pages, unlike [`regions`].
+pub fn mapped_ranges(end: u64) -> Vec<(u64, u64)> {
+    let mut out = Vec::new();
+    let mut addr: u64 = 0;
+    while addr < end {
+        let mut size: u64 = 0;
+        // Depth 0 and no descent: the entries of the map of the task itself.
+        let mut depth: u32 = 0;
+        let mut info = SubmapInfo::default();
+        let mut count = SUBMAP_INFO_COUNT;
+        // SAFETY: `info` is writable for `count` ints. The other pointers are to locals. The call only reads the
+        // map of this task.
+        let kr = unsafe {
+            mach_vm_region_recurse(
+                mach_task_self_,
+                &mut addr,
+                &mut size,
+                &mut depth,
+                (&raw mut info).cast::<c_int>(),
+                &mut count,
+            )
+        };
+        if kr != KERN_SUCCESS || size == 0 || addr >= end {
+            break;
+        }
+        let stop = addr.saturating_add(size);
+        out.push((addr, stop));
+        addr = stop;
+    }
+    out
+}
+
 /// The bytes in use in all malloc zones.
 pub fn malloc_in_use() -> u64 {
     let mut s = MallocStats::default();

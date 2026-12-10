@@ -11,9 +11,11 @@ Use nxkit only with games that you own. Dump the games and the keys from your ow
 
 ## Status
 
-The current release is [0.18.1](https://github.com/v0lumehi/nxkit/releases/tag/v0.18.1) (2026-12-07). It is early
+The current release is [0.18.2](https://github.com/v0lumehi/nxkit/releases/tag/v0.18.2) (2026-12-10). It is early
 software. The apps run on Macs with Apple silicon. The libraries are built for the Mac's own macOS version, so on
-macOS 26 build the app on macOS 26. The release ZIP holds `nxb` and `nxkit-host` for macOS 26 and newer (see "Install a release"). `nxb` also builds on Windows (x86-64), where `nxb extract` runs.
+macOS 26 build the app on macOS 26. Prebuilt releases ship `nxb` and `nxkit-host` for macOS 26+ (`macos-arm64`), and
+standalone `nxb` CLI archives for Linux (`linux-x86_64`) and Windows (`windows-x86_64`) for building Switch 2 shader
+packs and extracting packages (see "Install a release").
 
 A game runs on the runtime when it has a title module in `titles/games/`. There are 399, one for each game folder of the
 nxnative except those that [docs/titles.md](docs/titles.md#the-third-import-442acc37) lists. A title module holds what is specific to one game: its memory layout, thread roles, settings and code rules. What
@@ -62,34 +64,46 @@ flowchart LR
 
 ## Build from source
 
-You need Rust 1.99 or newer and Xcode with its command line tools.
+You need Rust 1.99 or newer.
+
+On macOS (Xcode and its command line tools required for `nxkit-host` and Metal shader compilation):
 
 ```sh
 cargo build --release -p nxb-cli -p nxkit-host
 ```
 
-The programs are `target/release/nxb` and `target/release/nxkit-host`. `nxb` finds `nxkit-host` in its own folder, or
+On Linux and Windows (build only the `nxb` CLI — a bare `cargo build` also compiles the macOS-only `nxkit-metal` runtime crates):
+
+```sh
+cargo build --release -p nxb-cli
+```
+
+On Linux, install the zlib development headers first (`zlib1g-dev` on Debian/Ubuntu).
+
+The programs are `target/release/nxb` (or `nxb.exe` on Windows) and `target/release/nxkit-host` (macOS). `nxb` finds `nxkit-host` in its own folder, or
 in `NXB_NXKIT_HOST`. The release programs are built with `cargo build --profile dist` (fat LTO).
 `tools/check.sh` runs the formatter, the lints, the tests, the documentation and the checks of `xtask` (layers, sizes, module cycles, settings, statics).
 
 ## Install a release
 
-The ZIP of a release, `nxb-vX.Y.Z-macos-arm64.zip`, holds both programs, so you need no Rust to build a game. Check it
-against `SHA256SUMS` of the release, then unpack it:
+Prebuilt ZIP archives are published for each platform:
+
+- `nxb-vX.Y.Z-macos-arm64.zip`: holds `nxb` and `nxkit-host` for Apple silicon Macs on macOS 26 or newer (`macos_min` is 26.0), because the host uses Metal 4.
+- `nxb-vX.Y.Z-linux-x86_64.zip` and `nxb-vX.Y.Z-windows-x86_64.zip`: hold `nxb` for building Switch 2 shader packs and running `nxb extract` on Linux and Windows.
+
+Check the ZIP against `SHA256SUMS` of the release, then unpack it:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing
 unzip nxb-vX.Y.Z-macos-arm64.zip
 ```
 
-The folder `nxb-vX.Y.Z-macos-arm64` holds `nxb`, `nxkit-host` (keep them in one folder), `MANIFEST.json`, `LICENSE` and
-`THIRD_PARTY.md`. `MANIFEST.json` names the version, the platform, `macos_min` and the SHA-256 of the two programs.
-`SHA256SUMS` lists the ZIP and each file in it. The programs have an ad-hoc signature. A file that you download in a
+The macOS folder `nxb-vX.Y.Z-macos-arm64` holds `nxb`, `nxkit-host` (keep them in one folder), `MANIFEST.json`, `LICENSE` and
+`THIRD_PARTY.md`. `MANIFEST.json` names the version, the platform, `macos_min` and the SHA-256 of the programs.
+`SHA256SUMS` lists each ZIP and its contents. On macOS, the programs have an ad-hoc signature; a file that you download in a
 browser carries the quarantine flag, so run `xattr -dr com.apple.quarantine <folder>` once.
 
-The release is for Macs with Apple silicon and macOS 26 or newer (`macos_min` is 26.0), because the host uses Metal 4.
-The programs are built with that deployment target, so an older macOS refuses to start them. There is one build for all
-supported versions. The shaders and the pipeline archives come from the Metal tools of your own Xcode when `nxb build`
+On macOS, the shaders and the pipeline archives come from the Metal tools of your own Xcode when `nxb build`
 runs, so you still need Xcode on the Mac that builds the app.
 
 ## Verify a release

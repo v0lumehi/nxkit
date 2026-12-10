@@ -113,18 +113,34 @@ mod imp {
 #[cfg(not(unix))]
 mod imp {
     use super::LockMode;
-    use std::fs::File;
+    use std::fs::{File, TryLockError};
     use std::io;
 
-    // Windows uses LockFileEx (design-v2 10.4), refuse until it exists rather than pretend to lock.
-    pub(super) fn lock(_f: &File, _mode: LockMode, _wait: bool) -> io::Result<bool> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
+    pub(super) fn lock(f: &File, mode: LockMode, wait: bool) -> io::Result<bool> {
+        if wait {
+            match mode {
+                LockMode::Shared => f.lock_shared()?,
+                LockMode::Exclusive => f.lock()?,
+            }
+            return Ok(true);
+        }
+        let res = match mode {
+            LockMode::Shared => f.try_lock_shared(),
+            LockMode::Exclusive => f.try_lock(),
+        };
+        match res {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
     }
 
-    pub(super) fn unlock(_f: &File) {}
+    pub(super) fn unlock(f: &File) {
+        let _ = f.unlock();
+    }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

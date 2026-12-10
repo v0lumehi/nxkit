@@ -4,11 +4,14 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+## 0.18.2 - 2026-12-10
+
 ### Added
 
 - `nxb-xlate`, `nxb-build`: translate geometry shaders to native SPIR-V geometry stages (per-vertex inputs, `EmitVertex`/`EndPrimitive`, stage code 3 in the Switch 2 pack) instead of refusing them (Octopath Traveler II).
 - `nxb-xlate`, `nxb-build`: record the separate sampler slot (`nvnCommandBufferBindSeparateSampler`) of a texture binding in the Switch 2 pack (binding bytes 10-11, slot plus one).
 - `nxb-build`: write `skipped.json` next to the Switch 2 pack with every shader that was refused or failed in translation.
+- `nxb-sys`, release workflow: implement native Windows file locking in `FileLock` and publish prebuilt `nxb` CLI release archives for `linux-x86_64` and `windows-x86_64` alongside `macos-arm64`.
 
 ### Fixed
 

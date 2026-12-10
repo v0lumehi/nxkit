@@ -43,6 +43,27 @@ jobs:
         # Tests that need game data are ignored or skip themselves. No NXB_PARITY variable is set here.
         run: tools/check.sh ${{ matrix.steps }}
 
+  check-nxb-cross:
+    name: check nxb (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - name: Clippy and tests for nxb
+        shell: bash
+        run: |
+          cargo clippy -p nxb-cli --all-targets --locked -- -D warnings -A clippy::needless_range_loop
+          cargo test -p nxb-sys -p nxb-cli --locked
+
   docs-lint:
     # Informational at first: it prints candidates and never fails the build.
     runs-on: ubuntu-latest

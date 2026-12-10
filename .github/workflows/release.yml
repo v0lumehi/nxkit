@@ -8,7 +8,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +26,92 @@ jobs:
         run: cargo build --profile dist --locked -p nxb-cli -p nxkit-host
 
       - name: Pack and write the notes
-        run: PROFILE=dist tools/release-package.sh "${GITHUB_REF_NAME}"
+        run: |
+          PROFILE=dist tools/release-package.sh "${GITHUB_REF_NAME}"
+          cp dist/SHA256SUMS dist/SHA256SUMS.macos-arm64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: |
+            dist/nxb-*-macos-arm64.zip
+            dist/SHA256SUMS.macos-arm64
+            dist/notes.md
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install zlib development headers
+        run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Check the tree
+        run: tools/no-game-data.sh
+
+      - name: Build nxb
+        run: cargo build --profile dist --locked -p nxb-cli
+
+      - name: Pack nxb
+        run: python3 -I tools/release-package-nxb.py "${GITHUB_REF_NAME}" linux-x86_64 --profile dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: |
+            dist/nxb-*-linux-x86_64.zip
+            dist/SHA256SUMS.linux-x86_64
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Build nxb
+        shell: bash
+        run: cargo build --profile dist --locked -p nxb-cli
+
+      - name: Pack nxb
+        shell: bash
+        run: python -I tools/release-package-nxb.py "${GITHUB_REF_NAME}" windows-x86_64 --profile dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: |
+            dist/nxb-*-windows-x86_64.zip
+            dist/SHA256SUMS.windows-x86_64
+
+  publish:
+    needs: [build-macos, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Combine and verify SHA256SUMS
+        run: |
+          cat dist/SHA256SUMS.macos-arm64 dist/SHA256SUMS.linux-x86_64 dist/SHA256SUMS.windows-x86_64 > dist/SHA256SUMS
+          ( cd dist && sha256sum -c SHA256SUMS --ignore-missing )
 
       - name: Install the signing tool
         # The version is pinned in tools/requirements-release.txt.
@@ -53,5 +138,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: >
           gh release create "${GITHUB_REF_NAME}"
-          "dist/nxb-${GITHUB_REF_NAME}-macos-arm64.zip" dist/SHA256SUMS dist/SHA256SUMS.sig
+          "dist/nxb-${GITHUB_REF_NAME}-macos-arm64.zip"
+          "dist/nxb-${GITHUB_REF_NAME}-linux-x86_64.zip"
+          "dist/nxb-${GITHUB_REF_NAME}-windows-x86_64.zip"
+          dist/SHA256SUMS dist/SHA256SUMS.sig
           --title "nxkit ${GITHUB_REF_NAME}" --notes-file dist/notes.md

@@ -8,6 +8,7 @@ use crate::inputs::Source;
 use std::path::{Path, PathBuf};
 
 /// Deferred shader split state when the fused extract split hit Oodle/LZ5 and must re-run with `nxkit-host`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) struct DeferredSplit {
     pub(crate) reason: String,
     pub(super) key: String,
@@ -104,13 +105,13 @@ pub(super) fn finish_deferred_split(
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (a, b, p, host_bin, run_dir, version);
-        return Err(crate::exit::fail(
+        Err(crate::exit::fail(
             4,
             format!(
                 "unsupported: the shader split needs the game's own decoder: {}",
                 ds.reason
             ),
-        ));
+        ))
     }
     #[cfg(target_os = "macos")]
     {

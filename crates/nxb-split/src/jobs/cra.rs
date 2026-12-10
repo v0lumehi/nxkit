@@ -1,5 +1,8 @@
 //! Camelot's CRA archive (`cra_jobs` and `cra_shaders` of the reference): every file in ranges of about equal
 //! length, each unscrambled, unpacked and scanned like a loose file. The index comes from an NRO of the game's RomFS.
+//! A game whose NRO is decoded at run time (Mario Tennis Fever: `main` is a boot stub that unpacks it out of its
+//! scrambled data segment) has no file with the table, and the ExeFS modules hold no copy of it: the plan fails and
+//! names the NROs it searched.
 
 use std::sync::Arc;
 
@@ -44,18 +47,51 @@ fn version(rel: &str) -> &str {
     }
 }
 
+/// How a version is named in a message: `v327680`, or the first version for `""`.
+fn version_name(v: &str) -> &str {
+    if v.is_empty() { "the first version" } else { v }
+}
+
 /// The files of the archive, by the first NRO of the same version that holds the file table (each version has its
-/// own RomFS, and an update can change the table together with the archive).
+/// own RomFS, and an update can change the table together with the archive). Without one, the error names every NRO
+/// that was searched and every NRO of another version that was not taken.
 fn entries(rel: &str, nros: &NroSet) -> R<Vec<Entry>> {
     let v = version(rel);
-    for (_, n) in nros.files.iter().filter(|(r, _)| version(r) == v) {
+    let mut searched = Vec::new();
+    for (r, n) in nros.files.iter().filter(|(r, _)| version(r) == v) {
         if let Some(ix) = Index::new(n)? {
             return ix.files();
         }
+        searched.push(r.as_str());
     }
-    Err(SplitError::Red(format!(
-        "/{rel}: a CRA archive, and no NRO holds its file table"
-    )))
+    let others: Vec<&str> = nros
+        .files
+        .iter()
+        .map(|(r, _)| r.as_str())
+        .filter(|r| version(r) != v)
+        .collect();
+    let dir = if nros.dir.is_empty() {
+        "RomFS"
+    } else {
+        nros.dir.as_str()
+    };
+    let mut m = format!("/{rel}: a CRA archive, and no NRO holds its file table (");
+    if searched.is_empty() {
+        m += &format!("the {dir} of {} has no NRO", version_name(v));
+    } else {
+        m += &format!(
+            "searched in the {dir} of {}: {}",
+            version_name(v),
+            searched.join(", ")
+        );
+    }
+    if !others.is_empty() {
+        m += &format!("; not taken, as of another version: {}", others.join(", "));
+    }
+    m += "). The table is found by the code that reads it, in an NRO of the game. A game that decodes that NRO at \
+          run time out of main's data (Mario Tennis Fever) has no file that holds it, and nxb cannot take it from a \
+          boot";
+    Err(SplitError::Red(m))
 }
 
 /// `cra_jobs`.

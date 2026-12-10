@@ -145,6 +145,9 @@ fn archive_jobs_match_the_reference() {
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
+/// The end of the message when no NRO holds a CRA archive's file table.
+const TAIL: &str = "). The table is found by the code that reads it, in an NRO of the game. A game that decodes that NRO at run time out of main's data (Mario Tennis Fever) has no file that holds it, and nxb cannot take it from a boot";
+
 #[test]
 fn a_cra_archive_without_an_nro_table_fails_the_plan() {
     let arc = std::fs::read(concat!(
@@ -160,7 +163,12 @@ fn a_cra_archive_without_an_nro_table_fails_the_plan() {
     let Err(SplitError::Red(m)) = plan_with(&files, &NroSet::default()) else {
         panic!("the plan must fail");
     };
-    assert_eq!(m, "/42: a CRA archive, and no NRO holds its file table");
+    assert_eq!(
+        m,
+        format!(
+            "/42: a CRA archive, and no NRO holds its file table (the RomFS of the first version has no NRO{TAIL}"
+        )
+    );
     // a file that the hook did not keep back is not an archive
     let files = [File {
         live: false,
@@ -194,7 +202,10 @@ fn a_cra_archive_takes_its_table_from_an_nro_of_its_own_version() {
     };
     assert_eq!(
         m,
-        "/v327680/42: a CRA archive, and no NRO holds its file table"
+        format!(
+            "/v327680/42: a CRA archive, and no NRO holds its file table (the RomFS of v327680 has no NRO; not \
+             taken, as of another version: nro/b_game.nro{TAIL}"
+        )
     );
     let own = NroSet {
         dir: "RomFS".into(),
@@ -206,4 +217,36 @@ fn a_cra_archive_takes_its_table_from_an_nro_of_its_own_version() {
     let plan = plan_with(&files, &own).unwrap();
     assert!(!plan.jobs.is_empty());
     assert!(plan.taken.contains(&0));
+}
+
+#[test]
+fn a_failed_cra_plan_names_the_nros_it_searched() {
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/jb_cra/");
+    let arc = std::fs::read(format!("{data}42")).unwrap();
+    let stub = Arc::new(std::fs::read(format!("{data}a_stub.nro")).unwrap());
+    let game = Arc::new(std::fs::read(format!("{data}b_game.nro")).unwrap());
+    let files = [File {
+        rel: "42".into(),
+        src: Arc::new(Own(arc)),
+        live: true,
+    }];
+    // NROs of the archive's version without the table, and the table only in an update
+    let nros = NroSet {
+        dir: "RomFS".into(),
+        files: vec![
+            ("a_stub.nro".into(), stub.clone()),
+            ("nro/other.nro".into(), stub),
+            ("v327680/nro/b_game.nro".into(), game),
+        ],
+    };
+    let Err(SplitError::Red(m)) = plan_with(&files, &nros) else {
+        panic!("the plan must fail");
+    };
+    assert_eq!(
+        m,
+        format!(
+            "/42: a CRA archive, and no NRO holds its file table (searched in the RomFS of the first version: \
+             a_stub.nro, nro/other.nro; not taken, as of another version: v327680/nro/b_game.nro{TAIL}"
+        )
+    );
 }

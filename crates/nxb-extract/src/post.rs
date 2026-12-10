@@ -88,8 +88,9 @@ pub fn open_image(p: &Path) -> Result<Arc<std::fs::File>> {
         .map_err(|e| ExtractError::io(format!("open {}", p.display()), e))
 }
 
-/// The `*.nro` files of the RomFS, sorted by path: a CRA archive has its file table in one of them. They are read only
-/// when a held-back file is a CRA archive.
+/// The NROs of the RomFS, sorted by path: a CRA archive has its file table in one of them. An NRO is a `*.nro` file or
+/// a file with the magic `NRO0` at 0x10 under any name, as the build finds the NRO modules. They are read only when a
+/// held-back file is a CRA archive.
 fn romfs_nros(files: &[File]) -> std::result::Result<jobs::NroSet, SplitError> {
     let mut set = jobs::NroSet {
         dir: "RomFS".into(),
@@ -106,7 +107,9 @@ fn romfs_nros(files: &[File]) -> std::result::Result<jobs::NroSet, SplitError> {
         return Ok(set);
     }
     for f in files {
-        if f.rel.to_ascii_lowercase().ends_with(".nro") {
+        if f.rel.to_ascii_lowercase().ends_with(".nro")
+            || (f.src.len() >= 0x14 && f.src.as_ref().read_up(0x10, 4)? == b"NRO0")
+        {
             let len = usize::try_from(f.src.len())
                 .map_err(|_| SplitError::Format(format!("/{}: an NRO too large", f.rel)))?;
             set.files
@@ -500,5 +503,20 @@ mod tests {
                 ("v65536/nro/Game.NRO", &b"update nro"[..])
             ]
         );
+    }
+
+    #[test]
+    fn an_nro_is_found_by_its_magic_under_any_name() {
+        let mut head = vec![0u8; 0x10];
+        head.extend_from_slice(b"NRO0 and the rest");
+        let set = romfs_nros(&[
+            file("42", b"CRA.rest", true),
+            file("code/module", &head, false),
+            file("data/short", b"NRO", false),
+            file("data/other", &[0u8; 0x20], false),
+        ])
+        .unwrap();
+        let got: Vec<&str> = set.files.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(got, ["code/module"]);
     }
 }

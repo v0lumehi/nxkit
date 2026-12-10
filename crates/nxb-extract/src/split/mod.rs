@@ -50,6 +50,9 @@ pub struct SplitRequest {
     pub threads: usize,
     /// Counts the scanned file bytes (`total` is set once the files are listed).
     pub progress: Option<std::sync::Arc<crate::run::Counter>>,
+    /// NROs that the game decodes at run time, captured from a boot (`nxkit-host nro-capture`). A CRA archive can take
+    /// its file table from one: each counts for every version whose NRR registers it.
+    pub captured_nros: Vec<std::sync::Arc<Vec<u8>>>,
 }
 
 pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -100,6 +103,8 @@ pub struct Templates {
     pub(crate) common: Option<std::sync::Arc<std::collections::HashMap<u32, String>>>,
     /// The first version's main NSO: an encrypted Unreal pak has its key there.
     pub(crate) main: Option<std::sync::Arc<Vec<u8>>>,
+    /// NROs captured from a boot of the game ([`SplitRequest::captured_nros`]).
+    pub(crate) captured: Vec<std::sync::Arc<Vec<u8>>>,
     /// Unity files whose type trees are in other bundles: label, digest, bytes when the images are not kept.
     pub(crate) unity_defer: Mutex<Vec<Deferred>>,
     /// The second pass over them, by digest.
@@ -155,6 +160,7 @@ impl Templates {
             keep: false,
             common: None,
             main: None,
+            captured: Vec::new(),
             unity_defer: Mutex::new(Vec::new()),
             pass2: Mutex::new(HashMap::new()),
             held: AtomicUsize::new(0),
@@ -395,6 +401,7 @@ pub fn split(req: &SplitRequest) -> Result<(Outputs, Vec<String>)> {
         return dir::split_loose(req);
     }
     let mut t = Templates::new(&req.game_tsv)?;
+    t.captured = req.captured_nros.clone();
     let mut versions = Vec::new();
     let mut jobs: Vec<(usize, String, u64, u64)> = Vec::new();
     let mut images = Vec::new();

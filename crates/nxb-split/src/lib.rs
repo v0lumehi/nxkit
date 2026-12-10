@@ -21,6 +21,7 @@ pub mod mgfx;
 pub mod misc;
 pub mod monolith;
 pub mod narc;
+pub mod nrr;
 pub mod nso;
 pub mod oodle;
 pub mod packs;

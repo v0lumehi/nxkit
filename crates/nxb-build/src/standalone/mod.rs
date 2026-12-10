@@ -26,7 +26,10 @@ mod macho;
 mod manifest;
 mod modules;
 mod npdm;
+mod nro_capture;
 mod nvn;
+#[cfg(target_os = "macos")]
+pub(crate) use files::split_with_game_decoder;
 mod nxnative;
 #[cfg(test)]
 mod nxnative_tests;
@@ -231,17 +234,19 @@ fn describe(t: &Game, b: &Build, host: &Path, out: &Path) -> String {
     s
 }
 
-/// The rewrite stage: the title's modules from the ExeFS folder `exefs` and the NROs of the RomFS folder `romfs`, each
-/// with the base it gets in the guest.
+/// The rewrite stage: the title's modules from the ExeFS folder `exefs`, the NROs of the RomFS folder `romfs` and the
+/// `captured` NRO files (`nro_capture`), each with the base it gets in the guest.
 fn rewrite(
     p: &Say,
     t: &Game,
     exefs: &Path,
     romfs: &Path,
+    captured: &[PathBuf],
 ) -> Result<Vec<(modules::Built, u64)>, String> {
     let built = modules::rewrite_all(
         exefs,
         romfs,
+        captured,
         &t.st,
         &format!("{:016X}", t.id),
         t.rules,
@@ -365,52 +370,6 @@ fn link_dylib(p: &Say, run_dir: &Path, mods: &[(modules::Built, u64)]) -> Result
         })
     })?;
     Ok(format!("{}, signed ad hoc", mib(n)))
-}
-
-/// Runs the shader split that the extract stage deferred, for a build that makes no app (`--platform switch2`).
-/// The game's own decoder runs in `nxkit-host oodle-serve`, which loads the recompiled game from a run folder: the
-/// rewritten modules, `game.json` and `nxgame.dylib`. That is all the decoder needs, so the folder (`oodle_host` in
-/// the work folder) gets an empty RomFS and no DLC, shaders or bundle, and the program is the `nxkit-host` the app
-/// build copies. An empty RomFS also leaves out the RomFS's NROs: the decoder is in the ExeFS modules. The folder goes
-/// when the split is done; after a failure it stays with the logs in `logs/oodle`.
-#[cfg(target_os = "macos")]
-pub(crate) fn split_with_game_decoder(
-    a: &Args,
-    b: &Build,
-    p: &Say,
-    t: &Game,
-    version: u32,
-    deferred: files::DeferredSplit,
-) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("the path of nxb: {e}"))?;
-    let host = bundle::host(std::env::var("NXB_NXKIT_HOST").ok().as_deref(), &exe)?;
-    let ver_dir = b.work.join("extract").join(format!("v{version}"));
-    let run_dir = b.work.join("oodle_host");
-    let _ = std::fs::remove_dir_all(&run_dir);
-    let romfs = run_dir.join("romfs");
-    std::fs::create_dir_all(&romfs).map_err(|e| io(&romfs, e))?;
-    let step = |s| {
-        p.set(Update {
-            step: Some(s),
-            ..Default::default()
-        })
-    };
-    step("rewriting modules");
-    let mods = rewrite(p, t, &ver_dir.join("ExeFS"), &romfs)?;
-    step("writing game.json");
-    run_files(p, t, &ver_dir, &run_dir, &mods, &[])?;
-    step("linking nxgame.dylib");
-    let linked = link_dylib(p, &run_dir, &mods)?;
-    step("shader split");
-    let unread = files::finish_deferred_split(a, b, p, &host, &run_dir, version, Some(deferred))?;
-    // Kept when the decoder failed, so that `nxkit-host oodle-serve <run folder>` can be run again by hand.
-    if unread == 0 {
-        let _ = std::fs::remove_dir_all(&run_dir);
-    }
-    Ok(format!(
-        "{} modules, nxgame.dylib {linked}, split with the game's decoder",
-        mods.len()
-    ))
 }
 
 /// Builds the app of a title that has a title module. A game without one takes the generic path (`--auto-analyze`).
@@ -575,7 +534,7 @@ pub(crate) fn run(a: &Args, p: &Say) -> Result<(), String> {
         Ok((aoc, note))
     })?;
     let mods = stage(p, "rewrite", "modules", || {
-        let mods = rewrite(p, &t, &exefs, &run_dir.join("romfs"))?;
+        let mods = rewrite(p, &t, &exefs, &run_dir.join("romfs"), &[])?;
         let names: Vec<&str> = mods.iter().map(|(m, _)| m.name.as_str()).collect();
         let note = names.join(", ");
         Ok((mods, note))
@@ -588,6 +547,8 @@ pub(crate) fn run(a: &Args, p: &Say) -> Result<(), String> {
         let note = link_dylib(p, &run_dir, &mods)?;
         Ok(((), note))
     })?;
+    let bundled_host = stage_dir.join("Contents/MacOS/nxkit-host");
+    let cap = nro_capture::ship(p, &t, &bundled_host, &work, &ver_dir, &run_dir, &aoc)?;
     // a game on Vulkan has no NVN shaders and no pipeline archive
     let vulkan = t.graphics == nxtitle::GraphicsApi::Vulkan;
     if !vulkan {
@@ -598,8 +559,16 @@ pub(crate) fn run(a: &Args, p: &Say) -> Result<(), String> {
             p.say(&format!("pipeline list: {}", l.display()));
         }
     }
-    let bundled_host = stage_dir.join("Contents/MacOS/nxkit-host");
-    files::finish_deferred_split(a, &b, p, &bundled_host, &run_dir, version, deferred)?;
+    files::finish_deferred_split(
+        a,
+        &b,
+        p,
+        &bundled_host,
+        &run_dir,
+        version,
+        deferred,
+        cap.nros,
+    )?;
     stage(p, "shaders", "shaders and pipeline archive", || {
         let d = if vulkan {
             vk_shaders::run(a, &b.work, p, &run_dir)?

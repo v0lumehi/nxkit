@@ -52,6 +52,7 @@ pub fn main(args: &[String]) -> i32 {
         outputs,
         threads,
         progress: None,
+        captured_nros: Vec::new(),
     };
     let t = std::time::Instant::now();
     match crate::split::split(&req) {

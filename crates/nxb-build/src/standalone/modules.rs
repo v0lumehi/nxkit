@@ -88,6 +88,7 @@ fn err(name: &str, e: RewriteError) -> String {
 pub(crate) fn rewrite_all(
     exefs: &Path,
     romfs: &Path,
+    captured: &[std::path::PathBuf],
     st: &Standalone,
     profile: &str,
     rules: &str,
@@ -108,7 +109,7 @@ pub(crate) fn rewrite_all(
         progress,
     )?;
     let rules = Rules::new(profile, rules, family_rules)?;
-    let nros = nros::rewrite(romfs, built.len(), &rules, &mut say)?;
+    let nros = nros::rewrite(romfs, captured, built.len(), &rules, &mut say)?;
     built.extend(nros);
     Ok(built)
 }

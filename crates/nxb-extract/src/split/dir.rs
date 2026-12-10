@@ -75,6 +75,7 @@ fn walk_romfs(root: &Path) -> Result<Vec<(String, PathBuf, u64)>> {
 /// Runs [`crate::split::split`] over version folders that hold a loose `romfs/` directory (NUP unpacks).
 pub(crate) fn split_loose(req: &SplitRequest) -> Result<(Outputs, Vec<String>)> {
     let mut t = Templates::new(&req.game_tsv)?;
+    t.captured = req.captured_nros.clone();
     let mut versions = Vec::new();
     let mut jobs: Vec<(String, PathBuf, u64)> = Vec::new();
     for (i, v) in req.versions.iter().enumerate() {

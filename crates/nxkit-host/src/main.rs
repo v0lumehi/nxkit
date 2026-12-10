@@ -52,6 +52,7 @@ fn filter_launch_args(args: &[String]) -> Vec<&str> {
                     && next != "replay"
                     && next != "home-preview"
                     && next != "oodle-serve"
+                    && next != "nro-capture"
                     && !next.contains('/')
                     && !std::path::Path::new(next).is_dir();
                 if is_value_token {
@@ -96,7 +97,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let filtered = filter_launch_args(&args);
     let usage = "usage: nxkit-host [--fullscreen] <run folder>\n       nxkit-host probe <run folder>\n       \
-         nxkit-host oodle-serve <run folder>\n       nxkit-host home-preview <folder>\n       \
+         nxkit-host oodle-serve <run folder>\n       nxkit-host nro-capture <run folder> <folder>\n       \
+         nxkit-host home-preview <folder>\n       \
          nxkit-host --save-sync-report[=<ms>] [<run folder>]\n       \
          nxkit-host --save-sync-send [<run folder>]";
     if let Some(code) = save_sync(&filtered, usage) {
@@ -125,6 +127,18 @@ fn main() {
             Ok(()) => std::process::exit(0),
             Err(e) => nxkit_host::stop::tool_fatal(&e.to_string()),
         },
+        ["nro-capture", root, folder] => {
+            nxkit_host::nro_capture::set_folder(PathBuf::from(*folder));
+            if let Err(e) = nxkit_host::run::run(&Options {
+                root: PathBuf::from(*root),
+                fullscreen: false,
+            }) {
+                nxkit_host::stop::tool_fatal(&e.to_string());
+            }
+            nxkit_host::stop::tool_fatal(
+                "nro-capture: the game ended without loading an NRO that the build did not ship",
+            )
+        }
         ["home-preview", dir] => match nxkit_host::sys::homepreview::run(&PathBuf::from(*dir)) {
             Ok(files) => {
                 for f in files {
@@ -146,6 +160,7 @@ fn main() {
                 && *root != "replay"
                 && *root != "home-preview"
                 && *root != "oodle-serve"
+                && *root != "nro-capture"
                 && !root.starts_with('-') =>
         {
             nxkit_host::run::run(&Options {

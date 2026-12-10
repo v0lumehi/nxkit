@@ -62,16 +62,26 @@ pub(crate) fn find(romfs: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 /// Rewrites the NROs of `romfs` as the modules `nro0`, `nro1`, ... `first` is the place of the first one in the load
-/// order, after the ExeFS modules.
+/// order, after the ExeFS modules. The `captured` NRO files (decoded by the game at run time, see `nro_capture`) come
+/// after the NROs of the RomFS, as `nro-capture/<file name>`.
 pub(crate) fn rewrite(
     romfs: &Path,
+    captured: &[PathBuf],
     first: usize,
     rules: &Rules,
     say: &mut impl FnMut(&str),
 ) -> Result<Vec<Built>, String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for (rel, path) in find(romfs)? {
+    let mut files = find(romfs)?;
+    for c in captured {
+        let name = c
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        files.push((format!("nro-capture/{name}"), c.clone()));
+    }
+    for (rel, path) in files {
         let data = std::fs::read(&path).map_err(|e| io(&path, e))?;
         let sha256 = nxb_model::sha256(&data).to_hex();
         if !seen.insert(sha256.clone()) {

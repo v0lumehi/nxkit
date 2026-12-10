@@ -4,6 +4,15 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+### Added
+
+- `nxb-build`, `nxkit-host`: capture an NRO that the game decodes at run time (R77, Mario Tennis Fever #159). When an NRR of the RomFS registers an NRO that no file holds, `nxb build` boots the app once in the new mode `nxkit-host nro-capture <run folder> <folder>`. At the first `nn::ro::LoadModule` of an image that the build did not ship, the host writes the image as `<SHA-256>.nro` and ends. The build checks the hash against the NRR, rewrites the modules with the NRO and links again. The captured NROs stay in `nro_capture/` of the work folder for the next build. Only on macOS.
+- `nxb-split`: read NRR files (version 0 and the Switch 2's version 1) in `nxb_split::nrr`.
+
+### Changed
+
+- `nxb-split`, `nxb-extract`: a CRA archive whose table is in an NRO that only the running game has (its NRR registers an NRO that no file holds) defers the shader split. The split after the link takes the captured NROs, each for the versions whose NRR registers it.
+
 ## 0.18.3 - 2026-12-10
 
 ### Fixed

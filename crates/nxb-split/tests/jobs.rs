@@ -147,7 +147,7 @@ fn archive_jobs_match_the_reference() {
 }
 
 /// The end of the message when no NRO holds a CRA archive's file table.
-const TAIL: &str = "). The table is found by the code that reads it, in an NRO of the game. A game that decodes that NRO at run time out of main's data (Mario Tennis Fever) has no file that holds it, and nxb cannot take it from a boot";
+const TAIL: &str = "). The table is found by the code that reads it, in an NRO of the game";
 
 #[test]
 fn a_cra_archive_without_an_nro_table_fails_the_plan() {
@@ -253,4 +253,76 @@ fn a_failed_cra_plan_names_the_nros_it_searched() {
              a_stub.nro, nro/other.nro; not taken, as of another version: v327680/nro/b_game.nro{TAIL}"
         )
     );
+}
+
+/// An NRR of version 1 (Switch 2) that registers `hashes`.
+fn nrr_v1(hashes: &[[u8; 32]]) -> Vec<u8> {
+    let mut d = vec![0u8; 0x4d0];
+    d[..4].copy_from_slice(b"NRR0");
+    d[5] = 1;
+    d[0x4c0..0x4c4].copy_from_slice(&0x4d0u32.to_le_bytes());
+    d[0x4c4..0x4c8].copy_from_slice(&(hashes.len() as u32).to_le_bytes());
+    for h in hashes {
+        d.extend_from_slice(h);
+    }
+    d
+}
+
+#[test]
+fn a_cra_archive_whose_nrr_registers_an_unshipped_nro_waits_for_the_capture() {
+    let data = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/jb_cra/");
+    let arc = std::fs::read(format!("{data}42")).unwrap();
+    let game = std::fs::read(format!("{data}b_game.nro")).unwrap();
+    let stub = Arc::new(std::fs::read(format!("{data}a_stub.nro")).unwrap());
+    let game_hash = *sha256(&game).as_bytes();
+    let stub_hash = *sha256(&stub).as_bytes();
+    let file = |rel: &str, d: Vec<u8>, live: bool| File {
+        rel: rel.into(),
+        src: Arc::new(Own(d)),
+        live,
+    };
+    let nros = NroSet {
+        dir: "RomFS".into(),
+        files: vec![("a_stub.nro".into(), stub.clone())],
+        ..Default::default()
+    };
+    // the NRR registers the stub, which is a file, and the game's code, which no file holds
+    let files = [
+        file("42", arc.clone(), true),
+        file(".nrr/game.nrr", nrr_v1(&[stub_hash, game_hash]), false),
+    ];
+    let Err(SplitError::Unsupported(m)) = plan_with(&files, &nros) else {
+        panic!("the plan must wait for the capture");
+    };
+    let hex: String = game_hash.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        m,
+        format!(
+            "/42: a CRA archive, and no NRO holds its file table (searched in the RomFS of the first version: \
+             a_stub.nro). /.nrr/game.nrr registers 1 NRO(s) that no file holds, first {hex}: the game decodes its \
+             code at run time (Mario Tennis Fever), and the table is in that code. The build captures it from a boot \
+             of the game"
+        )
+    );
+    // an NRR of another version does not count
+    let files = [
+        file("42", arc.clone(), true),
+        file("v327680/.nrr/game.nrr", nrr_v1(&[game_hash]), false),
+    ];
+    assert!(matches!(plan_with(&files, &nros), Err(SplitError::Red(_))));
+    // the captured NRO joins the set: the plan takes the table from it
+    let captured = NroSet {
+        dir: "RomFS".into(),
+        files: vec![
+            ("a_stub.nro".into(), stub),
+            (format!("nro-capture/{hex}.nro"), Arc::new(game)),
+        ],
+        ..Default::default()
+    };
+    let files = [
+        file("42", arc, true),
+        file(".nrr/game.nrr", nrr_v1(&[stub_hash, game_hash]), false),
+    ];
+    let plan = plan_with(&files, &captured).unwrap();
+    assert!(!plan.jobs.is_empty());
 }

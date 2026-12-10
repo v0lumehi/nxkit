@@ -86,10 +86,12 @@ pub(crate) fn extract(
 }
 
 /// Runs the deferred shader split after `nxgame.dylib` and `nxkit-host` are linked, installing `nxkit-host oodle-serve`
-/// as the Oodle/LZ5 decoder. Gives the number of files the decoder could not read.
+/// as the Oodle/LZ5 decoder. `captured_nros` are the NROs that the game decodes at run time (`nro_capture`): a CRA
+/// archive can take its file table from one. Gives the number of files the decoder could not read.
 ///
 /// A split with unread files is not stored as done: the next run tries the decoder again instead of building from an
 /// incomplete split (Pokemon Scarlet: the decoder aborted in every worker and the pack had 40 shaders).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_deferred_split(
     a: &Args,
     b: &Build,
@@ -98,13 +100,14 @@ pub(super) fn finish_deferred_split(
     run_dir: &Path,
     version: u32,
     deferred: Option<DeferredSplit>,
+    captured_nros: Vec<std::sync::Arc<Vec<u8>>>,
 ) -> Result<usize, String> {
     let Some(ds) = deferred else {
         return Ok(0);
     };
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (a, b, p, host_bin, run_dir, version);
+        let _ = (a, b, p, host_bin, run_dir, version, captured_nros);
         Err(crate::exit::fail(
             4,
             format!(
@@ -116,7 +119,8 @@ pub(super) fn finish_deferred_split(
     #[cfg(target_os = "macos")]
     {
         p.say(&format!(
-            "shader split: decoding Oodle streams with the game's own decoder in nxkit-host ({})",
+            "shader split: again after the link, with the game's own decoder in nxkit-host and {} captured NRO(s) ({})",
+            captured_nros.len(),
             ds.reason
         ));
         let versions = if b.src.source == Source::Nup || b.updates.is_empty() {
@@ -142,6 +146,7 @@ pub(super) fn finish_deferred_split(
             outputs: crate::extract_stage::split_outputs(b),
             threads: a.threads,
             progress: None,
+            captured_nros,
         };
         let res = nxb_extract::split::split(&req);
         drop(guard);
@@ -171,6 +176,61 @@ pub(super) fn finish_deferred_split(
         shaders::take_tables(&b.work, &b.profile.0)?;
         Ok(unread)
     }
+}
+
+/// Runs the shader split that the extract stage deferred, for a build that makes no app (`--platform switch2`).
+/// The game's own decoder runs in `nxkit-host oodle-serve`, which loads the recompiled game from a run folder: the
+/// rewritten modules, `game.json` and `nxgame.dylib`. That is all the decoder needs, so the folder (`oodle_host` in
+/// the work folder) gets an empty RomFS and no DLC, shaders or bundle, and the program is the `nxkit-host` the app
+/// build copies. An empty RomFS also leaves out the RomFS's NROs: the decoder is in the ExeFS modules. The folder goes
+/// when the split is done; after a failure it stays with the logs in `logs/oodle`.
+#[cfg(target_os = "macos")]
+pub(crate) fn split_with_game_decoder(
+    a: &Args,
+    b: &Build,
+    p: &Say,
+    t: &super::Game,
+    version: u32,
+    deferred: DeferredSplit,
+) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("the path of nxb: {e}"))?;
+    let host = super::bundle::host(std::env::var("NXB_NXKIT_HOST").ok().as_deref(), &exe)?;
+    let ver_dir = b.work.join("extract").join(format!("v{version}"));
+    let run_dir = b.work.join("oodle_host");
+    let _ = std::fs::remove_dir_all(&run_dir);
+    let romfs = run_dir.join("romfs");
+    std::fs::create_dir_all(&romfs).map_err(|e| io(&romfs, e))?;
+    let step = |s| {
+        p.set(Update {
+            step: Some(s),
+            ..Default::default()
+        })
+    };
+    step("rewriting modules");
+    let mods = super::rewrite(p, t, &ver_dir.join("ExeFS"), &romfs, &[])?;
+    step("writing game.json");
+    super::run_files(p, t, &ver_dir, &run_dir, &mods, &[])?;
+    step("linking nxgame.dylib");
+    let linked = super::link_dylib(p, &run_dir, &mods)?;
+    step("shader split");
+    let unread = finish_deferred_split(
+        a,
+        b,
+        p,
+        &host,
+        &run_dir,
+        version,
+        Some(deferred),
+        Vec::new(),
+    )?;
+    // Kept when the decoder failed, so that `nxkit-host oodle-serve <run folder>` can be run again by hand.
+    if unread == 0 {
+        let _ = std::fs::remove_dir_all(&run_dir);
+    }
+    Ok(format!(
+        "{} modules, nxgame.dylib {linked}, split with the game's decoder",
+        mods.len()
+    ))
 }
 
 /// Unpacks a RomFS image into `dest`, reporting the bytes.
@@ -292,7 +352,8 @@ mod tests {
                 Path::new("nxkit-host"),
                 Path::new("run"),
                 0,
-                None
+                None,
+                Vec::new()
             )
             .is_ok()
         );

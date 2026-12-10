@@ -63,6 +63,7 @@ pub mod memory;
 pub mod memreport;
 #[cfg(target_os = "macos")]
 pub mod nro;
+pub mod nro_capture;
 #[cfg(target_os = "macos")]
 pub mod obswire;
 #[cfg(target_os = "macos")]

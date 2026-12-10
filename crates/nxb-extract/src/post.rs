@@ -90,8 +90,12 @@ pub fn open_image(p: &Path) -> Result<Arc<std::fs::File>> {
 
 /// The NROs of the RomFS, sorted by path: a CRA archive has its file table in one of them. An NRO is a `*.nro` file or
 /// a file with the magic `NRO0` at 0x10 under any name, as the build finds the NRO modules. They are read only when a
-/// held-back file is a CRA archive.
-fn romfs_nros(files: &[File]) -> std::result::Result<jobs::NroSet, SplitError> {
+/// held-back file is a CRA archive. A `captured` NRO (decoded by the game at run time, so in no file) counts for each
+/// version whose NRR registers its SHA-256, as `<version dir>/nro-capture/<SHA-256>.nro`.
+fn romfs_nros(
+    files: &[File],
+    captured: &[Arc<Vec<u8>>],
+) -> std::result::Result<jobs::NroSet, SplitError> {
     let mut set = jobs::NroSet {
         dir: "RomFS".into(),
         files: Vec::new(),
@@ -117,6 +121,26 @@ fn romfs_nros(files: &[File]) -> std::result::Result<jobs::NroSet, SplitError> {
                 .push((f.rel.clone(), Arc::new(f.src.as_ref().read_up(0, len)?)));
         }
     }
+    for c in captured {
+        let hash = *nxb_model::sha256(c).as_bytes();
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        for f in files.iter().filter(|f| nxb_split::nrr::is_nrr_path(&f.rel)) {
+            let len = usize::try_from(f.src.len())
+                .map_err(|_| SplitError::Format(format!("/{}: an NRR too large", f.rel)))?;
+            let registers = nxb_split::nrr::hashes(&f.src.as_ref().read_up(0, len)?)?
+                .is_some_and(|hs| hs.contains(&hash));
+            if !registers {
+                continue;
+            }
+            let rel = match jobs::cra::version(&f.rel) {
+                "" => format!("nro-capture/{hex}.nro"),
+                v => format!("{v}/nro-capture/{hex}.nro"),
+            };
+            if !set.files.iter().any(|(r, _)| *r == rel) {
+                set.files.push((rel, c.clone()));
+            }
+        }
+    }
     set.files.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(set)
 }
@@ -137,7 +161,7 @@ impl Templates {
                 live: live.contains(&f.label),
             })
             .collect();
-        let mut nros = romfs_nros(&jfiles).map_err(split_err)?;
+        let mut nros = romfs_nros(&jfiles, &self.captured).map_err(split_err)?;
         nros.main = self.main.clone();
         let plan = jobs::plan_with(&jfiles, &nros).map_err(split_err)?;
         self.add_notes(plan.notes.iter().cloned());
@@ -491,10 +515,10 @@ mod tests {
         let nro = file("nro/game.nro", b"nro bytes", false);
         let upd = file("v65536/nro/Game.NRO", b"update nro", false);
         // without a CRA archive the NROs are not read
-        let none = romfs_nros(&[file("a.bin", b"data", true), nro]).unwrap();
+        let none = romfs_nros(&[file("a.bin", b"data", true), nro], &[]).unwrap();
         assert!(none.files.is_empty());
         let nro = file("nro/game.nro", b"nro bytes", false);
-        let set = romfs_nros(&[upd, file("42", b"CRA.rest", true), nro]).unwrap();
+        let set = romfs_nros(&[upd, file("42", b"CRA.rest", true), nro], &[]).unwrap();
         let got: Vec<(&str, &[u8])> = set
             .files
             .iter()
@@ -513,14 +537,55 @@ mod tests {
     fn an_nro_is_found_by_its_magic_under_any_name() {
         let mut head = vec![0u8; 0x10];
         head.extend_from_slice(b"NRO0 and the rest");
-        let set = romfs_nros(&[
-            file("42", b"CRA.rest", true),
-            file("code/module", &head, false),
-            file("data/short", b"NRO", false),
-            file("data/other", &[0u8; 0x20], false),
-        ])
+        let set = romfs_nros(
+            &[
+                file("42", b"CRA.rest", true),
+                file("code/module", &head, false),
+                file("data/short", b"NRO", false),
+                file("data/other", &[0u8; 0x20], false),
+            ],
+            &[],
+        )
         .unwrap();
         let got: Vec<&str> = set.files.iter().map(|(r, _)| r.as_str()).collect();
         assert_eq!(got, ["code/module"]);
+    }
+
+    /// An NRR of version 0 that registers `hashes`.
+    fn nrr(hashes: &[[u8; 32]]) -> Vec<u8> {
+        let mut d = vec![0u8; 0x350];
+        d[..4].copy_from_slice(b"NRR0");
+        d[0x340..0x344].copy_from_slice(&0x350u32.to_le_bytes());
+        d[0x344..0x348].copy_from_slice(&(hashes.len() as u32).to_le_bytes());
+        for h in hashes {
+            d.extend_from_slice(h);
+        }
+        d
+    }
+
+    #[test]
+    fn a_captured_nro_counts_for_each_version_whose_nrr_registers_it() {
+        let code = Arc::new(b"decoded at run time".to_vec());
+        let hash = *nxb_model::sha256(&code).as_bytes();
+        let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
+        let other = Arc::new(b"not registered".to_vec());
+        let set = romfs_nros(
+            &[
+                file("42", b"CRA.rest", true),
+                file(".nrr/game.nrr", &nrr(&[hash]), false),
+                file("v327680/.nrr/game.nrr", &nrr(&[hash]), false),
+                file("v65536/.nrr/game.nrr", &nrr(&[[7u8; 32]]), false),
+            ],
+            &[code, other],
+        )
+        .unwrap();
+        let got: Vec<&str> = set.files.iter().map(|(r, _)| r.as_str()).collect();
+        assert_eq!(
+            got,
+            [
+                format!("nro-capture/{hex}.nro"),
+                format!("v327680/nro-capture/{hex}.nro")
+            ]
+        );
     }
 }

@@ -1,8 +1,10 @@
 //! Camelot's CRA archive (`cra_jobs` and `cra_shaders` of the reference): every file in ranges of about equal
-//! length, each unscrambled, unpacked and scanned like a loose file. The index comes from an NRO of the game's RomFS.
+//! length, each unscrambled, unpacked and scanned like a loose file. The index comes from an NRO of the game.
 //! A game whose NRO is decoded at run time (Mario Tennis Fever: `main` is a boot stub that unpacks it out of its
-//! scrambled data segment) has no file with the table, and the ExeFS modules hold no copy of it: the plan fails and
-//! names the NROs it searched.
+//! scrambled data segment) has no file with the table. When the NRR of the archive's version registers an NRO that no
+//! file holds, the plan stops as not supported: the build then captures that NRO from a boot of the game
+//! (`nxkit-host nro-capture`) and plans again with it. Without such an NRO the plan fails and names the NROs it
+//! searched.
 
 use std::sync::Arc;
 
@@ -11,6 +13,7 @@ use crate::SplitError;
 use crate::bahs::BahsVar;
 use crate::cra::{self, Entry, Index};
 use crate::narc;
+use crate::nrr;
 use crate::shaders::{Found, scan_blob};
 use crate::src::Src;
 
@@ -36,7 +39,7 @@ fn shaders(s: &dyn Src, rel: &str, ents: &[Entry]) -> R<JobOut> {
 }
 
 /// The version directory a path is in: `v327680` for `v327680/42`, `""` for a file of the first version.
-fn version(rel: &str) -> &str {
+pub fn version(rel: &str) -> &str {
     match rel.split_once('/') {
         Some((v, _))
             if v.len() > 1 && v.starts_with('v') && v[1..].bytes().all(|b| b.is_ascii_digit()) =>
@@ -52,10 +55,43 @@ fn version_name(v: &str) -> &str {
     if v.is_empty() { "the first version" } else { v }
 }
 
+/// The hashes that an NRR of version `v` registers and that no NRO of that version in `nros` has, with the path of the
+/// NRR, in file order. These NROs exist only while the game runs.
+fn unshipped(v: &str, files: &[File], nros: &NroSet) -> R<Vec<(String, [u8; 32])>> {
+    let have: Vec<[u8; 32]> = nros
+        .files
+        .iter()
+        .filter(|(r, _)| version(r) == v)
+        .map(|(_, d)| *nxb_model::sha256(d).as_bytes())
+        .collect();
+    let mut out: Vec<(String, [u8; 32])> = Vec::new();
+    for f in files
+        .iter()
+        .filter(|f| version(&f.rel) == v && nrr::is_nrr_path(&f.rel))
+    {
+        let len = usize::try_from(f.src.len())
+            .map_err(|_| SplitError::Format(format!("/{}: an NRR too large", f.rel)))?;
+        let Some(hs) = nrr::hashes(&f.src.as_ref().read_up(0, len)?)? else {
+            continue;
+        };
+        for h in hs {
+            if !have.contains(&h) && !out.iter().any(|(_, o)| *o == h) {
+                out.push((f.rel.clone(), h));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn hex(h: &[u8; 32]) -> String {
+    h.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The files of the archive, by the first NRO of the same version that holds the file table (each version has its
-/// own RomFS, and an update can change the table together with the archive). Without one, the error names every NRO
-/// that was searched and every NRO of another version that was not taken.
-fn entries(rel: &str, nros: &NroSet) -> R<Vec<Entry>> {
+/// own RomFS, and an update can change the table together with the archive). Without one, the plan stops as not
+/// supported when the version's NRR registers an NRO that no file holds (the build captures it and plans again), and
+/// fails otherwise. Both errors name every NRO that was searched and every NRO of another version that was not taken.
+fn entries(rel: &str, files: &[File], nros: &NroSet) -> R<Vec<Entry>> {
     let v = version(rel);
     let mut searched = Vec::new();
     for (r, n) in nros.files.iter().filter(|(r, _)| version(r) == v) {
@@ -88,9 +124,18 @@ fn entries(rel: &str, nros: &NroSet) -> R<Vec<Entry>> {
     if !others.is_empty() {
         m += &format!("; not taken, as of another version: {}", others.join(", "));
     }
-    m += "). The table is found by the code that reads it, in an NRO of the game. A game that decodes that NRO at \
-          run time out of main's data (Mario Tennis Fever) has no file that holds it, and nxb cannot take it from a \
-          boot";
+    m += ")";
+    let missing = unshipped(v, files, nros)?;
+    if let Some((from, h)) = missing.first() {
+        m += &format!(
+            ". /{from} registers {} NRO(s) that no file holds, first {}: the game decodes its code at run time (Mario \
+             Tennis Fever), and the table is in that code. The build captures it from a boot of the game",
+            missing.len(),
+            hex(h)
+        );
+        return Err(SplitError::Unsupported(m));
+    }
+    m += ". The table is found by the code that reads it, in an NRO of the game";
     Err(SplitError::Red(m))
 }
 
@@ -100,7 +145,7 @@ pub fn plan(fs_: &[File], nros: &NroSet, p: &mut Plan) -> R<()> {
         if !f.live || f.head(4)? != MAGIC {
             continue;
         }
-        let es = entries(&f.rel, nros)?;
+        let es = entries(&f.rel, fs_, nros)?;
         let step = es.iter().map(|e| u64::from(e.size)).sum::<u64>() as f64 / 64.0;
         for chunk in ranges(&es, |e| u64::from(e.size), step) {
             let (src, rel): (Arc<dyn Src>, String) = (f.src.clone(), f.rel.clone());

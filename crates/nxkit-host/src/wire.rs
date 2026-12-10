@@ -253,6 +253,9 @@ fn nro_load(image: u64, size: u32) -> Option<nxkit_svc_system::NroLoaded> {
             init: l.init,
         }),
         Err(crate::nro::LoadError::Unknown) => {
+            if let Some(folder) = crate::nro_capture::folder() {
+                capture(folder, hash.as_bytes(), image, size);
+            }
             eprintln!(
                 "nxkit-host: nn::ro::LoadModule: the build shipped no NRO with SHA-256 {} ({size:#x} bytes): it was not a file of the RomFS, so the load fails",
                 hash.to_hex()
@@ -266,6 +269,30 @@ fn nro_load(image: u64, size: u32) -> Option<nxkit_svc_system::NroLoaded> {
             None
         }
         Err(crate::nro::LoadError::Failed(e)) => stop::fatal(&format!("nn::ro::LoadModule: {e}")),
+    }
+}
+
+/// The capture mode (`nxkit-host nro-capture`): writes the image that the build did not ship and ends the process with
+/// status 0. The build reads the file.
+fn capture(folder: &std::path::Path, hash: &[u8; 32], image: u64, size: u32) -> ! {
+    let bytes = match nxkit_abi::guest::with_slice(image, u64::from(size), <[u8]>::to_vec) {
+        Ok(b) => b,
+        Err(e) => stop::tool_fatal(&format!(
+            "nro-capture: the image at {image:#x} + {size:#x} is not guest memory: {e:?}"
+        )),
+    };
+    match crate::nro_capture::write(folder, hash, &bytes) {
+        Ok(path) => {
+            eprintln!(
+                "nxkit-host: nro-capture: nn::ro::LoadModule gave an NRO that the build did not ship, written to {} ({size:#x} bytes)",
+                path.display()
+            );
+            std::process::exit(0)
+        }
+        Err(e) => stop::tool_fatal(&format!(
+            "nro-capture: cannot write the NRO to {}: {e}",
+            folder.display()
+        )),
     }
 }
 

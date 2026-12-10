@@ -92,7 +92,7 @@ pub(super) fn add_nros(
     say: &mut impl FnMut(&str),
 ) -> Result<(), String> {
     let rules = modules::Rules::new("generic", SDK_RULES, &[])?;
-    let nros = modules::nros::rewrite(romfs, a.modules.len(), &rules, say)?;
+    let nros = modules::nros::rewrite(romfs, &[], a.modules.len(), &rules, say)?;
     if nros.is_empty() {
         return Ok(());
     }

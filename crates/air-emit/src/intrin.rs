@@ -60,6 +60,32 @@ pub fn builtin(g: &mut FnGen<'_>, name: &str, args: Vec<V>, ret: &Type) -> R<V> 
     let rt = lt(g, ret);
     let sfx = suffix(ret);
     let unsupported = || Error::unsupported(format!("builtin:{name}:{ret}"));
+    if s == Some(Scalar::Half) {
+        // Apple's front end has no `fast_` half variants: the plain stdlib
+        // names lower to `air.<op>.f16` (or `.vNf16`) with the same fast-math
+        // flags and readnone attributes as the float forms
+        // (`metal -c -O1 -fpreserve-invariance -fwrapv`, also relaxed mode).
+        let op = match name {
+            "clamp" | "fma" | "saturate" | "sqrt" | "rsqrt" | "exp2" | "log2" | "floor"
+            | "ceil" | "trunc" | "rint" | "sin" | "cos" => Some(name),
+            "abs" => Some("fabs"),
+            "min" => Some("fmin"),
+            "max" => Some("fmax"),
+            _ => None,
+        };
+        if let Some(op) = op {
+            let a = ops(g, &args);
+            let r = call(
+                g,
+                &format!("air.{op}.{sfx}"),
+                &a,
+                &rt,
+                Attrs::ReadNone,
+                true,
+            );
+            return Ok(V { r, ty: ret.clone() });
+        }
+    }
     if fl && s != Some(Scalar::Float) && !matches!(name, "isnan" | "select" | "all" | "any") {
         return Err(Error::unsupported(format!("builtin:{name}:half")));
     }

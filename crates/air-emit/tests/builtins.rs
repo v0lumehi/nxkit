@@ -439,3 +439,37 @@ fn simdgroup_barrier_requires_compute_and_one_known_mask() {
     );
     assert!(!ir.contains("air.simdgroup.barrier"));
 }
+
+#[test]
+fn half_math_builtins_use_the_f16_air_intrinsics() {
+    // Same lines as Apple's relaxed-mode output. There are no `fast_` half forms: clamp/fma/min/max/abs on
+    // half lower to `air.clamp.f16`, `air.fma.f16`, `air.fmin.f16`, ...
+    let ir = emit(
+        "kernel void k(device half* p [[buffer(0)]], device half4* v [[buffer(1)]], device half2* w [[buffer(2)]])\n\
+         {\n    p[0] = clamp(p[1], p[2], p[3]);\n    p[4] = fma(p[5], p[6], p[7]);\n\
+             v[0] = clamp(v[1], v[2], v[3]);\n    v[4] = fma(v[5], v[6], v[7]);\n\
+             p[8] = min(p[9], p[10]);\n    v[8] = max(v[9], v[10]);\n\
+             p[11] = abs(p[12]);\n    p[13] = saturate(p[14]);\n\
+             w[0] = clamp(w[1], half(0), half(1));\n}\n",
+    );
+    for f in [
+        "nsz arcp afn half @air.clamp.f16(half ",
+        "nsz arcp afn half @air.fma.f16(half ",
+        "nsz arcp afn <4 x half> @air.clamp.v4f16(<4 x half> ",
+        "nsz arcp afn <4 x half> @air.fma.v4f16(<4 x half> ",
+        "nsz arcp afn half @air.fmin.f16(half ",
+        "nsz arcp afn <4 x half> @air.fmax.v4f16(<4 x half> ",
+        "nsz arcp afn half @air.fabs.f16(half ",
+        "nsz arcp afn half @air.saturate.f16(half ",
+        "nsz arcp afn <2 x half> @air.clamp.v2f16(<2 x half> ",
+    ] {
+        has(&ir, f);
+    }
+    has(&ir, "declare half @air.clamp.f16(half, half, half)");
+    has(&ir, "declare half @air.fma.f16(half, half, half)");
+    has(
+        &ir,
+        "declare <4 x half> @air.fma.v4f16(<4 x half>, <4 x half>, <4 x half>)",
+    );
+    assert!(!ir.contains("@air.fast_"), "{ir}");
+}

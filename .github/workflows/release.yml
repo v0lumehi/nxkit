@@ -3,6 +3,12 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (e.g. v0.18.2)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -10,8 +16,12 @@ permissions:
 jobs:
   build-macos:
     runs-on: macos-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -27,7 +37,7 @@ jobs:
 
       - name: Pack and write the notes
         run: |
-          PROFILE=dist tools/release-package.sh "${GITHUB_REF_NAME}"
+          PROFILE=dist tools/release-package.sh "${TAG}"
           cp dist/SHA256SUMS dist/SHA256SUMS.macos-arm64
 
       - uses: actions/upload-artifact@v4
@@ -40,8 +50,12 @@ jobs:
 
   build-linux:
     runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install zlib development headers
         run: sudo apt-get update && sudo apt-get install -y zlib1g-dev
@@ -56,7 +70,7 @@ jobs:
         run: cargo build --profile dist --locked -p nxb-cli
 
       - name: Pack nxb
-        run: python3 -I tools/release-package-nxb.py "${GITHUB_REF_NAME}" linux-x86_64 --profile dist
+        run: python3 -I tools/release-package-nxb.py "${TAG}" linux-x86_64 --profile dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -67,8 +81,12 @@ jobs:
 
   build-windows:
     runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -84,7 +102,7 @@ jobs:
 
       - name: Pack nxb
         shell: bash
-        run: python -I tools/release-package-nxb.py "${GITHUB_REF_NAME}" windows-x86_64 --profile dist
+        run: python -I tools/release-package-nxb.py "${TAG}" windows-x86_64 --profile dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -96,8 +114,12 @@ jobs:
   publish:
     needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/setup-python@v5
         with:
@@ -137,9 +159,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: >
-          gh release create "${GITHUB_REF_NAME}"
-          "dist/nxb-${GITHUB_REF_NAME}-macos-arm64.zip"
-          "dist/nxb-${GITHUB_REF_NAME}-linux-x86_64.zip"
-          "dist/nxb-${GITHUB_REF_NAME}-windows-x86_64.zip"
+          gh release create "${TAG}"
+          "dist/nxb-${TAG}-macos-arm64.zip"
+          "dist/nxb-${TAG}-linux-x86_64.zip"
+          "dist/nxb-${TAG}-windows-x86_64.zip"
           dist/SHA256SUMS dist/SHA256SUMS.sig
-          --title "nxkit ${GITHUB_REF_NAME}" --notes-file dist/notes.md
+          --title "nxkit ${TAG}" --notes-file dist/notes.md

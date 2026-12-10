@@ -23,6 +23,7 @@ jobs:
     runs-on: macos-latest
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         steps: [clippy, test, doc xtask]
     steps:

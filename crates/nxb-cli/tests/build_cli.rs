@@ -113,10 +113,15 @@ fn exit_codes_by_class() {
     let u = "01007EF00011E800";
     std::fs::write(d.join(format!("Game [{u}][v1114112].nsp")), &pfs0).unwrap();
     let work = d.join("work");
+    let platform = if cfg!(target_os = "macos") {
+        "mac-app"
+    } else {
+        "switch2"
+    };
     let base = [
         p,
         "--platform",
-        "mac-app",
+        platform,
         "--work-dir",
         work.to_str().unwrap(),
         "--progress",

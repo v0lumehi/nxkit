@@ -402,8 +402,11 @@ pub(crate) fn split_with_game_decoder(
     step("linking nxgame.dylib");
     let linked = link_dylib(p, &run_dir, &mods)?;
     step("shader split");
-    files::finish_deferred_split(a, b, p, &host, &run_dir, version, Some(deferred))?;
-    let _ = std::fs::remove_dir_all(&run_dir);
+    let unread = files::finish_deferred_split(a, b, p, &host, &run_dir, version, Some(deferred))?;
+    // Kept when the decoder failed, so that `nxkit-host oodle-serve <run folder>` can be run again by hand.
+    if unread == 0 {
+        let _ = std::fs::remove_dir_all(&run_dir);
+    }
     Ok(format!(
         "{} modules, nxgame.dylib {linked}, split with the game's decoder",
         mods.len()

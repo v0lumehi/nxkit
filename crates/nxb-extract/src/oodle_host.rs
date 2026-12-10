@@ -38,6 +38,13 @@ impl HostSpec {
                 env.push((OsString::from(k), v));
             }
         }
+        // The host's own switches for the decoder (`NXKIT_OODLE_NO_BOOT`, `NXKIT_OODLE_ADDR`), so that a failing
+        // decoder can be measured through `nxb` without a hand-made run.
+        for (k, v) in std::env::vars_os() {
+            if k.to_str().is_some_and(|k| k.starts_with("NXKIT_OODLE_")) {
+                env.push((k, v));
+            }
+        }
         Self {
             host,
             args: vec![OsString::from("oodle-serve")],

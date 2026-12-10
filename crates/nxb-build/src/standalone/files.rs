@@ -85,7 +85,10 @@ pub(crate) fn extract(
 }
 
 /// Runs the deferred shader split after `nxgame.dylib` and `nxkit-host` are linked, installing `nxkit-host oodle-serve`
-/// as the Oodle/LZ5 decoder.
+/// as the Oodle/LZ5 decoder. Gives the number of files the decoder could not read.
+///
+/// A split with unread files is not stored as done: the next run tries the decoder again instead of building from an
+/// incomplete split (Pokemon Scarlet: the decoder aborted in every worker and the pack had 40 shaders).
 pub(super) fn finish_deferred_split(
     a: &Args,
     b: &Build,
@@ -94,9 +97,9 @@ pub(super) fn finish_deferred_split(
     run_dir: &Path,
     version: u32,
     deferred: Option<DeferredSplit>,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let Some(ds) = deferred else {
-        return Ok(());
+        return Ok(0);
     };
     #[cfg(not(target_os = "macos"))]
     {
@@ -141,11 +144,12 @@ pub(super) fn finish_deferred_split(
         };
         let res = nxb_extract::split::split(&req);
         drop(guard);
-        match res {
+        let unread = match res {
             Ok((_, bad)) => {
-                for line in bad {
-                    p.say(&line);
+                for line in &bad {
+                    p.say(line);
                 }
+                bad.len()
             }
             Err(nxb_extract::ExtractError::Unsupported(why)) => {
                 return Err(crate::exit::fail(
@@ -154,10 +158,17 @@ pub(super) fn finish_deferred_split(
                 ));
             }
             Err(e) => return Err(e.to_string()),
+        };
+        if unread == 0 {
+            std::fs::write(&ds.key_file, &ds.key).map_err(|e| io(&ds.key_file, e))?;
+        } else {
+            p.say(&format!(
+                "the decoder could not read {unread} file(s): the split is not stored, the next run tries it again (decoder logs in {})",
+                b.work.join("logs/oodle").display()
+            ));
         }
-        std::fs::write(&ds.key_file, &ds.key).map_err(|e| io(&ds.key_file, e))?;
         shaders::take_tables(&b.work, &b.profile.0)?;
-        Ok(())
+        Ok(unread)
     }
 }
 

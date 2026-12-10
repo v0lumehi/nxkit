@@ -95,6 +95,7 @@ fn romfs_nros(files: &[File]) -> std::result::Result<jobs::NroSet, SplitError> {
     let mut set = jobs::NroSet {
         dir: "RomFS".into(),
         files: Vec::new(),
+        main: None,
     };
     let mut any_cra = false;
     for f in files.iter().filter(|f| f.live) {
@@ -136,7 +137,8 @@ impl Templates {
                 live: live.contains(&f.label),
             })
             .collect();
-        let nros = romfs_nros(&jfiles).map_err(split_err)?;
+        let mut nros = romfs_nros(&jfiles).map_err(split_err)?;
+        nros.main = self.main.clone();
         let plan = jobs::plan_with(&jfiles, &nros).map_err(split_err)?;
         self.add_notes(plan.notes.iter().cloned());
         let mut taken_labels = std::collections::HashSet::new();
@@ -362,7 +364,9 @@ impl Templates {
     }
 
     /// Unity's common string table from the first version's `main` image (`None` when it has none: not a Unity game).
+    /// It also keeps `main` for the key of an encrypted Unreal pak.
     pub fn set_common(&mut self, main_nso: &[u8]) {
+        self.main = Some(std::sync::Arc::new(main_nso.to_vec()));
         self.common = nxb_split::nso::image(main_nso)
             .ok()
             .and_then(|img| nxb_split::unity::bundle::common_strings(&img).ok())

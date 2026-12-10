@@ -98,6 +98,8 @@ pub struct Templates {
     pub(crate) keep: bool,
     /// Unity's common strings from the first version's main (`unityfs.common_strings`), `None` when it has none.
     pub(crate) common: Option<std::sync::Arc<std::collections::HashMap<u32, String>>>,
+    /// The first version's main NSO: an encrypted Unreal pak has its key there.
+    pub(crate) main: Option<std::sync::Arc<Vec<u8>>>,
     /// Unity files whose type trees are in other bundles: label, digest, bytes when the images are not kept.
     pub(crate) unity_defer: Mutex<Vec<Deferred>>,
     /// The second pass over them, by digest.
@@ -152,6 +154,7 @@ impl Templates {
             deferred: Mutex::new(Vec::new()),
             keep: false,
             common: None,
+            main: None,
             unity_defer: Mutex::new(Vec::new()),
             pass2: Mutex::new(HashMap::new()),
             held: AtomicUsize::new(0),

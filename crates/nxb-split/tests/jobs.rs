@@ -31,6 +31,7 @@ fn run(dir: &str) -> String {
     // `*.nro` files are the game's NROs, handed to the planners apart from the tree
     let nros = NroSet {
         dir: "RomFS".into(),
+        main: None,
         files: names
             .iter()
             .filter(|n| n.ends_with(".nro"))
@@ -195,6 +196,7 @@ fn a_cra_archive_takes_its_table_from_an_nro_of_its_own_version() {
     // the table in the NRO of the first version does not serve the archive of an update
     let base = NroSet {
         dir: "RomFS".into(),
+        main: None,
         files: vec![("nro/b_game.nro".into(), nro.clone())],
     };
     let Err(SplitError::Red(m)) = plan_with(&files, &base) else {
@@ -209,6 +211,7 @@ fn a_cra_archive_takes_its_table_from_an_nro_of_its_own_version() {
     );
     let own = NroSet {
         dir: "RomFS".into(),
+        main: None,
         files: vec![
             ("nro/b_game.nro".into(), nro.clone()),
             ("v327680/nro/b_game.nro".into(), nro),
@@ -233,6 +236,7 @@ fn a_failed_cra_plan_names_the_nros_it_searched() {
     // NROs of the archive's version without the table, and the table only in an update
     let nros = NroSet {
         dir: "RomFS".into(),
+        main: None,
         files: vec![
             ("a_stub.nro".into(), stub.clone()),
             ("nro/other.nro".into(), stub),

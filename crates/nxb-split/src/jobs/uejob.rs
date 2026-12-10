@@ -17,7 +17,7 @@ const JOB_MAGIC: u32 = 0x4a4f_4d44;
 const OUT_MAGIC: u32 = 0x524f_4d44;
 
 /// A shader of an archive: (offset from the code start, size, raw size, frequency).
-type Shader = (u64, u32, u32, u8);
+pub(super) type Shader = (u64, u32, u32, u8);
 
 /// `archive`: the shaders of a version 2 shader code archive, the end of the table before the shader entries and
 /// the code start.
@@ -87,7 +87,7 @@ pub fn decoded_archive(b: &[u8], raws: &[Vec<u8>]) -> R<Vec<u8>> {
 }
 
 /// The stored bytes of shader `s` of an archive whose code starts at `code`.
-fn stored<'a>(b: &'a [u8], code: usize, s: &Shader, what: &str) -> R<&'a [u8]> {
+pub(super) fn stored<'a>(b: &'a [u8], code: usize, s: &Shader, what: &str) -> R<&'a [u8]> {
     let a = usize::try_from(s.0)
         .unwrap_or(usize::MAX)
         .saturating_add(code);
@@ -100,7 +100,7 @@ fn stored<'a>(b: &'a [u8], code: usize, s: &Shader, what: &str) -> R<&'a [u8]> {
 
 /// `lz4_shaders`: every shader decoded as an LZ4 block, or `None` when a compressed one is no LZ4 block that decodes
 /// to its raw size as an LSLG record (Oodle: the game's own decoder is needed).
-fn lz4_shaders(b: &[u8], sh: &[Shader], code: usize) -> R<Option<Vec<Vec<u8>>>> {
+pub(super) fn lz4_shaders(b: &[u8], sh: &[Shader], code: usize) -> R<Option<Vec<Vec<u8>>>> {
     let mut out = Vec::with_capacity(sh.len());
     for s in sh {
         let c = stored(b, code, s, "shader code archive")?;
@@ -232,7 +232,7 @@ pub fn toc_has_shader_libraries(b: &[u8], rel: &str) -> bool {
 }
 
 /// The key of an encrypted pak: the one in main that decrypts its first index block.
-fn main_key(main: &[u8], src: &dyn Src, rel: &str, ioff: u64) -> R<[u8; 32]> {
+pub(super) fn main_key(main: &[u8], src: &dyn Src, rel: &str, ioff: u64) -> R<[u8; 32]> {
     let img = crate::nso::image(main)?;
     let lo = u32le(main, 0x24)?;
     let blk: [u8; 16] = range(src, ioff, 16, rel)?.try_into().unwrap_or([0; 16]);

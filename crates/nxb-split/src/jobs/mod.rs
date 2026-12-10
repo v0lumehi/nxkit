@@ -26,6 +26,7 @@ pub mod pkz;
 pub mod smash;
 pub mod trinity;
 pub mod ue;
+mod uearc;
 pub mod uejob;
 mod uelib;
 mod uepak;
@@ -60,6 +61,8 @@ pub struct NroSet {
     pub dir: String,
     /// The path of each `*.nro` file (as [`File::rel`]) and its bytes.
     pub files: Vec<(String, Arc<Vec<u8>>)>,
+    /// The game's main NSO: an encrypted Unreal pak has its key there.
+    pub main: Option<Arc<Vec<u8>>>,
 }
 
 /// What a job reads from.
@@ -164,6 +167,7 @@ pub fn plan_with(files: &[File], nros: &NroSet) -> R<Plan> {
     kpka::plan(files, &mut p)?;
     trinity::plan(files, &mut p)?;
     ue::plan(files, &mut p)?;
+    uearc::plan(files, nros.main.as_deref().map(Vec::as_slice), &mut p)?;
     bdt::plan(files, &mut p)?;
     smash::plan(files, &mut p)?;
     pkz::plan(files, &mut p)?;

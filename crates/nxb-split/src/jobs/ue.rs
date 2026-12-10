@@ -237,7 +237,7 @@ pub fn plan(files: &[File], p: &mut Plan) -> R<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::jobs::own;
     use crate::oodle::{Answer, Decoder, set_local_decoder};
@@ -250,7 +250,7 @@ mod tests {
     }
 
     /// Builds a minimal v11 pak with method 1 = `"Oodle"`. Each entry is `(dir, file, oodle, data)`.
-    fn build_v11_pak(entries: &[(&str, &str, bool, &[u8])]) -> Vec<u8> {
+    pub(in crate::jobs) fn build_v11_pak(entries: &[(&str, &str, bool, &[u8])]) -> Vec<u8> {
         let mut pak = Vec::new();
         let mut enc_blob = Vec::new();
         let mut by_dir: BTreeMap<&str, Vec<(&str, u32)>> = BTreeMap::new();

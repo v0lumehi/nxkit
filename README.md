@@ -11,7 +11,7 @@ Use nxkit only with games that you own. Dump the games and the keys from your ow
 
 ## Status
 
-The current release is [0.18.2](https://github.com/v0lumehi/nxkit/releases/tag/v0.18.2) (2026-12-10). It is early
+The current release is [0.18.3](https://github.com/v0lumehi/nxkit/releases/tag/v0.18.3) (2026-12-10). It is early
 software. The apps run on Macs with Apple silicon. The libraries are built for the Mac's own macOS version, so on
 macOS 26 build the app on macOS 26. Prebuilt releases ship `nxb` and `nxkit-host` for macOS 26+ (`macos-arm64`), and
 standalone `nxb` CLI archives for Linux (`linux-x86_64`) and Windows (`windows-x86_64`) for building Switch 2 shader

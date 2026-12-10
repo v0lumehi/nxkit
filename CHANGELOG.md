@@ -4,7 +4,11 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+## 0.18.3 - 2026-12-10
+
 ### Fixed
+
+- `nxb-split`, `nxb-extract`: read the shader code archives (`ShaderArchive-*.ushaderbytecode`) of Unreal paks whose shaders are not inline. Unreal Engine 4.26 and 4.27 games with IoStore containers keep their shaders there. Since nxb builds only nxkit apps, the split planned no job for these paks and found 0 shaders, and a Switch 2 build stopped with "found no NVN shaders" (Pikmin 4: now 15,727 shaders). LZ4 shaders decode in nxb. Oodle shaders decode with the game's own decoder in the Mac host. The key of an encrypted pak comes from the game's main.
 
 - `air-emit`: compile `clamp`, `fma`, `min`, `max`, `abs`, `saturate`, `sqrt`, `rsqrt`, `exp2`, `log2`, `floor`, `ceil`, `trunc`, `rint`, `sin` and `cos` on `half` scalars and vectors to the `air.<op>.f16` intrinsics that Apple's Metal compiler emits, instead of refusing them (Professor Layton and the New World of Steam #157, Tears of the Kingdom Switch 2 Edition #155).
 - `nxkit-host`: when the guest range does not fit near `0x70_0000_0000`, read the VM map of the process and reserve the range in a free hole below the guest address space limit. On macOS 27 the malloc regions of the host fill that window, so large guest ranges stopped with `mach_vm_allocate failed, kern_return 3` (#161, Splatoon Raiders #149).

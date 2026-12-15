@@ -200,13 +200,13 @@ fn callee_reads_oodle_stack_args(text: &[u8], text_va: u64, func_va: u64) -> boo
 }
 
 /// As [`callee_reads_oodle_stack_args`] for a function that holds the string reference at word `ref_idx`: the words
-/// from its start to the reference (at least 96) are its own, so a branch or a `ret` among them does not end the scan.
+/// from its start to the reference (at least 192) are its own, so a branch or a `ret` among them does not end the scan.
 /// Pokémon Scarlet's `OodleLZ_Decompress` reads its stack arguments 121 words in, behind an unconditional branch.
 fn body_reads_oodle_stack_args(text: &[u8], text_va: u64, func_va: u64, ref_idx: usize) -> bool {
     let Some(start) = func_va.checked_sub(text_va).map(|off| (off / 4) as usize) else {
         return false;
     };
-    let span = ref_idx.saturating_sub(start).clamp(96, 4096);
+    let span = ref_idx.saturating_sub(start).clamp(192, 4096);
     reads_oodle_stack_args(text, text_va, func_va, span, false)
 }
 
@@ -405,6 +405,17 @@ fn search_module(m: &ModuleView<'_>) -> Option<FoundDecoder> {
         }
         let refs = find_string_refs(m.text, text_va, &target_vas);
         for &idx in &refs {
+            if let Some(func_va) = enclosing_func(m.text, text_va, idx)
+                && body_reads_oodle_stack_args(m.text, text_va, func_va, idx)
+            {
+                return Some(FoundDecoder {
+                    module: m.name.to_string(),
+                    addr: func_va,
+                    how: "string-body",
+                });
+            }
+        }
+        for &idx in &refs {
             let lo = idx.saturating_sub(32);
             let hi = (idx + 16).min(n);
             for k in lo..hi {
@@ -419,17 +430,6 @@ fn search_module(m: &ModuleView<'_>) -> Option<FoundDecoder> {
                         how: "string-callsite",
                     });
                 }
-            }
-        }
-        for &idx in &refs {
-            if let Some(func_va) = enclosing_func(m.text, text_va, idx)
-                && body_reads_oodle_stack_args(m.text, text_va, func_va, idx)
-            {
-                return Some(FoundDecoder {
-                    module: m.name.to_string(),
-                    addr: func_va,
-                    how: "string-body",
-                });
             }
         }
     }

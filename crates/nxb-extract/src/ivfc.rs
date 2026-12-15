@@ -47,11 +47,16 @@ pub struct IvfcStorage {
     bad: std::sync::Mutex<std::collections::BTreeSet<u64>>,
 }
 
-fn check_level(level: &[u8], bs: usize, expected: &[u8], tail: Tail) -> bool {
-    level
-        .chunks(bs)
-        .enumerate()
-        .all(|(k, b)| expected.get(32 * k..32 * k + 32) == Some(&block_hash(b, bs, tail)[..]))
+fn check_level(level: &[u8], bs: usize, expected: &[u8], tail: Tail, active_blocks: usize) -> bool {
+    level.chunks(bs).enumerate().all(|(k, b)| {
+        let Some(exp) = expected.get(32 * k..32 * k + 32) else {
+            return false;
+        };
+        if k >= active_blocks && exp == [0u8; 32] && b.iter().all(|&x| x == 0) {
+            return true;
+        }
+        exp == block_hash(b, bs, tail)
+    })
 }
 
 impl IvfcStorage {
@@ -111,11 +116,14 @@ impl IvfcStorage {
             if size > (256 << 20) {
                 return Err(ExtractError::format("IVFC hash level too large"));
             }
+            let (_, next_size, next_bs) = lv[i + 1];
+            let active_blocks =
+                next_size.div_ceil(next_bs).saturating_mul(32).div_ceil(bs) as usize;
             let level = section.read_vec(off, size as usize)?;
-            if i == 0 && !check_level(&level, bs as usize, &expected, tail) {
+            if i == 0 && !check_level(&level, bs as usize, &expected, tail, active_blocks) {
                 tail = Tail::Truncated;
             }
-            if !check_level(&level, bs as usize, &expected, tail) {
+            if !check_level(&level, bs as usize, &expected, tail, active_blocks) {
                 return Err(ExtractError::Damaged(vec![format!(
                     "(IVFC hash level {})",
                     i + 1
@@ -287,5 +295,67 @@ mod tests {
         assert!(empty.read_at(0, &mut []).is_ok());
         assert!(empty.read_at(0, &mut [0]).is_err());
         assert!(empty.read_at(1, &mut []).is_err());
+    }
+
+    #[test]
+    fn accepts_trailing_zero_padded_hash_blocks_with_zero_parent_hash() {
+        use crate::storage::MemStorage;
+
+        // Build a 3-level IVFC section (L1 -> L2 -> data):
+        // bs = 64 (log2 = 6):
+        // data = 2 blocks (128B) -> L2 needs 64B (1 active block), padded to 2 blocks (128B).
+        // L1 = 64B: entry 0 = sha256(L2[0..64]), entry 1 = [0; 32] (unused padding block L2[64..128]).
+        let data = vec![0xABu8; 128];
+        let mut l2 = Vec::new();
+        l2.extend_from_slice(&sha256(&data[0..64]).0);
+        l2.extend_from_slice(&sha256(&data[64..128]).0);
+        l2.resize(128, 0); // block 1 is all zeros padding
+        let mut l1 = Vec::new();
+        l1.extend_from_slice(&sha256(&l2[0..64]).0);
+        l1.extend_from_slice(&[0u8; 32]); // unused parent hash for trailing block
+        let master = sha256(&l1).0;
+
+        let mut sec = Vec::new();
+        sec.extend_from_slice(&l1); // off 0, len 64
+        sec.extend_from_slice(&l2); // off 64, len 128
+        sec.extend_from_slice(&data); // off 192, len 128
+
+        let mut raw = vec![0u8; 0x200];
+        raw[8..12].copy_from_slice(b"IVFC");
+        raw[0x14..0x18].copy_from_slice(&4u32.to_le_bytes()); // levels = 4 -> 3 pairs in lv
+        let levels = [(0u64, 64u64, 6u32), (64, 128, 6), (192, 128, 6)];
+        for (i, (o, s, b)) in levels.iter().enumerate() {
+            let p = 0x18 + 0x18 * i;
+            raw[p..p + 8].copy_from_slice(&o.to_le_bytes());
+            raw[p + 8..p + 16].copy_from_slice(&s.to_le_bytes());
+            raw[p + 16..p + 20].copy_from_slice(&b.to_le_bytes());
+        }
+        raw[0xC8..0xE8].copy_from_slice(&master);
+        let fs = FsHeader {
+            raw,
+            fs_type: 0,
+            hash_type: 3,
+            encryption: 1,
+            upper: [0; 8],
+        };
+
+        let ok = IvfcStorage::open(Arc::new(MemStorage(sec.clone())), &fs);
+        assert!(ok.is_ok(), "trailing zero padding with zero hash must pass");
+
+        // Non-zero byte in the trailing block must still fail.
+        let mut bad_pad = sec.clone();
+        bad_pad[64 + 64] = 1;
+        assert!(matches!(
+            IvfcStorage::open(Arc::new(MemStorage(bad_pad)), &fs),
+            Err(ExtractError::Damaged(_))
+        ));
+
+        // Corrupt active block in L2 must still fail.
+        let mut bad_active = sec;
+        bad_active[64] ^= 0xFF;
+        assert!(matches!(
+            IvfcStorage::open(Arc::new(MemStorage(bad_active)), &fs),
+            Err(ExtractError::Damaged(_))
+        ));
     }
 }

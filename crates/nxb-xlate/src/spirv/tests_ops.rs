@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Additional ALU, texture-mode, subgroup, control-flow, and Maxwell/Ampere end-to-end tests.
 
-use super::tests::{Builder, F4, ONE_F32, fp, validate_spv};
+use super::tests::{Builder, F4, ONE_F32, fp, opcodes, validate_spv};
 use super::*;
 use crate::attr::Stage as AttrStage;
 use crate::ir::agg::AggType;
@@ -506,21 +506,6 @@ fn image_load_validates_with_naga_and_image_atomic_emits_texel_pointer() {
         i += len;
     }
     assert!(has_texel_ptr && has_atomic_add);
-}
-
-/// The opcodes of a SPIR-V module, in order.
-fn opcodes(words: &[u32]) -> Vec<(u16, Vec<u32>)> {
-    let mut out = Vec::new();
-    let mut i = 5;
-    while i < words.len() {
-        let n = (words[i] >> 16) as usize;
-        out.push((
-            (words[i] & 0xffff) as u16,
-            words[i + 1..i + n.max(1)].to_vec(),
-        ));
-        i += n.max(1);
-    }
-    out
 }
 
 #[test]

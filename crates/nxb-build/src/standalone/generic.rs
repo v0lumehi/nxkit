@@ -247,6 +247,58 @@ pub(super) fn run(a: &Args, p: &Say) -> Result<(), String> {
     Ok(())
 }
 
+/// Discovers Switch 1 Maxwell shader jobs for a generic build, spinning up `nxkit-host oodle-serve` once on
+/// macOS when the split reports that a decoder is needed.
+pub(crate) fn discover_switch2_jobs(
+    a: &Args,
+    game: &extract::Extracted,
+    analyzed: &analysis::Analysis,
+    romfs_dir: &Path,
+) -> Result<Vec<(nxb_xlate::job::Job, Vec<u8>)>, String> {
+    let first = auto_shaders::discover_jobs(
+        &game.modules,
+        romfs_dir,
+        game.romfs_overlay.as_deref(),
+        a.threads,
+    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (game, analyzed);
+        first
+    }
+    #[cfg(target_os = "macos")]
+    match first {
+        Ok(jobs) => Ok(jobs),
+        Err(why) if why.contains("not supported yet:") => {
+            let exe = std::env::current_exe().map_err(|e| format!("the path of nxb: {e}"))?;
+            let host = bundle::host(std::env::var("NXB_NXKIT_HOST").ok().as_deref(), &exe)?;
+            let default_parent = std::env::temp_dir();
+            let parent = a.work_dir.as_deref().unwrap_or(&default_parent);
+            let run_tmp = crate::host::TempDir::new_in(parent)?;
+            let oodle_logs = crate::host::TempDir::new_in(parent)?;
+            let run = run_tmp.path();
+            std::fs::create_dir_all(run.join("romfs")).map_err(|e| io(&run.join("romfs"), e))?;
+            put(run, "game.json", analyzed.manifest(game).as_bytes())?;
+            link::module_files(run, &analyzed.modules, |_, _| {})?;
+            link::write_dylib(run, &analyzed.modules, |_, _| {})?;
+            let _oodle = nxb_extract::oodle_host::Installed::new(
+                nxb_extract::oodle_host::HostSpec::for_run(
+                    host,
+                    run.to_path_buf(),
+                    oodle_logs.path().to_path_buf(),
+                ),
+            );
+            auto_shaders::discover_jobs(
+                &game.modules,
+                romfs_dir,
+                game.romfs_overlay.as_deref(),
+                a.threads,
+            )
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

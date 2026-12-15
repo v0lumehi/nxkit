@@ -168,6 +168,7 @@ pub fn plan_with(files: &[File], nros: &NroSet) -> R<Plan> {
     trinity::plan(files, &mut p)?;
     ue::plan(files, &mut p)?;
     uearc::plan(files, nros.main.as_deref().map(Vec::as_slice), &mut p)?;
+    uelib::plan(files, nros.main.as_deref().map(Vec::as_slice), &mut p)?;
     bdt::plan(files, &mut p)?;
     smash::plan(files, &mut p)?;
     pkz::plan(files, &mut p)?;

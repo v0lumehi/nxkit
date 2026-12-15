@@ -1,11 +1,58 @@
 //! The extract stage's reuse check and the RomFS folders: unpack an image once, link a tree into the app.
 
-use super::{Say, identity, io, romfs, shaders};
+use super::{Say, io, nxnative, romfs, shaders};
 use crate::Args;
 use crate::events::Update;
 use crate::graph::Build;
 use crate::inputs::Source;
 use std::path::{Path, PathBuf};
+
+fn identity(p: &Path) -> String {
+    std::fs::metadata(p)
+        .map(|m| {
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            format!(
+                "{}:{}:{}",
+                p.display(),
+                m.len(),
+                t.map_or(0, |d| d.as_secs())
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// The folder the work folder and the output default into: the input folder, or the one holding the input file.
+pub(crate) fn home(a: &Args) -> PathBuf {
+    if a.nsp_dir.is_file() {
+        a.nsp_dir
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    } else {
+        a.nsp_dir.clone()
+    }
+}
+
+/// Refuses to replace something that is not an app a build made: an app of nxkit, or one of the old engine
+/// (nxnative), which a launcher such as NX2Apple built at the same place before the game moved to nxkit. The old
+/// engine keeps the save outside the app (`~/Library/Application Support/nxnative/<title id>/save` or the
+/// library folder's `save/<title id>`), so replacing its app loses no save: the stage `bundle` copies it into the new
+/// app (`nxnative.rs`).
+pub(crate) fn replaceable(out: &Path) -> Result<(), String> {
+    let nxkit = out.join("Contents/MacOS/nxkit-host").is_file();
+    if !out.exists() || nxkit || nxnative::is_app(out) {
+        return Ok(());
+    }
+    Err(crate::exit::fail(
+        2,
+        format!(
+            "{}: exists and is not an app this build made. -o names the app to write: remove the folder or choose another name",
+            out.display()
+        ),
+    ))
+}
 
 /// Deferred shader split state when the fused extract split hit Oodle/LZ5 and must re-run with `nxkit-host`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

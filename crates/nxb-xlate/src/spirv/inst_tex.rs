@@ -4,7 +4,7 @@ use super::consts::*;
 use super::ctx::{EmitCtx, Eval, R, Val};
 use super::refl::Stage;
 use super::resources::TexVar;
-use super::types::{agg_type_id, with_lanes};
+use super::types::{agg_type_id, dims_of, with_lanes};
 use crate::ir::Inst;
 use crate::ir::agg::{AggType, format_component_type};
 use crate::structured::ast::{AstTex, OpData};
@@ -19,15 +19,6 @@ const OFFSET: u32 = 1 << 6;
 const OFFSETS: u32 = 1 << 7;
 
 const ATOMIC_MASK: u32 = 15 << 16;
-
-fn dims_of(t: SamplerType) -> R<usize> {
-    match t.0 & SamplerType::MASK {
-        1 | 2 => Ok(1),
-        3 => Ok(2),
-        4 | 5 => Ok(3),
-        other => Err(format!("invalid sampler dimension {other:#x}")),
-    }
-}
 
 fn load_tex_var(
     ctx: &mut EmitCtx<'_>,

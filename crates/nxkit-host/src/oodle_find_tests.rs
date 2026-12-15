@@ -131,6 +131,40 @@ fn finds_decoder_via_wrapper_callsite_and_string() {
 }
 
 #[test]
+fn prefers_string_body_over_multi_arg_callee_inside_decoder() {
+    let base = 0x10_0000_0000u64;
+    let text_off = 0x1000u64;
+    let ro_off = 0x4000u64;
+    let ro = b"OodleLZ_Decompress about to DecodeSome\0".to_vec();
+    let str_va = base + ro_off;
+    let mut ws = Vec::new();
+    let decode_some_idx = push_oodle_callee(&mut ws);
+    let decode_some_va = base + text_off + (decode_some_idx as u64) * 4;
+    // OodleLZ_Decompress itself reads stack slots, calls DecodeSome, then references its own error string.
+    let decompress_idx = push_oodle_callee(&mut ws);
+    let decompress_va = base + text_off + (decompress_idx as u64) * 4;
+    ws.pop(); // drop ret of push_oodle_callee
+    let bl_pc = base + text_off + (ws.len() as u64) * 4;
+    ws.push(enc_bl(bl_pc, decode_some_va));
+    let adrp_pc = base + text_off + (ws.len() as u64) * 4;
+    ws.push(enc_adrp(0, adrp_pc, str_va));
+    ws.push(enc_add(0, 0, str_va & 0xFFF));
+    ws.push(0xD65F_03C0);
+    let text = words_to_bytes(&ws);
+    let m = ModuleView {
+        name: "main",
+        base,
+        text_offset: text_off,
+        text: &text,
+        rodata_offset: ro_off,
+        rodata: &ro,
+    };
+    let found = find_decoder(&[m]).expect("found");
+    assert_eq!(found.addr, decompress_va);
+    assert_eq!(found.how, "string-body");
+}
+
+#[test]
 fn finds_decoder_via_fourteen_arg_signature_when_only_oodle_string_exists() {
     let base = 0x10_0000_0000u64;
     let text_off = 0x1000u64;

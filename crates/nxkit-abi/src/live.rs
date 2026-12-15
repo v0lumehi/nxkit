@@ -298,9 +298,10 @@ mod tests {
     #[test]
     fn a_memo_keeps_its_value_until_a_change() {
         let memo = Memo::new();
-        assert_eq!(memo.get(|| 7), 7);
-        // Another test can count a change at the same time: then the memo derives again, which is correct too.
+        // Cover both reads: a concurrent board update after the first get
+        // already invalidates the memo, even before the second get starts.
         let before = generation();
+        assert_eq!(memo.get(|| 7), 7);
         let again = memo.get(|| 9);
         if generation() == before {
             assert_eq!(again, 7, "no change, no new derive");

@@ -7,6 +7,15 @@ use crate::ir::agg::AggType;
 use crate::props::{BufferDef, Field};
 use crate::types::{SamplerType, TEXTURE_FORMATS};
 
+pub(super) fn dims_of(t: SamplerType) -> Result<usize, String> {
+    match t.0 & SamplerType::MASK {
+        1 | 2 => Ok(1),
+        3 => Ok(2),
+        4 | 5 => Ok(3),
+        other => Err(format!("invalid sampler dimension {other:#x}")),
+    }
+}
+
 pub(super) fn scalar_of(t: AggType) -> AggType {
     AggType(t.0 & AggType::ELEMENT_TYPE_MASK)
 }

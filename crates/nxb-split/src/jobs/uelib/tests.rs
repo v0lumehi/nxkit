@@ -268,3 +268,63 @@ fn damaged_libraries_are_errors() {
     );
     set_local_decoder(None);
 }
+
+#[test]
+fn plan_handles_iostore_libraries_and_skips_plain_tocs() {
+    use crate::jobs::{Ctx, File, NroSet, deferred, plan_with};
+
+    // Container with only export chunks is not taken by uelib::plan
+    let plain = Fix::new(vec![(id(1, 1), b"p".to_vec(), M::Stored)]);
+    let plain_files: Vec<File> = files("Paks/plain", &plain)
+        .into_iter()
+        .map(|(rel, src)| File {
+            live: deferred(&rel, b""),
+            rel,
+            src,
+        })
+        .collect();
+    let p_plain = plan_with(&plain_files, &NroSet::default()).expect("plan plain");
+    assert!(p_plain.jobs.is_empty());
+    assert!(p_plain.taken.is_empty());
+
+    // Container with IO_SHADER_LIBRARY plans a job, takes .utoc and .ucas, and asks for decoder
+    let f = base(library(1, [G0, G1], ENTS));
+    let io_files: Vec<File> = romfs(&[("Game/Content/Paks/global", &f)])
+        .into_iter()
+        .map(|(rel, src)| File {
+            live: deferred(&rel, b""),
+            rel,
+            src,
+        })
+        .collect();
+    set_local_decoder(Some(None));
+    let p = plan_with(&io_files, &NroSet::default()).expect("plan iostore");
+    assert_eq!(p.jobs.len(), 1);
+    assert_eq!(p.jobs[0].rel, "Game/Content/Paks/global.utoc");
+    for (idx, file) in io_files.iter().enumerate() {
+        if file.rel.ends_with(".utoc") || file.rel.ends_with(".ucas") {
+            assert!(p.taken.contains(&idx), "expected taken: {}", file.rel);
+        }
+    }
+    let dicts = crate::zstd::Dicts::new();
+    let ctx = Ctx {
+        files: &io_files,
+        dicts: &dicts,
+    };
+    let err = (p.jobs[0].run)(&ctx, &mut Vec::new());
+    assert!(
+        matches!(err, Err(crate::SplitError::Unsupported(_))),
+        "{:?}",
+        err.as_ref().err()
+    );
+
+    // With fake decoder installed, io_libraries decodes and feeds ue_shaders (which validates LSLG)
+    with_fake();
+    let err_with_dec = (p.jobs[0].run)(&ctx, &mut Vec::new());
+    assert!(
+        err_with_dec.is_err() && !matches!(err_with_dec, Err(crate::SplitError::Unsupported(_))),
+        "{:?}",
+        err_with_dec.as_ref().err()
+    );
+    set_local_decoder(None);
+}

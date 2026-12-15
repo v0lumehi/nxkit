@@ -4,6 +4,15 @@ All notable changes are in this file. The format follows Keep a Changelog. Versi
 
 ## Unreleased
 
+## 0.18.4 - 2026-12-15
+
+### Fixed
+
+- `nxb-split`, `nxb-build`: read Unreal Engine 5.6 IoStore shader libraries (`uelib`) in the split and defer to `nxkit-host oodle-serve` when Oodle decoding is needed, for both title-module and generic Switch 2 builds (FINAL FANTASY RESONANCE: now 73,496 shaders discovered and 73,392 translated).
+- `nxkit-host`: prefer `string-body` over `string-callsite` when locating `OodleLZ_Decompress`, and raise the minimum body scan span to 192 words, so a multi-argument callee inside the decoder (`OodleLZDecoder_DecodeSome`) is not chosen instead of the decoder itself.
+- `nxb-extract`: accept trailing zero-padded IVFC hash blocks whose parent hash is all zeros.
+- `nxb-xlate`: vertex shaders that write `ViewportIndex` now declare `ShaderViewportIndex` in Vulkan 1.2 shader packs. `MultiViewport` alone failed validation (VUID-ViewportIndex-ViewportIndex-04405). Rebuild affected packs to regenerate the SPIR-V.
+
 ### Added
 
 - `nxb-build`, `nxkit-host`: capture an NRO that the game decodes at run time (R77, Mario Tennis Fever #159). When an NRR of the RomFS registers an NRO that no file holds, `nxb build` boots the app once in the new mode `nxkit-host nro-capture <run folder> <folder>`. At the first `nn::ro::LoadModule` of an image that the build did not ship, the host writes the image as `<SHA-256>.nro` and ends. The build checks the hash against the NRR, rewrites the modules with the NRO and links again. The captured NROs stay in `nro_capture/` of the work folder for the next build. Only on macOS.

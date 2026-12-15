@@ -353,7 +353,12 @@ pub(super) fn build_io(
                     declare_builtin(mb, &mut plan, v, true, BI_LAYER, AggType::U32, None)?;
                 }
                 (Stage::Vertex | Stage::Geometry, IoVariable::ViewportIndex) => {
-                    mb.cap(CAP_MULTI_VIEWPORT);
+                    // Vulkan 1.2 VUID-ViewportIndex-ViewportIndex-04405.
+                    mb.cap(if stage == Stage::Vertex {
+                        CAP_SHADER_VIEWPORT_INDEX
+                    } else {
+                        CAP_MULTI_VIEWPORT
+                    });
                     declare_builtin(
                         mb,
                         &mut plan,

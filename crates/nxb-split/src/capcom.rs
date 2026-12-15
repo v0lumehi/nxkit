@@ -183,7 +183,7 @@ fn sdf_stage_payload(d: &[u8], o: usize) -> usize {
 }
 
 /// `sdf_shaders`: RE Engine shader definitions (`SDF\0`, 0x108-byte entries from +0x10 with six stage offsets; the
-/// stage payloads as [`sdf_stage_payload`]).
+/// stage payloads as `sdf_stage_payload`).
 pub fn sdf_shaders(d: &[u8], label: &str) -> R<Vec<Found>> {
     let field = |at: usize, n: usize, what: &str| -> R<()> {
         if at + n > d.len() {

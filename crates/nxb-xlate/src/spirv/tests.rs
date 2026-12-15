@@ -170,6 +170,39 @@ fn key_parsing_and_hash_bytes() {
     );
 }
 
+/// The opcodes of a SPIR-V module, in order.
+pub(super) fn opcodes(words: &[u32]) -> Vec<(u16, Vec<u32>)> {
+    let mut out = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let n = (words[i] >> 16) as usize;
+        out.push((
+            (words[i] & 0xffff) as u16,
+            words[i + 1..i + n.max(1)].to_vec(),
+        ));
+        i += n.max(1);
+    }
+    out
+}
+
+#[test]
+fn vertex_viewport_index_requires_shader_viewport_index() {
+    let mut b = Builder::new(AttrStage::Vertex, "vs", "0123456789abcdef");
+    b.io(StorageKind::Output, IoVariable::ViewportIndex, 0);
+    let zero = b.k(0);
+    b.store_io(IoVariable::ViewportIndex, None, 0, zero);
+    let tr = b.translate_with(&Options::default());
+    // VUID-ViewportIndex-ViewportIndex-04405: MultiViewport alone is not
+    // sufficient for the vertex execution model in Vulkan 1.2.
+    let caps: Vec<_> = opcodes(&tr.words)
+        .into_iter()
+        .filter(|(op, _)| *op == 17)
+        .map(|(_, args)| args[0])
+        .collect();
+    assert!(caps.contains(&70), "missing ShaderViewportIndex: {caps:?}");
+    assert!(!caps.contains(&57), "unneeded MultiViewport: {caps:?}");
+}
+
 #[test]
 fn vertex_shader_with_ubo_io_and_epilogue_validates_with_naga() {
     let mut b = Builder::new(AttrStage::Vertex, "vs", "0123456789abcdef");

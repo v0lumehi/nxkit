@@ -3,12 +3,15 @@
 //! every shader decoded. The container blocks and the shader groups are Oodle-compressed, so the game's decoder
 //! ([`crate::oodle`]) must be installed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use super::R;
-use super::uepak::{Rd, ve};
+use super::uejob::main_key;
+use super::uepak::{Rd, footer, ve};
 use super::uetoc::{IO_SHADER_LIBRARY, Toc, mount_order};
+use super::{File, Job, JobOut, Plan, R};
+use crate::SplitError;
+use crate::bahs::BahsVar;
 use crate::rd::sl;
 use crate::src::Src;
 
@@ -396,10 +399,10 @@ pub(super) fn io_libraries(
         return Ok(Vec::new());
     };
     if !crate::oodle::installed() {
-        return ve(format!(
+        return Err(SplitError::Unsupported(format!(
             "{}: IoStore shader libraries need the game's decoder (decode)",
             lib.rel()
-        ));
+        )));
     }
     if tocs.iter().any(|t| t.encrypted) {
         let k = key()?;
@@ -421,7 +424,15 @@ pub(super) fn io_libraries(
         .collect();
     let manifests: Vec<Vec<u8>> = files
         .iter()
-        .filter(|f| !f.0.contains('/') && f.0.starts_with("Manifest_") && f.0.ends_with(".txt"))
+        .filter(|f| {
+            let top = super::cra::version(&f.0);
+            let rest = if top.is_empty() {
+                f.0.as_str()
+            } else {
+                f.0.get(top.len() + 1..).unwrap_or("")
+            };
+            !rest.contains('/') && rest.starts_with("Manifest_") && rest.ends_with(".txt")
+        })
         .map(|f| f.1.as_ref().read_up(0, MANIFEST_MAX))
         .collect::<R<_>>()?;
     let names = archive_names(&manifests);
@@ -449,6 +460,105 @@ pub(super) fn io_libraries(
         }
     }
     Ok(out)
+}
+
+/// Plans one job per version whose IoStore containers hold shader libraries (`IO_SHADER_LIBRARY`).
+/// `main` is the game's main NSO, used to find the AES key of an encrypted container.
+pub(super) fn plan(files: &[File], main: Option<&[u8]>, p: &mut Plan) -> R<()> {
+    let mut by_ver: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, f) in files.iter().enumerate() {
+        by_ver
+            .entry(super::cra::version(&f.rel))
+            .or_default()
+            .push(i);
+    }
+    for (ver, idxs) in by_ver {
+        let mut tocs = Vec::new();
+        for &i in &idxs {
+            if !files[i].rel.ends_with(".utoc") {
+                continue;
+            }
+            match Toc::load(files[i].src.as_ref(), &files[i].rel) {
+                Ok(t) => tocs.push((i, t)),
+                Err(SplitError::Red(e)) => p.notes.push(format!(
+                    "[RED] /{}: the container cannot be read ({e}), its shaders are left out",
+                    files[i].rel
+                )),
+                Err(e) => return Err(e),
+            }
+        }
+        let Some(first_lib) = tocs
+            .iter()
+            .find(|(_, t)| t.of_type(IO_SHADER_LIBRARY))
+            .map(|(i, _)| files[*i].rel.clone())
+        else {
+            continue;
+        };
+        let by_rel: HashMap<&str, usize> =
+            idxs.iter().map(|&i| (files[i].rel.as_str(), i)).collect();
+        for (i, t) in &tocs {
+            p.taken.insert(*i);
+            for up in t.ucas_paths() {
+                if let Some(&ui) = by_rel.get(up.as_str()) {
+                    p.taken.insert(ui);
+                }
+            }
+        }
+        let any_encrypted = tocs.iter().any(|(_, t)| t.encrypted);
+        if any_encrypted && main.is_none() {
+            let rel = tocs
+                .iter()
+                .find(|(_, t)| t.encrypted)
+                .map_or(first_lib.as_str(), |(i, _)| files[*i].rel.as_str());
+            p.notes.push(format!(
+                "[RED] /{rel}: the container is encrypted and the split has no main to find the key in, its shaders are left out"
+            ));
+            continue;
+        }
+        let ver_owned = ver.to_string();
+        let main_owned = any_encrypted
+            .then(|| main.map(<[u8]>::to_vec))
+            .flatten()
+            .map(Arc::new);
+        p.jobs.push(Job {
+            rel: first_lib,
+            run: Box::new(move |ctx, _| {
+                let vfiles: Vec<(String, Arc<dyn Src>)> = ctx
+                    .files
+                    .iter()
+                    .filter(|f| super::cra::version(&f.rel) == ver_owned)
+                    .map(|f| (f.rel.clone(), f.src.clone()))
+                    .collect();
+                let mut key = None;
+                let libs = io_libraries(&vfiles, &mut || {
+                    if let Some(k) = key {
+                        return Ok(Some(k));
+                    }
+                    let Some(m) = main_owned.as_deref() else {
+                        return Ok(None);
+                    };
+                    for (rel, src) in vfiles.iter().filter(|f| f.0.ends_with(".pak")) {
+                        if let Ok((true, ioff, _, _, _)) = footer(src.as_ref(), rel) {
+                            let k = main_key(m, src.as_ref(), rel, ioff)?;
+                            key = Some(k);
+                            return Ok(key);
+                        }
+                    }
+                    Ok(None)
+                })?;
+                let mut found = Vec::new();
+                for lib in libs {
+                    let label = format!("/{}#{}", lib.rel, lib.name);
+                    found.extend(super::uerec::ue_shaders(&lib.bytes, &label)?);
+                }
+                Ok(JobOut {
+                    found,
+                    var: BahsVar::new(),
+                })
+            }),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

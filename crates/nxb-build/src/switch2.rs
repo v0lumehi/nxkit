@@ -7,7 +7,7 @@ use crate::graph::Build;
 use crate::inputs::Source;
 use crate::spvpack;
 use crate::standalone::{
-    self, Say, analysis, auto_shaders, bundle, extract, files, io, shaders, stage, version,
+    self, Say, analysis, bundle, extract, files, generic, io, shaders, stage, version,
 };
 pub use crate::switch2_skipped::{Refused, SKIPPED_FILE, format_skipped_json};
 use nxb_pyjson::{Value, dumps, dumps_indent};
@@ -356,12 +356,13 @@ fn prepare_title_pack(
         ));
     }
     let version = t.st.version;
-    let updates = version::updates_for(t.name, version, src.has_base, &src.updates)?;
-    if src.updates.len() > updates.len() {
-        p.say(&format!(
-            "the title module is made for v{version}: the other updates in the input are not used"
-        ));
-    }
+    let _ = version::updates_for(t.name, version, src.has_base, &src.updates)?;
+    let updates: Vec<_> = src
+        .updates
+        .iter()
+        .filter(|(v, _)| *v != 0)
+        .cloned()
+        .collect();
     let app_name = a.app_name.as_deref().unwrap_or(t.name);
     let out = a.out.clone().unwrap_or_else(|| {
         standalone::home(a).join(format!("{}_switch2", bundle::file_name(app_name)))
@@ -475,12 +476,7 @@ fn prepare_generic_pack(a: &Args, p: &Say) -> Result<Option<PreparedPack>, Strin
     let empty_romfs =
         crate::host::TempDir::new_in(a.work_dir.as_deref().unwrap_or(&std::env::temp_dir()))?;
     let romfs_dir = game.romfs_dir.as_deref().unwrap_or(empty_romfs.path());
-    let jobs = auto_shaders::discover_jobs(
-        &game.modules,
-        romfs_dir,
-        game.romfs_overlay.as_deref(),
-        a.threads,
-    )?;
+    let jobs = generic::discover_switch2_jobs(a, &game, &analyzed, romfs_dir)?;
     let jobs = filter_manifest(jobs, a.manifest.as_deref(), a.partial)?;
     Ok(Some(PreparedPack {
         title_id: game.title_id,

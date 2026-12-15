@@ -34,7 +34,7 @@ body:
     id: nxkit_version
     attributes:
       label: nxkit version
-      placeholder: 0.18.3
+      placeholder: 0.18.4
     validations:
       required: true
   - type: input

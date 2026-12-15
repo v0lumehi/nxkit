@@ -15,7 +15,7 @@ mod engine_scan;
 pub(crate) mod extract;
 pub(crate) mod files;
 pub(crate) mod fonts;
-mod generic;
+pub(crate) mod generic;
 mod graphics;
 mod icon;
 mod image;
@@ -52,6 +52,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use files::{extract, link, unpack_once};
+pub(crate) use files::{home, replaceable};
 
 pub(crate) type Say = Arc<Progress>;
 
@@ -77,23 +78,6 @@ pub(crate) fn stage<T>(
             Err(e)
         }
     }
-}
-
-fn identity(p: &Path) -> String {
-    std::fs::metadata(p)
-        .map(|m| {
-            let t = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-            format!(
-                "{}:{}:{}",
-                p.display(),
-                m.len(),
-                t.map_or(0, |d| d.as_secs())
-            )
-        })
-        .unwrap_or_default()
 }
 
 /// What the build knows about the title before it starts.
@@ -167,17 +151,6 @@ pub(crate) fn module(src: &Inputs) -> Result<Option<Game>, String> {
     }))
 }
 
-/// The folder the work folder and the output default into: the input folder, or the one holding the input file.
-pub(crate) fn home(a: &Args) -> PathBuf {
-    if a.nsp_dir.is_file() {
-        a.nsp_dir
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-    } else {
-        a.nsp_dir.clone()
-    }
-}
-
 /// The GPU architectures of the pipeline archive: `--gpu`, or this Mac's when the game has shader pairs.
 fn gpus(a: &Args, work: &Path, profile: &Path) -> Result<Vec<String>, String> {
     Ok(match a.gpu.as_deref().map(str::trim) {
@@ -186,25 +159,6 @@ fn gpus(a: &Args, work: &Path, profile: &Path) -> Result<Vec<String>, String> {
         _ if profile.join("shader_pairs.tsv").is_file() => vec![crate::host::gpu::mac_arch(work)?],
         _ => Vec::new(),
     })
-}
-
-/// Refuses to replace something that is not an app a build made: an app of nxkit, or one of the old engine
-/// (nxnative), which a launcher such as NX2Apple built at the same place before the game moved to nxkit. The old
-/// engine keeps the save outside the app (`~/Library/Application Support/nxnative/<title id>/save` or the
-/// library folder's `save/<title id>`), so replacing its app loses no save: the stage `bundle` copies it into the new
-/// app (`nxnative.rs`).
-pub(super) fn replaceable(out: &Path) -> Result<(), String> {
-    let nxkit = out.join("Contents/MacOS/nxkit-host").is_file();
-    if !out.exists() || nxkit || nxnative::is_app(out) {
-        return Ok(());
-    }
-    Err(crate::exit::fail(
-        2,
-        format!(
-            "{}: exists and is not an app this build made. -o names the app to write: remove the folder or choose another name",
-            out.display()
-        ),
-    ))
 }
 
 fn mib(n: u64) -> String {

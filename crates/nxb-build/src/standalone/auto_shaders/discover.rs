@@ -26,7 +26,15 @@ fn discover_outputs(
             }
         }
     }
-    let plan = jobs::plan(files).map_err(|e| e.to_string())?;
+    let nros = jobs::NroSet {
+        dir: "RomFS".into(),
+        files: Vec::new(),
+        main: modules
+            .iter()
+            .find(|(name, _)| name == "main")
+            .map(|(_, data)| Arc::new(data.clone())),
+    };
+    let plan = jobs::plan_with(files, &nros).map_err(|e| e.to_string())?;
     notes.extend(plan.notes);
     let ctx = jobs::Ctx {
         files,

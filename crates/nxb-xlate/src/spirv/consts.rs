@@ -199,6 +199,7 @@ pub(super) const CAP_GROUP_NON_UNIFORM_BALLOT: u32 = 64;
 pub(super) const CAP_GROUP_NON_UNIFORM_SHUFFLE: u32 = 65;
 pub(super) const CAP_GROUP_NON_UNIFORM_SHUFFLE_RELATIVE: u32 = 66;
 pub(super) const CAP_SHADER_LAYER: u32 = 69;
+pub(super) const CAP_SHADER_VIEWPORT_INDEX: u32 = 70;
 pub(super) const CAP_DRAW_PARAMETERS: u32 = 4427;
 
 // ---- Memory / Execution ----
